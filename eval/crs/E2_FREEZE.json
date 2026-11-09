@@ -1,0 +1,23 @@
+{
+  "code_sha256": {
+    "app/api/chat_nlu.py": "ed5b238ca62dc0e6700bf544b15623010b28cf333b814cf5015f7b487a084aa2",
+    "app/api/chat_state.py": "009594e5f2230b3cefa583b02d08ae85ce2697bcf0d8238413bbfb0b2642aba2",
+    "app/api/chat_prompts.py": "c97454a3493564fbab471a80176d7bebb683f11ed89359bb3419da5a21122f78",
+    "eval/crs/e2.py": "295f1b2d4b826144ce6283e0223155ba36721833ed429ccc5e525b0fe5d3fcae",
+    "eval/crs/e2_baselines.py": "b8ae064e507ed817a0fd459b8109f4782b40227a18e1516beee46b57b7076424",
+    "eval/crs/run_e2.py": "5568e26d58685843380fc982c34f8ccf15a35598582d9f13c3fa784f149c1de7",
+    "eval/crs/report_e2.py": "3e6b6b254f5de88da65406c98646e566ea936f9363f06426340c979ec4815e7d",
+    "eval/stats.py": "3d971405b9946fa979ee65694da6852ed6998be5fc004cee8d168efc04c1dbbc",
+    "utils/graph_reader.py": "98e76583bf060e3bc7e065588c4f17ca6477e22ace82290e729c0f21f36616a7"
+  },
+  "plan_sha256": "63d14a95e70f12216c9505025090c79e14e29df3aa09c4b67120e802a5e031f9",
+  "questions_sha256": "6f54580008c0fab8e72f1a33b3bebcad0ed689bdbb15f8b6c0ad2c792ec4c738",
+  "names_sha256": "1a837c76b20ec6f30013d3939153f864ea1adf67e4f1dc593e8da33607dae87f",
+  "model_digests": {
+    "qwen2.5:7b-instruct": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+    "qwen3.5:9b": "d63f830f28d515fefea546f213fca7a75e9dd5176ef51a6deabc952d1c99a911",
+    "bge-m3": "7907646426070047a77226ac3e684fbbe8410524f7b4a74d02837e43f2146bab"
+  },
+  "frozen_at": "2026-11-09T14:05:01.239365+00:00",
+  "git_commit": "364a4c1b36531e46a6f501c04602a45313b1db17"
+}
