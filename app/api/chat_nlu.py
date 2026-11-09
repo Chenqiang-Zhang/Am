@@ -33,7 +33,7 @@ CACHE_ROOT = Path("data/nlu")
 JPY_PER_USD = 150
 CANDIDATES = {"tag": 8, "game": 6, "studio": 6}
 MAX_MENTIONS = 8
-MAX_CHOICES = 2
+MAX_CHOICES = 1  # two near-duplicate tags of one word both became hard conditions (B_PLAN.md)
 EMBED_BATCH = 64
 
 Complete = Callable[[list[dict], dict], dict]  # (messages, JSON schema) -> parsed JSON
@@ -162,6 +162,7 @@ currency: max_price の通貨。「ドル」は "USD"、「円」は "JPY"、無
 - SF、FPS、RPG、MMO のような略語も、ジャンルなら kind "tag" にする。
 - 「ゲーム」「やつ」「おすすめ」のような、条件にならない言葉は出さない。
 - 価格の言葉（「10ドル以下」「無料」）は mentions に入れず、max_price に入れる。
+- 「基本無料」「無料プレイ」は遊び方の種類なので、kind "tag"（Free to Play）にする。価格ではないので max_price は null のまま。
 - 同じ言葉を2回出さない。
 
 例:
@@ -185,7 +186,7 @@ LINK_PROMPT = """あなたはゲーム検索の条件を、決まった候補に
 規則:
 - 候補の番号だけを選ぶ。一覧にない番号は使わない。
 - 言葉と同じ意味の候補を選ぶ。似ているだけ、関係があるだけの候補は選ばない。
-- ふつうは1つだけ選ぶ。まったく同じ意味の候補が2つあるときだけ、2つ選んでよい（例：「シングルプレイ」に Single-player と Singleplayer）。
+- 1つの言葉には、いちばん意味の近い候補を1つだけ選ぶ。
 - ゲームのタイトルは、そのゲーム本体を1つ選ぶ。DLC、サウンドトラック、体験版は選ばない。シリーズ名だけなら、いちばん遊ばれている本編を選ぶ。
 - ユーザが避けたい言葉（「〇〇以外」「〇〇じゃなくて」）でも、その言葉と同じ意味の候補を選ぶ。避けるかどうかは別に扱う。
 - 合う候補がなければ、空の配列にする。
@@ -197,7 +198,8 @@ def _schema(model: type[BaseModel]) -> dict:
     return model.model_json_schema()
 
 
-PRICE_WORDS = re.compile(r"\d[\d,]*\s*(円|ドル|ﾄﾞﾙ)|[$＄]\s*\d|無料|タダ|予算")
+PRICE_WORDS = re.compile(r"\d[\d,]*\s*(円|ドル|ﾄﾞﾙ)|[$＄]\s*\d|(?<!基本)無料(?!プレイ)|タダ|予算")
+FREE_TO_PLAY = re.compile(r"基本無料|無料プレイ")
 
 
 def is_price(text: str) -> bool:
@@ -291,6 +293,8 @@ class Parser:
             else:
                 (include if mention.polarity == "include" else exclude).extend(ids)
         price = extraction.max_price
+        if price == 0 and FREE_TO_PLAY.search(text) and not PRICE_WORDS.search(FREE_TO_PLAY.sub("", text)):
+            price = None  # "基本無料" names a kind of game, not a budget
         if price is not None and extraction.currency == "JPY":
             price = round(price / JPY_PER_USD, 2)
         return Parse(include=include, exclude=exclude, anchors=anchors,

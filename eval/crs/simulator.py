@@ -237,17 +237,22 @@ def simulate(
     explain: Callable[[ChatState, list[Candidate]], dict] | None = None,
     answer: Callable[[int, str], Answer] | None = None,
     anchor: Anchor | None = None,
+    opening_update: TurnUpdate | None = None,
 ) -> list[TurnRecord]:
     """One dialogue: each turn updates the state, shows LIST_SIZE games, and before the last turn asks one question.
 
     Shown games are recorded at once and never come back. The dialogue ends at the first list with the target.
     `explain` (the entropy table, for logs) runs outside the timed part. `answer(turn, key)` replaces the
     target's own answers, e.g. with error_answers. An `anchor` is named in the opening with its relation.
+    `opening_update` replaces the opening built from `opening` and `anchor` (the B layer passes the parse of the
+    opening's Japanese text).
     """
     state = ChatState()
     update = TurnUpdate(include=opening)
     if anchor is not None:
         update = TurnUpdate(include=opening, anchors=[anchor.appid], relation=anchor.relation)
+    if opening_update is not None:
+        update = opening_update
     records = []
     for turn in range(1, MAX_TURNS + 1):
         before = state

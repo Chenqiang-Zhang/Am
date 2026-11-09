@@ -23,6 +23,14 @@ The test split (--split test) is for the main E1 and is guarded:
     python -m eval.crs.run_e1 --freeze                       # after the plan is final
     python -m eval.crs.run_e1 --split test --layer similar   # the main E1, once per layer
 
+The B layer (--parse-model MODEL, B_PLAN.md) is the same simulation with the opening said in Japanese
+(utterance.py) and parsed by chat_nlu.py with that model. Every user runs twice per seed: from the parse
+("parsed") and from the true opening ("exact"), so the two can be compared on the same users. Its outputs go to
+data/eval/b_pre/ (dev) or data/eval/b/ (test), its plan is B_PLAN.md and its freeze B_FREEZE.json, which also
+records the parse model's digest and the Japanese tag names.
+
+    python -m eval.crs.run_e1 --parse-model qwen2.5:7b-instruct --users 300 --layer similar
+
 A turn log's pool_size is 0 when no pool was retrieved (the list hit, or it was the last turn).
 Before any dialogue it checks that popularity, and in the co_play layer co-play, leave the evaluated player out
 (the plan's acceptance conditions) and stops on a mismatch. Writes manifest.json, dialogues.jsonl,
@@ -37,6 +45,7 @@ import statistics
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -51,7 +60,7 @@ from app.api.chat_questioner import (
     entropy_table,
     load_catalog,
 )
-from app.api.chat_state import ChatState, TurnLog
+from app.api.chat_state import ChatState, TurnLog, TurnUpdate
 from eval.crs.baselines import PopularityRetriever
 from eval.crs.constraints import GameFacts, check, dump_games
 from eval.crs.simulator import (
@@ -81,6 +90,7 @@ from eval.crs.vector import (
     model_identity,
     ollama_embed,
 )
+from eval.crs.utterance import TAG_NAMES_PATH, load_tag_names, opening_text
 from eval.metrics import hdcg, success_by_turn, turns_taken
 from eval.stats import holm, mcnemar_exact, paired_bootstrap_ci, wilcoxon_signed_rank
 from utils.graph_reader import GraphReader
@@ -96,6 +106,11 @@ BATCH = 200
 OUT_ROOTS = {"dev": Path("data/eval/e1_pre"), "test": Path("data/eval/e1")}
 FREEZE_PATH = Path("eval/crs/E1_FREEZE.json")
 PLAN_PATH = Path("eval/crs/E1_PLAN.md")
+B_OUT_ROOTS = {"dev": Path("data/eval/b_pre"), "test": Path("data/eval/b")}
+B_FREEZE_PATH = Path("eval/crs/B_FREEZE.json")
+B_PLAN_PATH = Path("eval/crs/B_PLAN.md")
+PARSE_MODELS = ("qwen2.5:7b-instruct", "qwen3.5:9b")
+PARSE_WORKERS = 2
 LAYERS = ("none", "same_developer", "similar", "co_play")
 # anchor_gain: the graph effect is how much more G gains from the anchor than V-entropy does
 GAIN_METRICS = ("SR@1", "SR@3", "SR@5", "hDCG@(5,10)")
@@ -236,7 +251,7 @@ def entropy_top(catalog: QuestionCatalog):
 
 
 def run_user(user: User, seeds: int, retriever, vector, popularity, catalog, facts, popular: set[str],
-             error_rate: float = 0.0, layer: str = "none"):
+             error_rate: float = 0.0, layer: str = "none", openings: dict | None = None):
     systems = {
         "G": (retriever.excluding_player(user.player_id), EntropyQuestioner(catalog), entropy_top(catalog)),
         "G-static": (retriever.excluding_player(user.player_id), FixedOrderQuestioner(catalog), None),
@@ -246,20 +261,33 @@ def run_user(user: User, seeds: int, retriever, vector, popularity, catalog, fac
     }
     dialogues, logs = [], []
     stated = layer_anchor(user, layer)
-    conditions = [(stated, True), (None, False)] if stated is not None else [(None, False)]
-    for (anchor, anchored), seed in ((condition, seed) for condition in conditions for seed in range(seeds)):
+    if openings is not None:  # the B layer: from the parsed opening and from the true one, same anchor
+        conditions = [(stated, stated is not None, mode) for mode in ("parsed", "exact")]
+    elif stated is not None:
+        conditions = [(stated, True, None), (None, False, None)]
+    else:
+        conditions = [(None, False, None)]
+    for (anchor, anchored, mode), seed in ((condition, seed) for condition in conditions for seed in range(seeds)):
         opening = opening_tags(user.target, catalog.keys, seed)
+        said = openings[(user.player_id, seed)] if openings is not None else None
+        opening_update = TurnUpdate(**{k: v for k, v in said["parse"].items() if k != "unmatched"}) \
+            if mode == "parsed" else None
         for group, (system, questioner, explain) in systems.items():
             answer = error_answers(user.target, seed, error_rate) if error_rate else None
-            records = simulate(user.target, opening, system, questioner, POOL_SIZE, explain, answer, anchor)
+            records = simulate(user.target, opening, system, questioner, POOL_SIZE, explain, answer, anchor,
+                               opening_update)
             last = records[-1]
             success_turn = last.turn if last.hit_rank is not None else None
             checks = [check(facts[c.appid], record.state) for record in records for c in record.shown]
-            dialogue_id = f"{group}|{user.player_id}|{seed}" + ("" if anchored or stated is None else "|no_anchor")
+            dialogue_id = (f"{group}|{user.player_id}|{seed}" + ("" if anchored or stated is None else "|no_anchor")
+                           + ("|exact" if mode == "exact" else ""))
             dialogues.append({
                 "dialogue_id": dialogue_id, "group": group, "player_id": user.player_id, "seed": seed,
                 "target": user.target.appid, "popular": user.target.appid in popular, "opening": opening,
                 "anchored": anchored,
+                "opening_mode": mode,
+                "utterance": said["text"] if said else None,
+                "parse_exact": said["exact"] if said else None,
                 "anchor": stated.appid if stated else None, "relation": stated.relation if stated else None,
                 "same_series": stated.same_series if stated else None,
                 "success_turn": success_turn, "success_rank": last.hit_rank,
@@ -435,13 +463,13 @@ def code_sha256() -> dict[str, str]:
     return {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in files if path.exists()}
 
 
-def plan_sha256() -> str:
-    return hashlib.sha256(PLAN_PATH.read_bytes()).hexdigest()
+def plan_sha256(path: Path = PLAN_PATH) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def freeze_record(graph: dict, embedding_digest: str) -> dict:
+def freeze_record(graph: dict, embedding_digest: str, plan_path: Path = PLAN_PATH, extra: dict | None = None) -> dict:
     """What a test run must find unchanged: the evaluation code, the plan, the graph and the embedding model."""
-    return {"code_sha256": code_sha256(), "plan_sha256": plan_sha256(),
+    return {**(extra or {}), "code_sha256": code_sha256(), "plan_sha256": plan_sha256(plan_path),
             "graph_sha256": graph["games_tags_studios_sha256"], "played_edges": graph["played_edges"],
             "embedding_digest": embedding_digest}
 
@@ -452,20 +480,60 @@ def freeze_mismatches(frozen: dict, current: dict) -> list[str]:
     for path in sorted(set(frozen["code_sha256"]) | set(current["code_sha256"])):
         if frozen["code_sha256"].get(path) != current["code_sha256"].get(path):
             problems.append(f"code changed: {path}")
-    for key in ("plan_sha256", "graph_sha256", "played_edges", "embedding_digest"):
+    for key in ("plan_sha256", "graph_sha256", "played_edges", "embedding_digest", "tag_names_sha256",
+                "parse_model_digests"):
         if frozen.get(key) != current.get(key):
             problems.append(f"{key} changed")
     return problems
 
 
-def finished_test_runs(root: Path, layer: str) -> list[Path]:
-    """Test runs of this layer that wrote their manifest."""
+def finished_test_runs(root: Path, layer: str, parse_model: str | None = None) -> list[Path]:
+    """Test runs of this layer (and, in the B layer, this parse model) that wrote their manifest."""
     runs = []
     for manifest in sorted(root.glob("*/manifest.json")):
         record = json.loads(manifest.read_text())
-        if record.get("split") == "test" and record.get("layer", "none") == layer:
+        if (record.get("split") == "test" and record.get("layer", "none") == layer
+                and record.get("parse_model") == parse_model):
             runs.append(manifest.parent)
     return runs
+
+
+def parse_openings(reader, users: list[User], layer: str, seeds: int, whitelist: tuple[str, ...],
+                   titles: dict[str, str], model: str) -> tuple[dict, dict]:
+    """The B layer: every user's opening of every seed, said in Japanese and parsed with `model`."""
+    from app.api.chat_nlu import load_parser, ollama_complete
+
+    parser = load_parser(reader, complete=partial(ollama_complete, model=model))
+    names = load_tag_names()
+    jobs = []
+    for user in users:
+        anchor = layer_anchor(user, layer)
+        for seed in range(seeds):
+            tags = opening_tags(user.target, whitelist, seed)
+            text = opening_text(user.player_id, seed, tags, names, titles.get(anchor.appid) if anchor else None,
+                                anchor.relation if anchor else None)
+            intended = {"include": tags, "anchors": [anchor.appid] if anchor else [],
+                        "relation": anchor.relation if anchor else None}
+            jobs.append(((user.player_id, seed), text, intended))
+
+    def parse(job):
+        try:
+            return parser.parse(job[1]).model_dump(), None
+        except Exception as exc:  # an opening that fails to parse starts from an empty state
+            return {}, repr(exc)
+
+    with ThreadPoolExecutor(PARSE_WORKERS) as pool:
+        results = list(pool.map(parse, jobs))
+    openings, exact, errors = {}, 0, 0
+    for (key, text, intended), (parsed, error) in zip(jobs, results):
+        same = (set(parsed.get("include", [])) == set(intended["include"]) and not parsed.get("exclude")
+                and parsed.get("anchors", []) == intended["anchors"]
+                and (parsed.get("relation") or ("similar" if parsed.get("anchors") else None)) == intended["relation"]
+                and parsed.get("max_price") is None)
+        openings[key] = {"text": text, "intended": intended, "parse": parsed, "exact": bool(same), "error": error}
+        exact += bool(same)
+        errors += error is not None
+    return openings, {"openings": len(jobs), "exact": exact / len(jobs) if jobs else None, "errors": errors}
 
 
 def git_commit() -> str | None:
@@ -527,14 +595,18 @@ def main() -> None:
                              "co_play: the longest-played other game")
     parser.add_argument("--split", choices=("dev", "test"), default="dev",
                         help="test is the main E1: once per layer, with the frozen plan and code")
+    parser.add_argument("--parse-model", choices=PARSE_MODELS,
+                        help="the B layer: say the opening in Japanese and parse it with this model")
     parser.add_argument("--freeze", action="store_true",
                         help=f"write {FREEZE_PATH} from the current code, plan, graph and embedding model, and stop")
     args = parser.parse_args()
     if args.split == "test" and args.error_rate:
         raise SystemExit("the main E1 has no wrong answers; --error-rate is for dev only")
-    out_root = OUT_ROOTS[args.split]
+    b_layer = args.parse_model is not None
+    out_root = (B_OUT_ROOTS if b_layer else OUT_ROOTS)[args.split]
+    freeze_path, plan_path = (B_FREEZE_PATH, B_PLAN_PATH) if b_layer else (FREEZE_PATH, PLAN_PATH)
     if args.split == "test":
-        done = finished_test_runs(out_root, args.layer)
+        done = finished_test_runs(out_root, args.layer, args.parse_model)
         if done:
             raise SystemExit(f"the test split of layer {args.layer} has been run already: {done[0]}")
 
@@ -557,20 +629,26 @@ def main() -> None:
           f"{' (cached)' if documents['cached'] else ''}, {time.time() - started:.0f} s")
 
     graph = graph_identity(reader, facts)
-    current = freeze_record(graph, embedding["digest"])
+    extra = None
+    if b_layer:
+        from app.api.chat_nlu import model_digest
+
+        extra = {"parse_model_digests": {m: model_digest(m) for m in PARSE_MODELS},
+                 "tag_names_sha256": hashlib.sha256(TAG_NAMES_PATH.read_bytes()).hexdigest()}
+    current = freeze_record(graph, embedding["digest"], plan_path, extra)
     if args.freeze:
         record = {**current, "frozen_at": datetime.now(timezone.utc).isoformat(), "git_commit": git_commit()}
-        FREEZE_PATH.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n")
-        print(f"wrote {FREEZE_PATH}: {len(current['code_sha256'])} code files, plan {current['plan_sha256'][:12]}, "
+        freeze_path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n")
+        print(f"wrote {freeze_path}: {len(current['code_sha256'])} code files, plan {current['plan_sha256'][:12]}, "
               f"graph {current['graph_sha256'][:12]}, embedding {current['embedding_digest'][:12]}. "
               "Commit it and tag the commit before running the test split.")
         reader.close()
         return
     freeze = None
     if args.split == "test":
-        if not FREEZE_PATH.exists():
-            raise SystemExit(f"no {FREEZE_PATH}: freeze the plan (--freeze) and commit it before the test split")
-        freeze = json.loads(FREEZE_PATH.read_text())
+        if not freeze_path.exists():
+            raise SystemExit(f"no {freeze_path}: freeze the plan (--freeze) and commit it before the test split")
+        freeze = json.loads(freeze_path.read_text())
         problems = freeze_mismatches(freeze, current)
         if problems:
             raise SystemExit("the code, plan, graph or embedding differ from the frozen ones:\n  "
@@ -595,15 +673,22 @@ def main() -> None:
             print(json.dumps(co_play_leakage["mismatches"], indent=2))
             raise SystemExit("co-play still counts the evaluated player; not running")
 
+    openings, parsing = None, None
+    if b_layer:
+        openings, parsing = parse_openings(reader, users, args.layer, args.seeds, catalog.keys, titles,
+                                           args.parse_model)
+        print(f"openings parsed with {args.parse_model}: {parsing}, {time.time() - started:.0f} s", flush=True)
+
     out = out_root / (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
                       + (f"_{args.layer}" if args.layer != "none" else "")
+                      + (f"_{args.parse_model.replace(':', '_')}" if b_layer else "")
                       + (f"_err{round(args.error_rate * 100):02d}" if args.error_rate else ""))
     out.mkdir(parents=True)
     dialogues = []
     with ThreadPoolExecutor(args.workers) as pool, \
             (out / "turns.jsonl").open("w", encoding="utf-8") as turns_file:
         jobs = pool.map(lambda user: run_user(user, args.seeds, retriever, vector, popularity, catalog, facts, popular,
-                                              args.error_rate, args.layer), users)
+                                              args.error_rate, args.layer, openings), users)
         for done, (user_dialogues, logs) in enumerate(jobs, 1):
             dialogues += user_dialogues
             for log in logs:
@@ -614,11 +699,20 @@ def main() -> None:
         for dialogue in dialogues:
             file.write(json.dumps(dialogue, ensure_ascii=False) + "\n")
 
-    summary = summarize([d for d in dialogues if d["anchored"] or args.layer == "none"])
-    if args.layer != "none":
+    if b_layer:
+        with (out / "openings.jsonl").open("w", encoding="utf-8") as file:
+            for (player_id, seed), said in openings.items():
+                file.write(json.dumps({"player_id": player_id, "seed": seed, **said}, ensure_ascii=False) + "\n")
+        summary = summarize([d for d in dialogues if d["opening_mode"] == "parsed"])
+        summary["exact_opening"] = summarize([d for d in dialogues if d["opening_mode"] == "exact"])
+        summary["parsing"] = parsing
+    else:
+        summary = summarize([d for d in dialogues if d["anchored"] or args.layer == "none"])
+    if args.layer != "none" and not b_layer:
         summary["anchor_gain"] = anchor_gain(dialogues)
     manifest = {
-        "experiment": "E1" if args.split == "test" else "E1-pre", "split": args.split, "users": len(users),
+        "experiment": ("B" if b_layer else "E1") + ("" if args.split == "test" else "-pre"), "split": args.split,
+        "users": len(users), "parse_model": args.parse_model, "parsing": parsing,
         "seeds": args.seeds, "groups": GROUPS, "freeze": freeze,
         "selection": selection, "leakage_check": leakage, "graph": graph,
         "embedding": embedding, "git_commit": git_commit(), "code_sha256": code_sha256(),

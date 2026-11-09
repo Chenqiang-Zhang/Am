@@ -93,3 +93,13 @@ def test_a_broken_extraction_still_parses():
 def test_price_words():
     assert is_price("3000円以下") and is_price("無料で") and is_price("$5")
     assert not is_price("PS4でも遊べる") and not is_price("2D")
+    assert not is_price("基本無料") and not is_price("無料プレイ") and is_price("基本無料で、無料のやつ")
+
+
+def test_free_to_play_is_not_a_budget():
+    extraction = {"mentions": [{"text": "基本無料", "kind": "tag", "polarity": "include", "english": "Free to Play"}],
+                  "max_price": 0, "currency": "USD"}
+    complete, _ = scripted(extraction, {"m0": []})
+    assert Parser(INDEXES, complete, embed).parse("基本無料のパズル").max_price is None
+    complete, _ = scripted({**extraction, "mentions": []}, {})
+    assert Parser(INDEXES, complete, embed).parse("無料のパズル").max_price == 0
