@@ -96,6 +96,8 @@ from eval.stats import holm, mcnemar_exact, paired_bootstrap_ci, wilcoxon_signed
 from utils.graph_reader import GraphReader
 
 GROUPS = ("G", "G-static", "V-entropy", "V-static", "P")
+# G-soft<w>: G with the opening's tentative conditions ranking instead of filtering (B layer, dev, --soft-weight)
+SOFT_PREFIX = "G-soft"
 # the first is the primary comparison; Holm adjusts over all of them
 COMPARISONS = (("G", "V-entropy"), ("G", "G-static"), ("V-entropy", "V-static"), ("G", "P"))
 JACCARD_PAIR = ("G", "V-entropy")
@@ -250,8 +252,19 @@ def entropy_top(catalog: QuestionCatalog):
     return explain
 
 
+def present_groups(dialogues: list[dict]) -> list[str]:
+    """GROUPS, then any other group (G-soft<w>) in the order it first appears."""
+    seen = dict.fromkeys(d["group"] for d in dialogues)
+    return [g for g in GROUPS if g in seen] + [g for g in seen if g not in GROUPS]
+
+
+def soft_group(weight: float, tier: bool = False) -> str:
+    return f"{'G-tier' if tier else SOFT_PREFIX}{weight:g}"
+
+
 def run_user(user: User, seeds: int, retriever, vector, popularity, catalog, facts, popular: set[str],
-             error_rate: float = 0.0, layer: str = "none", openings: dict | None = None):
+             error_rate: float = 0.0, layer: str = "none", openings: dict | None = None,
+             soft_retrievers: dict | None = None):
     systems = {
         "G": (retriever.excluding_player(user.player_id), EntropyQuestioner(catalog), entropy_top(catalog)),
         "G-static": (retriever.excluding_player(user.player_id), FixedOrderQuestioner(catalog), None),
@@ -259,6 +272,8 @@ def run_user(user: User, seeds: int, retriever, vector, popularity, catalog, fac
         "V-static": (vector, FixedOrderQuestioner(catalog), None),
         "P": (popularity.excluding_player(user.played), None, None),
     }
+    for group, soft in (soft_retrievers or {}).items():
+        systems[group] = (soft.excluding_player(user.player_id), EntropyQuestioner(catalog), entropy_top(catalog))
     dialogues, logs = [], []
     stated = layer_anchor(user, layer)
     if openings is not None:  # the B layer: from the parsed opening and from the true one, same anchor
@@ -275,7 +290,7 @@ def run_user(user: User, seeds: int, retriever, vector, popularity, catalog, fac
         for group, (system, questioner, explain) in systems.items():
             answer = error_answers(user.target, seed, error_rate) if error_rate else None
             records = simulate(user.target, opening, system, questioner, POOL_SIZE, explain, answer, anchor,
-                               opening_update)
+                               opening_update, tentative_opening=openings is not None)
             last = records[-1]
             success_turn = last.turn if last.hit_rank is not None else None
             checks = [check(facts[c.appid], record.state) for record in records for c in record.shown]
@@ -353,7 +368,7 @@ def summarize(dialogues: list[dict]) -> dict:
     strata = {name: items for name, items in strata.items() if items}
     summary: dict = {"groups": {}, "comparisons": {}}
     for stratum, items in strata.items():
-        for group in GROUPS:
+        for group in present_groups(items):
             mine = [d for d in items if d["group"] == group]
             if not mine:
                 continue
@@ -405,7 +420,7 @@ def anchor_gain(dialogues: list[dict]) -> dict:
         for name in GAIN_METRICS:
             gains: dict[str, dict[str, float]] = {}
             row: dict = {}
-            for group in GROUPS:
+            for group in present_groups(items):
                 with_anchor = per_user([d for d in items if d["anchored"]], group, METRICS[name])
                 without = per_user([d for d in items if not d["anchored"]], group, METRICS[name])
                 gains[group] = {p: with_anchor[p] - without[p] for p in with_anchor if p in without}
@@ -597,12 +612,22 @@ def main() -> None:
                         help="test is the main E1: once per layer, with the frozen plan and code")
     parser.add_argument("--parse-model", choices=PARSE_MODELS,
                         help="the B layer: say the opening in Japanese and parse it with this model")
+    parser.add_argument("--soft-weight", type=float, action="append", default=[],
+                        help="B layer, dev: also run G-soft<w>, G with the opening's conditions ranking by weight w "
+                             "instead of filtering (repeatable)")
+    parser.add_argument("--soft-tier-weight", type=float, action="append", default=[],
+                        help="B layer, dev: also run G-tier<w>, G-soft<w> returning only the games that meet the "
+                             "most tentative keys, filled to one list (repeatable)")
+    parser.add_argument("--openings", type=Path,
+                        help="B layer, dev: reuse openings.jsonl of an earlier run instead of parsing again")
     parser.add_argument("--freeze", action="store_true",
                         help=f"write {FREEZE_PATH} from the current code, plan, graph and embedding model, and stop")
     args = parser.parse_args()
     if args.split == "test" and args.error_rate:
         raise SystemExit("the main E1 has no wrong answers; --error-rate is for dev only")
     b_layer = args.parse_model is not None
+    if (args.soft_weight or args.soft_tier_weight or args.openings) and (args.split == "test" or not b_layer):
+        raise SystemExit("--soft-weight and --openings are for the B layer's dev split only")
     out_root = (B_OUT_ROOTS if b_layer else OUT_ROOTS)[args.split]
     freeze_path, plan_path = (B_FREEZE_PATH, B_PLAN_PATH) if b_layer else (FREEZE_PATH, PLAN_PATH)
     if args.split == "test":
@@ -674,7 +699,21 @@ def main() -> None:
             raise SystemExit("co-play still counts the evaluated player; not running")
 
     openings, parsing = None, None
-    if b_layer:
+    if args.openings:
+        openings = {}
+        for line in (args.openings / "openings.jsonl").open(encoding="utf-8"):
+            said = json.loads(line)
+            openings[(said.pop("player_id"), said.pop("seed"))] = said
+        wanted = {(user.player_id, seed) for user in users for seed in range(args.seeds)}
+        if not wanted <= set(openings):
+            raise SystemExit(f"{args.openings} lacks the openings of {len(wanted - set(openings))} dialogues")
+        openings = {key: openings[key] for key in sorted(wanted)}
+        exact = sum(said["exact"] for said in openings.values())
+        parsing = {"openings": len(openings), "exact": exact / len(openings),
+                   "errors": sum(said["error"] is not None for said in openings.values()),
+                   "reused_from": str(args.openings)}
+        print(f"openings reused from {args.openings}: {parsing}", flush=True)
+    elif b_layer:
         openings, parsing = parse_openings(reader, users, args.layer, args.seeds, catalog.keys, titles,
                                            args.parse_model)
         print(f"openings parsed with {args.parse_model}: {parsing}, {time.time() - started:.0f} s", flush=True)
@@ -687,8 +726,11 @@ def main() -> None:
     dialogues = []
     with ThreadPoolExecutor(args.workers) as pool, \
             (out / "turns.jsonl").open("w", encoding="utf-8") as turns_file:
+        soft = {soft_group(w): GraphRetriever(reader, retriever.vocabulary, soft_weight=w) for w in args.soft_weight}
+        soft |= {soft_group(w, tier=True): GraphRetriever(reader, retriever.vocabulary, soft_weight=w, soft_tier=True)
+                 for w in args.soft_tier_weight}
         jobs = pool.map(lambda user: run_user(user, args.seeds, retriever, vector, popularity, catalog, facts, popular,
-                                              args.error_rate, args.layer, openings), users)
+                                              args.error_rate, args.layer, openings, soft), users)
         for done, (user_dialogues, logs) in enumerate(jobs, 1):
             dialogues += user_dialogues
             for log in logs:
@@ -713,7 +755,8 @@ def main() -> None:
     manifest = {
         "experiment": ("B" if b_layer else "E1") + ("" if args.split == "test" else "-pre"), "split": args.split,
         "users": len(users), "parse_model": args.parse_model, "parsing": parsing,
-        "seeds": args.seeds, "groups": GROUPS, "freeze": freeze,
+        "seeds": args.seeds, "groups": present_groups(dialogues), "freeze": freeze,
+        "soft_weights": args.soft_weight, "soft_tier_weights": args.soft_tier_weight,
         "selection": selection, "leakage_check": leakage, "graph": graph,
         "embedding": embedding, "git_commit": git_commit(), "code_sha256": code_sha256(),
         "error_rate": args.error_rate, "layer": args.layer,

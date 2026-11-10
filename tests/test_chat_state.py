@@ -166,3 +166,28 @@ def test_a_no_to_a_price_band_becomes_a_floor_that_only_rises():
     state = apply_update(state, TurnUpdate(exclude=["price:10"], include=["price:20"]))
     assert (state.min_price, state.max_price) == (10, 20)
     assert state.restricted_to(set(), set()).min_price == 10
+
+
+def test_tentative_keys_come_from_a_tentative_update_and_a_firm_answer_confirms_them():
+    state = apply_update(ChatState(), TurnUpdate(include=["tag:action", "tag:horror"], anchors=["10"],
+                                                 relation="same_developer", tentative=True))
+    assert state.tentative == ["tag:action", "tag:horror"] and state.tentative_relation
+    assert state.firm == []
+    state = apply_update(state, TurnUpdate(include=["tag:action", "tag:puzzle"]))
+    assert state.tentative == ["tag:horror"] and state.firm == ["tag:action", "tag:puzzle"]
+    state = apply_update(state, TurnUpdate(exclude=["tag:horror"]))
+    assert state.tentative == [] and state.tentative_relation
+
+
+def test_a_tentative_update_never_makes_a_firm_key_tentative():
+    state = apply_update(ChatState(), TurnUpdate(include=["tag:action"]))
+    state = apply_update(state, TurnUpdate(include=["tag:action", "tag:horror"], tentative=True))
+    assert state.tentative == ["tag:horror"]
+
+
+def test_tentative_keys_stay_inside_include_and_the_relation_needs_anchors():
+    state = ChatState(include=["tag:action"], tentative=["tag:action", "tag:horror"], tentative_relation=True)
+    assert state.tentative == ["tag:action"] and not state.tentative_relation
+    state = apply_update(ChatState(), TurnUpdate(anchors=["10"], tentative=True))
+    assert state.tentative_relation
+    assert not apply_update(state, TurnUpdate(anchors=["20"])).tentative_relation

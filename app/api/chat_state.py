@@ -63,6 +63,9 @@ class ChatState(BaseModel):
     most) and an excluded one min_price (more than). A game of unknown price passes neither.
     `shown` are games already presented and `rejected` games the user turned down; neither is offered again.
     `asked` are attribute keys the system has asked about or the user said they do not care about.
+    `tentative` are the keys of include that came from free text the parser read, not from an answer the user
+    gave with a button, and `tentative_relation` says the same of the anchors' relation. A retriever may treat
+    them as preferences instead of conditions (GraphRetriever with soft_weight); the others treat them as hard.
     """
 
     include: list[str] = Field(default_factory=list)
@@ -75,8 +78,10 @@ class ChatState(BaseModel):
     rejected: list[str] = Field(default_factory=list)
     asked: list[str] = Field(default_factory=list)
     turn: int = Field(default=0, ge=0)
+    tentative: list[str] = Field(default_factory=list)
+    tentative_relation: bool = False
 
-    @field_validator("include", "exclude", mode="before")
+    @field_validator("include", "exclude", "tentative", mode="before")
     @classmethod
     def _clean_attributes(cls, values: Any) -> list[str]:
         return _clean(values if isinstance(values, list) else [], ATTRIBUTE_KEY, MAX_ATTRIBUTES)
@@ -106,8 +111,10 @@ class ChatState(BaseModel):
             self.min_price = max(floors + ([self.min_price] if self.min_price is not None else []))
         self.exclude = [key for key in self.exclude if attribute_kind(key) != "price"]
         self.include = [key for key in self.include if attribute_kind(key) != "price" and key not in self.exclude]
+        self.tentative = [key for key in self.tentative if key in self.include]
         if not self.anchors:
             self.relation = None
+            self.tentative_relation = False
         elif self.relation is None:
             self.relation = "similar"
         return self
@@ -129,7 +136,14 @@ class ChatState(BaseModel):
             rejected=[appid for appid in self.rejected if appid in known_appids],
             asked=[key for key in self.asked if known(key)],
             turn=self.turn,
+            tentative=[key for key in self.tentative if known(key)],
+            tentative_relation=self.tentative_relation,
         )
+
+    @property
+    def firm(self) -> list[str]:
+        """The keys of include that are not tentative."""
+        return [key for key in self.include if key not in self.tentative]
 
     def unavailable_appids(self) -> list[str]:
         """Games a search must not return: anchors, games already shown and games the user rejected."""
@@ -144,6 +158,7 @@ class TurnUpdate(BaseModel):
     - anchors / relation: reference games and how candidates should relate to them
     - max_price: a new budget in USD, or None if the turn says nothing about price
     - reject_shown: the user turned down everything shown so far ("さっきの以外で")
+    - tentative: the update was read from free text, so its include and relation may be wrong (ChatState)
     """
 
     include: list[str] = Field(default_factory=list)
@@ -153,6 +168,7 @@ class TurnUpdate(BaseModel):
     relation: Relation | None = None
     max_price: float | None = Field(default=None, ge=0)
     reject_shown: bool = False
+    tentative: bool = False
 
     @field_validator("include", "exclude", "no_preference", mode="before")
     @classmethod
@@ -166,7 +182,10 @@ class TurnUpdate(BaseModel):
 
 
 def apply_update(state: ChatState, update: TurnUpdate) -> ChatState:
-    """The state after a user turn. A later statement about a key overrides an earlier one."""
+    """The state after a user turn. A later statement about a key overrides an earlier one.
+
+    A key a firm update includes stops being tentative; a tentative update never makes a firm key tentative.
+    """
     include = [key for key in state.include if key not in update.exclude and key not in update.no_preference]
     exclude = [key for key in state.exclude if key not in update.include and key not in update.no_preference]
     include += [key for key in update.include if key not in update.exclude]
@@ -175,6 +194,11 @@ def apply_update(state: ChatState, update: TurnUpdate) -> ChatState:
     relation = update.relation or (state.relation if not update.anchors else None)
     max_price = update.max_price if update.max_price is not None else state.max_price
     rejected = state.rejected + state.shown if update.reject_shown else state.rejected
+    if update.tentative:
+        tentative = state.tentative + [key for key in update.include if key not in state.firm]
+    else:
+        tentative = [key for key in state.tentative if key not in update.include]
+    tentative_relation = update.tentative if update.anchors else state.tentative_relation
     return ChatState(
         include=include,
         exclude=exclude,
@@ -186,6 +210,8 @@ def apply_update(state: ChatState, update: TurnUpdate) -> ChatState:
         rejected=rejected,
         asked=state.asked + update.no_preference,
         turn=state.turn + 1,
+        tentative=tentative,
+        tentative_relation=tentative_relation,
     )
 
 

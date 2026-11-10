@@ -238,6 +238,7 @@ def simulate(
     answer: Callable[[int, str], Answer] | None = None,
     anchor: Anchor | None = None,
     opening_update: TurnUpdate | None = None,
+    tentative_opening: bool = False,
 ) -> list[TurnRecord]:
     """One dialogue: each turn updates the state, shows LIST_SIZE games, and before the last turn asks one question.
 
@@ -245,7 +246,8 @@ def simulate(
     `explain` (the entropy table, for logs) runs outside the timed part. `answer(turn, key)` replaces the
     target's own answers, e.g. with error_answers. An `anchor` is named in the opening with its relation.
     `opening_update` replaces the opening built from `opening` and `anchor` (the B layer passes the parse of the
-    opening's Japanese text).
+    opening's Japanese text). `tentative_opening` marks the opening as read from free text (ChatState.tentative);
+    only a soft retriever treats it differently.
     """
     state = ChatState()
     update = TurnUpdate(include=opening)
@@ -253,6 +255,8 @@ def simulate(
         update = TurnUpdate(include=opening, anchors=[anchor.appid], relation=anchor.relation)
     if opening_update is not None:
         update = opening_update
+    if tentative_opening:
+        update = update.model_copy(update={"tentative": True})
     records = []
     for turn in range(1, MAX_TURNS + 1):
         before = state

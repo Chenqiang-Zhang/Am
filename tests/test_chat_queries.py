@@ -5,8 +5,12 @@ import math
 from app.api.chat_queries import (
     CO_PLAY_MIN_HOURS,
     CO_PLAY_QUERY,
+    GAME_PLAYERS_QUERY,
+    PLAYER_GAMES_QUERY,
     PLAYERS_QUERY,
     POPULARITY_WEIGHT,
+    SOFT_FILL,
+    SOFT_QUERY,
     STUDIO_STRENGTH,
     T1_QUERY,
     T3_STUDIO_QUERY,
@@ -22,6 +26,7 @@ from app.api.chat_queries import (
     score_similar_rows,
     score_studio_rows,
     score_t1_rows,
+    soft_bonus,
     t1_parameters,
     tag_strength,
 )
@@ -297,3 +302,81 @@ def test_feature_only_groups_do_not_count_toward_anchor_similarity():
     }, feature_only_keys(vocabulary))
     assert profile.keys_by_appid["1"] == {"tag:co_op"}
     assert "tag:valve_anti_cheat_enabled" not in profile.idf
+
+
+def soft_call(reader):
+    return [params for cypher, params in reader.calls if cypher == SOFT_QUERY][-1]
+
+
+def soft_row(appid, tags=(), soft_studios=(), studios=()):
+    return {"appid": appid, "players": 0, "matched": [{"tag_id": t, "rank": 1} for t in tags],
+            "soft_studios": list(soft_studios), "studios": [{"studio_id": s, "anchor": "105600"} for s in studios]}
+
+
+def test_soft_mode_keeps_a_firm_state_on_the_hard_path():
+    reader = RoutingReader({T1_QUERY: [{"appid": "20", "players": 0, "matched": []}]})
+    retriever = GraphRetriever(reader, VOCABULARY, soft_weight=10.0)
+    retriever.retrieve(ChatState(include=["tag:action"]), k=10)
+    assert reader.calls[-1][0] == T1_QUERY
+
+
+def test_soft_mode_ranks_tentative_keys_instead_of_filtering():
+    reader = RoutingReader({SOFT_QUERY: [
+        soft_row("10", ["usertag:action"]), soft_row("20", ["usertag:action", "usertag:horror"]), soft_row("30"),
+    ]})
+    retriever = GraphRetriever(reader, VOCABULARY, soft_weight=10.0)
+    state = ChatState(include=["tag:action", "tag:horror", "tag:rogue_like"],
+                      tentative=["tag:action", "tag:horror"])
+    ranked = retriever.retrieve(state, k=10)
+    assert [c.appid for c in ranked] == ["20", "10", "30"]
+    assert ranked[0].score - ranked[1].score == pytest.approx(10.0 + 1.0)
+    params = soft_call(reader)
+    assert params["include_tags"] == [VOCABULARY.tag_ids_by_key["tag:rogue_like"]]  # only the firm key filters
+    assert set(params["wanted_tag_ids"]) == {"genre:action", "usertag:action", "usertag:horror", "usertag:rogue_like"}
+    assert params["require_shared_studio"] is False
+
+
+def test_soft_mode_turns_a_tentative_same_developer_relation_into_a_bonus():
+    reader = RoutingReader({SOFT_QUERY: [soft_row("10", studios=["valve"]), soft_row("20")]})
+    retriever = GraphRetriever(reader, VOCABULARY, soft_weight=5.0)
+    state = ChatState(anchors=["105600"], relation="same_developer", tentative_relation=True)
+    ranked = retriever.retrieve(state, k=10)
+    assert [c.appid for c in ranked] == ["10", "20"]
+    assert ranked[0].score - ranked[1].score == pytest.approx(5.0 + STUDIO_STRENGTH)
+    assert soft_call(reader)["require_shared_studio"] is False
+    firm = ChatState(include=["studio:valve"], tentative=["studio:valve"], anchors=["105600"], relation="same_developer")
+    retriever.retrieve(firm, k=10)
+    assert soft_call(reader)["require_shared_studio"] is True
+    assert soft_call(reader)["soft_studios"] == ["valve"] and soft_call(reader)["include_studios"] == []
+
+
+def test_soft_bonus_counts_each_tentative_key_met():
+    state = ChatState(include=["tag:action", "studio:valve"], tentative=["tag:action", "studio:valve"])
+    assert soft_bonus(soft_row("1", ["genre:action"], ["valve"]), state, 2.0) == 4.0
+    assert soft_bonus(soft_row("1"), state, 2.0) == 0.0
+
+
+def test_soft_mode_takes_players_from_one_count_less_the_evaluated_players_plays():
+    reader = RoutingReader({
+        SOFT_QUERY: [soft_row("10"), soft_row("20")],
+        GAME_PLAYERS_QUERY: [{"appid": "10", "players": 7}, {"appid": "20", "players": 3}],
+        PLAYER_GAMES_QUERY: [{"appid": "10", "n": 1}],
+    })
+    retriever = GraphRetriever(reader, VOCABULARY, soft_weight=1.0)
+    assert retriever.players() == {"10": 7, "20": 3}
+    assert retriever.excluding_player("76561").players() == {"10": 6, "20": 3}
+    assert retriever.players() == {"10": 7, "20": 3}
+    assert sum(cypher == GAME_PLAYERS_QUERY for cypher, _ in reader.calls) == 1
+
+
+def test_tier_mode_returns_the_best_tier_and_fills_one_list_with_near_misses():
+    rows = [soft_row(str(i), ["usertag:action", "usertag:horror"]) for i in range(100, 103)]
+    rows += [soft_row(str(i), ["usertag:action"]) for i in range(200, 220)]
+    reader = RoutingReader({SOFT_QUERY: rows})
+    retriever = GraphRetriever(reader, VOCABULARY, soft_weight=100.0, soft_tier=True)
+    state = ChatState(include=["tag:action", "tag:horror"], tentative=["tag:action", "tag:horror"])
+    assert [c.appid for c in retriever.retrieve(state, k=50)][:3] == ["100", "101", "102"]
+    assert len(retriever.retrieve(state, k=50)) == SOFT_FILL
+    assert retriever.retrieve(state, k=50)[0].score < 10  # no tier bonus in the score the questioner weighs
+    reader.routes[SOFT_QUERY] = rows * 1 + [soft_row(str(i), ["usertag:action", "usertag:horror"]) for i in range(300, 320)]
+    assert {c.appid for c in retriever.retrieve(state, k=50)} == {str(i) for i in [*range(100, 103), *range(300, 320)]}

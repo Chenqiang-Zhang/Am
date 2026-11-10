@@ -48,7 +48,8 @@ def run_report(dialogues: list[dict]) -> dict:
     g = user_means(dialogues, PAIR[0], "SR@5", "parsed")
     v = user_means(dialogues, PAIR[1], "SR@5", "parsed")
     result = {"main": paired(g, v), "rates": {}, "cost": {}, "by_parse": {}}
-    for group in GROUPS:
+    groups = list(GROUPS) + sorted({d["group"] for d in dialogues} - set(GROUPS))
+    for group in groups:
         parsed = user_means(dialogues, group, "SR@5", "parsed")
         exact = user_means(dialogues, group, "SR@5", "exact")
         if not parsed:

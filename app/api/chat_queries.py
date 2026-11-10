@@ -12,6 +12,13 @@ than a common one. Feature-only tag groups (Steam services such as anti-cheat, W
 not count: they say nothing about what a game is like, rare ones would score high, and V's documents and
 the questions leave them out too.
 
+Soft mode (GraphRetriever(soft_weight=w)): the state's tentative keys, read from free text and possibly wrong,
+do not filter. Each one a game has adds w to its score, and so does a shared developer when the same_developer
+relation is tentative. With soft_tier, only the games meeting the most tentative keys any game meets are
+returned (filling one list with near misses if they are fewer), so the questioner's pool is what the hard
+filter would give whenever some game meets them all. A large w orders the games that meet every tentative key first, as the hard filter
+would, and then the near misses; a small one lets tag strength and the anchor's paths weigh as much.
+
 Tags count only through HAS_TAG edges with no rank (genres and features) or a rank within TAG_MAX_RANK (user
 tags), the same edges GAME_COLUMNS shows, the simulator's target attributes use and the questioner asks about.
 Popularity and co-play leave out one player's PLAYED edges when the retriever is built for an evaluated player
@@ -45,6 +52,8 @@ CO_PLAY_PRIOR = 50
 # Co-play counts depend only on the anchors and the left-out player, not on the rest of the state, so a
 # retriever keeps the last few and later turns of a dialogue skip the aggregation.
 CO_PLAY_CACHE_SIZE = 16
+# Soft tier mode: when fewer games than this meet the most tentative keys, near misses fill up to it (one list).
+SOFT_FILL = 10
 
 
 @dataclass(frozen=True)
@@ -125,6 +134,26 @@ PLAYERS_QUERY = """
 MATCH (p:Player)
 WHERE EXISTS { (p)-[:PLAYED]->(:Game) } AND ($exclude_player IS NULL OR p.player_id <> $exclude_player)
 RETURN count(p) AS n
+"""
+# Soft mode: T1 on the firm keys only, with each game's tentative studios and the developers it shares with the
+# anchors, which are required only when the same_developer relation is firm. Without the firm filter it returns
+# most of the games, so players are not counted here but taken from GAME_PLAYERS_QUERY once per retriever,
+# less the evaluated player's own plays (PLAYER_GAMES_QUERY): the same numbers T1_RETURN counts.
+SOFT_QUERY = T1_MATCH + """
+  AND (NOT $require_shared_studio OR EXISTS { MATCH (g)-[:DEVELOPED_BY]->(s:Studio)<-[:DEVELOPED_BY]-(a:Game)
+                                              WHERE a.appid IN $anchors AND s.studio_id <> '' })
+RETURN g.appid AS appid,
+       [(g)-[ht:HAS_TAG]->(t:Tag)
+        WHERE t.tag_id IN $wanted_tag_ids AND (ht.rank IS NULL OR ht.rank <= $max_rank)
+        | {tag_id: t.tag_id, rank: ht.rank}] AS matched,
+       [(g)-[:DEVELOPED_BY]->(s:Studio) WHERE s.studio_id IN $soft_studios | s.studio_id] AS soft_studios,
+       [(g)-[:DEVELOPED_BY]->(s:Studio)<-[:DEVELOPED_BY]-(a:Game)
+        WHERE a.appid IN $anchors AND s.studio_id <> '' | {studio_id: s.studio_id, anchor: a.appid}] AS studios
+"""
+
+GAME_PLAYERS_QUERY = "MATCH (g:Game) RETURN g.appid AS appid, COUNT { (g)<-[:PLAYED]-(:Player) } AS players"
+PLAYER_GAMES_QUERY = """
+MATCH (:Player {player_id: $player_id})-[:PLAYED]->(g:Game) RETURN g.appid AS appid, count(*) AS n
 """
 
 
@@ -300,12 +329,31 @@ def score_similar_rows(rows: list[dict], profile: AnchorProfile, anchors: list[s
     return rank_candidates(candidates)
 
 
+def soft_met(row: dict, state: ChatState) -> int:
+    """How many tentative keys the game has, plus one for a shared developer if that relation is tentative."""
+    tags = {tag_key(match["tag_id"]) for match in row["matched"]}
+    studios = {"studio:" + studio for studio in row["soft_studios"]}
+    met = sum(key in tags or key in studios for key in state.tentative)
+    if state.tentative_relation and state.relation == "same_developer" and row["studios"]:
+        met += 1
+    return met
+
+
+def soft_bonus(row: dict, state: ChatState, weight: float) -> float:
+    """`weight` for each tentative key the game has, and for a shared developer if that relation is tentative."""
+    return weight * soft_met(row, state)
+
+
 class GraphRetriever:
     """Retriever G. Validates the state against the graph, then runs T3 for a same_developer or co_played
-    anchor, T2 for a similar one and T1 without an anchor."""
+    anchor, T2 for a similar one and T1 without an anchor. With `soft_weight`, the state's tentative keys and
+    relation rank instead of filter (see the module's notes)."""
 
-    def __init__(self, reader: GraphReader, vocabulary: Vocabulary | None = None) -> None:
+    def __init__(self, reader: GraphReader, vocabulary: Vocabulary | None = None,
+                 soft_weight: float | None = None, soft_tier: bool = False) -> None:
         self.reader = reader
+        self.soft_weight = soft_weight
+        self.soft_tier = soft_tier
         self.exclude_player: str | None = None
         self.vocabulary = vocabulary or load_vocabulary(reader)
         self.max_players = reader.query(
@@ -313,8 +361,25 @@ class GraphRetriever:
         )[0]["n"]
         self._new_co_play_cache()
         # one box shared by every copy from excluding_player, so the profile is loaded once
-        self._profile_box: dict[str, AnchorProfile] = {}
+        self._profile_box: dict = {}  # "profile": AnchorProfile, "players": {appid: players}
         self._profile_lock = threading.Lock()
+        self._own_plays: dict[str, int] | None = None
+
+    def players(self) -> dict[str, int]:
+        """Each game's players without exclude_player (soft mode), the all-player counts loaded on first use."""
+        with self._profile_lock:
+            if "players" not in self._profile_box:
+                self._profile_box["players"] = {row["appid"]: row["players"]
+                                                for row in self.reader.query(GAME_PLAYERS_QUERY)}
+            players = self._profile_box["players"]
+        if self.exclude_player is None:
+            return players
+        if self._own_plays is None:
+            self._own_plays = {row["appid"]: row["n"]
+                               for row in self.reader.query(PLAYER_GAMES_QUERY, player_id=self.exclude_player)}
+        if not self._own_plays:
+            return players
+        return {**players, **{appid: players[appid] - n for appid, n in self._own_plays.items() if appid in players}}
 
     def profile(self) -> AnchorProfile:
         """T2's tag groups (feature-only ones left out), developers and IDF, loaded on first use."""
@@ -332,6 +397,7 @@ class GraphRetriever:
         """The same retriever with `player_id`'s plays left out of popularity and co-play (evaluation only)."""
         retriever = copy.copy(self)
         retriever.exclude_player = player_id
+        retriever._own_plays = None
         retriever._new_co_play_cache()
         return retriever
 
@@ -354,6 +420,8 @@ class GraphRetriever:
 
     def retrieve(self, state: ChatState, k: int) -> list[Candidate]:
         state = state.restricted_to(self.vocabulary.attribute_keys, self.vocabulary.appids)
+        if self.soft_weight is not None and (state.tentative or state.tentative_relation):
+            return self.retrieve_soft(state, k)
         params = t1_parameters(state, self.vocabulary, self.exclude_player)
         if state.anchors and state.relation == "same_developer":
             rows = self.reader.query(T3_STUDIO_QUERY, **params, anchors=state.anchors)
@@ -366,3 +434,43 @@ class GraphRetriever:
         if state.anchors:  # relation "similar"
             return score_similar_rows(rows, self.profile(), state.anchors, self.max_players)[:k]
         return score_t1_rows(rows, self.max_players)[:k]
+
+    def retrieve_soft(self, state: ChatState, k: int) -> list[Candidate]:
+        firm = state.model_copy(update={"include": state.firm, "tentative": []})
+        params = t1_parameters(firm, self.vocabulary, self.exclude_player)
+        wanted = t1_parameters(state, self.vocabulary)["wanted_tag_ids"]
+        soft_studios = [attribute_value(key) for key in state.tentative if attribute_kind(key) == "studio"]
+        same_developer = bool(state.anchors) and state.relation == "same_developer"
+        rows = self.reader.query(
+            SOFT_QUERY, **{**params, "wanted_tag_ids": wanted}, soft_studios=soft_studios, anchors=state.anchors,
+            require_shared_studio=same_developer and not state.tentative_relation,
+        )
+        players = self.players()
+        rows = [{**row, "players": players.get(row["appid"], 0)} for row in rows]
+        if same_developer:
+            ranked = score_studio_rows(rows, self.max_players)
+        elif state.anchors and state.relation == "co_played":
+            co_rows, all_players = self.co_play(state.anchors)
+            ranked = score_co_play_rows(rows, co_rows, self.max_players, all_players)
+        elif state.anchors:
+            ranked = score_similar_rows(rows, self.profile(), state.anchors, self.max_players)
+        else:
+            ranked = score_t1_rows(rows, self.max_players)
+        by_appid = {row["appid"]: row for row in rows}
+        if not self.soft_tier:
+            return rank_candidates([
+                candidate.model_copy(update={"score": candidate.score
+                                             + soft_bonus(by_appid[candidate.appid], state, self.soft_weight)})
+                for candidate in ranked
+            ])[:k]
+        # Tier mode: only the games that meet the most tentative keys any game meets, as the hard filter would
+        # give when that is all of them, then near misses (fewest keys missed first) only to fill one list. Scores
+        # stay those of the hard path, since the questioner weights the pool by them; so the filled part may
+        # score above the tier it follows.
+        met = {c.appid: soft_met(by_appid[c.appid], state) for c in ranked}
+        best = max(met.values(), default=0)
+        top = [c for c in ranked if met[c.appid] == best]
+        if len(top) >= min(k, SOFT_FILL):
+            return top[:k]
+        rest = sorted((c for c in ranked if met[c.appid] < best), key=lambda c: -met[c.appid])
+        return (top + rest)[:min(k, SOFT_FILL)]
