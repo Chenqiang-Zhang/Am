@@ -31,10 +31,25 @@ def test_report_compares_g_and_v_on_parsed_openings_and_the_cost_of_parsing():
         dialogues += [dialogue("G", player, "parsed", 2), dialogue("G", player, "exact", 1),
                       dialogue("V-entropy", player, "parsed", None), dialogue("V-entropy", player, "exact", 3)]
     r = run_report(dialogues)
-    assert r["main"]["mean"] == 1.0
+    assert r["main"]["G vs V-entropy"]["mean"] == 1.0
     assert r["cost"]["G"]["mean"] == 0.0 and r["rates"]["G"]["parsed"]["SR@1"] == 0.0
     both = report({"x": {"dialogues": dialogues, "manifest": {}}, "y": {"dialogues": dialogues, "manifest": {}}})
-    assert both["x"]["main"]["holm_p"] >= both["x"]["main"]["wilcoxon_p"]
+    t = both["x"]["main"]["G vs V-entropy"]
+    assert t["holm_p"] >= t["wilcoxon_p"]
+
+
+def test_with_g_tier_the_main_pairs_are_g_tier_against_g_and_v_holm_adjusted_together():
+    dialogues = []
+    for player in "abcdefghij":
+        for mode in ("parsed", "exact"):
+            dialogues += [dialogue("G-tier100", player, mode, 1), dialogue("G", player, mode, 1 if mode == "exact" else None),
+                          dialogue("V-entropy", player, mode, None)]
+    r = run_report(dialogues)
+    assert set(r["main"]) == {"G-tier100 vs G", "G-tier100 vs V-entropy"}
+    assert r["main"]["G-tier100 vs G"]["mean"] == 1.0 and r["exact_opening"]["G-tier100 vs G"]["mean"] == 0.0
+    both = report({"x": {"dialogues": dialogues, "manifest": {}}, "y": {"dialogues": dialogues, "manifest": {}}})
+    single = report({"x": {"dialogues": dialogues, "manifest": {}}})
+    assert both["x"]["main"]["G-tier100 vs G"]["holm_p"] > single["x"]["main"]["G-tier100 vs G"]["holm_p"]
 
 
 def test_finished_runs_are_told_apart_by_parse_model(tmp_path):

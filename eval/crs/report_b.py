@@ -1,9 +1,12 @@
-"""The B-layer report: the plan's tests over finished B-layer runs of run_e1 (B_PLAN.md, 統計).
+"""The B-layer report: the plan's tests over finished B-layer runs of run_e1 (B_PLAN.md, B_TIER_PLAN.md).
 
     python -m eval.crs.report_b [--root data/eval/b]
+    python -m eval.crs.report_b --root data/eval/b_tier     # the G-tier experiment
 
 Reads every finished run under the root (one per layer and parse model) and gives:
-  - main: in each run, G vs V-entropy in SR@5 from the parsed opening. All of them are Holm-adjusted together.
+  - main: in each run, SR@5 from the parsed opening for each main pair: G vs V-entropy in the B layer, and
+    G-tier vs G and G-tier vs V-entropy when the runs have G-tier. All of them are Holm-adjusted together.
+  - same opening: the main pairs from the true opening too (descriptive; G-tier should equal G there).
   - cost of parsing: per group, SR@5 from the parsed opening minus SR@5 from the true one (descriptive).
   - parsing: the share of openings parsed exactly as intended, and SR@1, hDCG and the same tests in the
     dialogues whose opening was parsed exactly or not (descriptive).
@@ -18,9 +21,18 @@ from pathlib import Path
 from eval.crs.run_e1 import METRICS
 from eval.stats import holm, paired_bootstrap_ci, wilcoxon_signed_rank
 
-OUT_ROOT = Path("data/eval/b_reports")
 PAIR = ("G", "V-entropy")
+TIER = "G-tier100"
+TIER_PAIRS = ((TIER, "G"), (TIER, "V-entropy"))
 GROUPS = ("G", "G-static", "V-entropy", "V-static", "P")
+
+
+def main_pairs(dialogues: list[dict]) -> tuple[tuple[str, str], ...]:
+    return TIER_PAIRS if any(d["group"] == TIER for d in dialogues) else (PAIR,)
+
+
+def pair_name(pair: tuple[str, str]) -> str:
+    return f"{pair[0]} vs {pair[1]}"
 
 
 def user_means(dialogues: list[dict], group: str, metric: str, mode: str) -> dict[str, float]:
@@ -45,9 +57,12 @@ def paired(a: dict[str, float], b: dict[str, float]) -> dict:
 
 
 def run_report(dialogues: list[dict]) -> dict:
-    g = user_means(dialogues, PAIR[0], "SR@5", "parsed")
-    v = user_means(dialogues, PAIR[1], "SR@5", "parsed")
-    result = {"main": paired(g, v), "rates": {}, "cost": {}, "by_parse": {}}
+    pairs = main_pairs(dialogues)
+    result = {"main": {}, "exact_opening": {}, "rates": {}, "cost": {}, "by_parse": {}}
+    for a, b in pairs:
+        for key, mode in (("main", "parsed"), ("exact_opening", "exact")):
+            result[key][pair_name((a, b))] = paired(user_means(dialogues, a, "SR@5", mode),
+                                                    user_means(dialogues, b, "SR@5", mode))
     groups = list(GROUPS) + sorted({d["group"] for d in dialogues} - set(GROUPS))
     for group in groups:
         parsed = user_means(dialogues, group, "SR@5", "parsed")
@@ -62,19 +77,20 @@ def run_report(dialogues: list[dict]) -> dict:
         result["cost"][group] = paired(parsed, exact)
     for name, wanted in (("parsed_exactly", True), ("parsed_wrongly", False)):
         part = [d for d in dialogues if d["opening_mode"] == "parsed" and d["parse_exact"] is wanted]
-        result["by_parse"][name] = {
-            "dialogues_g": sum(d["group"] == PAIR[0] for d in part),
-            "G vs V-entropy SR@5": paired(user_means(part, PAIR[0], "SR@5", "parsed"),
-                                          user_means(part, PAIR[1], "SR@5", "parsed"))}
+        result["by_parse"][name] = {"dialogues": sum(d["group"] == pairs[0][0] for d in part)}
+        for a, b in pairs:
+            result["by_parse"][name][pair_name((a, b)) + " SR@5"] = paired(
+                user_means(part, a, "SR@5", "parsed"), user_means(part, b, "SR@5", "parsed"))
     return result
 
 
 def report(runs: dict[str, dict]) -> dict:
     result = {name: run_report(run["dialogues"]) for name, run in runs.items()}
-    adjusted = holm({name: r["main"]["wilcoxon_p"] for name, r in result.items()
-                     if r["main"]["wilcoxon_p"] is not None})
+    adjusted = holm({(name, pair): t["wilcoxon_p"] for name, r in result.items() for pair, t in r["main"].items()
+                     if t["wilcoxon_p"] is not None})
     for name, r in result.items():
-        r["main"]["holm_p"] = adjusted.get(name)
+        for pair, t in r["main"].items():
+            t["holm_p"] = adjusted.get((name, pair))
         r["parsing"] = runs[name]["manifest"].get("parsing")
     return result
 
@@ -102,9 +118,14 @@ def fmt(t: dict) -> str:
 
 
 def print_report(result: dict) -> None:
-    print("main: G vs V-entropy, SR@5 from the parsed opening (Holm over all runs)")
+    print("main: SR@5 from the parsed opening (Holm over all runs and pairs)")
     for name, r in result.items():
-        print(f"  {name:40s} {fmt(r['main'])}")
+        for pair, t in r["main"].items():
+            print(f"  {name:32s} {pair:22s} {fmt(t)}")
+    print("same pairs from the true opening (descriptive)")
+    for name, r in result.items():
+        for pair, t in r["exact_opening"].items():
+            print(f"  {name:32s} {pair:22s} {fmt(t)}")
     for name, r in result.items():
         parsing = r.get("parsing") or {}
         print(f"\n[{name}] openings parsed exactly: {parsing.get('exact')}, errors {parsing.get('errors')}")
@@ -112,8 +133,10 @@ def print_report(result: dict) -> None:
             p, e = rates["parsed"], rates["exact"]
             print(f"  {group:10s} SR@5 parsed {p['SR@5']:.3f} exact {e['SR@5']:.3f}  SR@1 {p['SR@1']:.3f}/"
                   f"{e['SR@1']:.3f}  cost {fmt(r['cost'][group])}")
-        for part, t in r["by_parse"].items():
-            print(f"  {part:16s} G vs V-entropy SR@5 {fmt(t['G vs V-entropy SR@5'])}")
+        for part, tests in r["by_parse"].items():
+            for key, t in tests.items():
+                if key != "dialogues":
+                    print(f"  {part:16s} {key:27s} {fmt(t)}")
 
 
 def main() -> None:
@@ -130,8 +153,9 @@ def main() -> None:
     inputs = {name: {"run": run["path"], "git_commit": run["manifest"]["git_commit"], "users": run["manifest"]["users"],
                      "seeds": run["manifest"]["seeds"], "freeze": bool(run["manifest"].get("freeze"))}
               for name, run in runs.items()}
-    OUT_ROOT.mkdir(parents=True, exist_ok=True)
-    out = OUT_ROOT / f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}_{splits.pop()}.json"
+    out_root = args.root.parent / f"{args.root.name}_reports"  # data/eval/b -> data/eval/b_reports
+    out_root.mkdir(parents=True, exist_ok=True)
+    out = out_root / f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}_{splits.pop()}.json"
     out.write_text(json.dumps({"runs": result, "inputs": inputs, "made": datetime.now(timezone.utc).isoformat()},
                               ensure_ascii=False, indent=2))
     print_report(result)

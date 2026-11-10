@@ -31,6 +31,10 @@ records the parse model's digest and the Japanese tag names.
 
     python -m eval.crs.run_e1 --parse-model qwen2.5:7b-instruct --users 300 --layer similar
 
+The G-tier experiment (--tier, B_TIER_PLAN.md) is the B layer plus G-tier100, G with the opening's conditions
+tentative (chat_queries.py). Its test users are the ones after the B layer's first TIER_TEST_OFFSET of each
+layer; its outputs go to data/eval/b_tier_pre/ or data/eval/b_tier/, its freeze is B_TIER_FREEZE.json.
+
 A turn log's pool_size is 0 when no pool was retrieved (the list hit, or it was the last turn).
 Before any dialogue it checks that popularity, and in the co_play layer co-play, leave the evaluated player out
 (the plan's acceptance conditions) and stops on a mismatch. Writes manifest.json, dialogues.jsonl,
@@ -112,6 +116,12 @@ B_OUT_ROOTS = {"dev": Path("data/eval/b_pre"), "test": Path("data/eval/b")}
 B_FREEZE_PATH = Path("eval/crs/B_FREEZE.json")
 B_PLAN_PATH = Path("eval/crs/B_PLAN.md")
 PARSE_MODELS = ("qwen2.5:7b-instruct", "qwen3.5:9b")
+# The G-tier experiment (--tier, B_TIER_PLAN.md): the B layer plus G-tier, on test users the B layer did not use.
+TIER_OUT_ROOTS = {"dev": Path("data/eval/b_tier_pre"), "test": Path("data/eval/b_tier")}
+TIER_FREEZE_PATH = Path("eval/crs/B_TIER_FREEZE.json")
+TIER_PLAN_PATH = Path("eval/crs/B_TIER_PLAN.md")
+TIER_WEIGHT = 100.0
+TIER_TEST_OFFSET = 300  # the B layer's test took the first 300 users of each layer
 PARSE_WORKERS = 2
 LAYERS = ("none", "same_developer", "similar", "co_play")
 # anchor_gain: the graph effect is how much more G gains from the anchor than V-entropy does
@@ -158,9 +168,9 @@ class User:
 
 
 def select_users(reader: GraphReader, facts: dict[str, GameFacts], whitelist: tuple[str, ...], count: int,
-                 titles: dict[str, str], layer: str = "none", split: str = "dev"):
+                 titles: dict[str, str], layer: str = "none", split: str = "dev", offset: int = 0):
     """The first `count` users of the split in the sample order; in an anchor layer, the first who have its
-    anchor."""
+    anchor. `offset` skips that many such users first (users an earlier experiment used)."""
     players = [row["player_id"] for row in reader.query(PLAYERS_QUERY, min_played=MIN_PLAYED)]
     dev = sample_order([player_id for player_id in players if is_dev(player_id) == (split == "dev")])
     medians = {row["appid"]: row["median"] for row in reader.query(MEDIAN_QUERY)}
@@ -193,9 +203,11 @@ def select_users(reader: GraphReader, facts: dict[str, GameFacts], whitelist: tu
                 skipped["no_layer_anchor"] += 1
                 continue
             users.append(user)
-            if len(users) == count:
-                return users, {"players_min_played": len(players), "dev_players": len(dev), "skipped": skipped}
-    return users, {"players_min_played": len(players), "dev_players": len(dev), "skipped": skipped}
+            if len(users) == offset + count:
+                return users[offset:], {"players_min_played": len(players), "dev_players": len(dev),
+                                        "skipped": skipped, "offset": offset}
+    return users[offset:], {"players_min_played": len(players), "dev_players": len(dev), "skipped": skipped,
+                            "offset": offset}
 
 
 def check_leakage(reader, retriever: GraphRetriever, popularity: PopularityRetriever, users, whitelist, workers):
@@ -618,6 +630,9 @@ def main() -> None:
     parser.add_argument("--soft-tier-weight", type=float, action="append", default=[],
                         help="B layer, dev: also run G-tier<w>, G-soft<w> returning only the games that meet the "
                              "most tentative keys, filled to one list (repeatable)")
+    parser.add_argument("--tier", action="store_true",
+                        help="the G-tier experiment (B_TIER_PLAN.md): the B layer plus G-tier; its test users are "
+                             f"the ones after the B layer's first {TIER_TEST_OFFSET}")
     parser.add_argument("--openings", type=Path,
                         help="B layer, dev: reuse openings.jsonl of an earlier run instead of parsing again")
     parser.add_argument("--freeze", action="store_true",
@@ -627,9 +642,17 @@ def main() -> None:
         raise SystemExit("the main E1 has no wrong answers; --error-rate is for dev only")
     b_layer = args.parse_model is not None
     if (args.soft_weight or args.soft_tier_weight or args.openings) and (args.split == "test" or not b_layer):
-        raise SystemExit("--soft-weight and --openings are for the B layer's dev split only")
-    out_root = (B_OUT_ROOTS if b_layer else OUT_ROOTS)[args.split]
-    freeze_path, plan_path = (B_FREEZE_PATH, B_PLAN_PATH) if b_layer else (FREEZE_PATH, PLAN_PATH)
+        raise SystemExit("--soft-weight, --soft-tier-weight and --openings are for the B layer's dev split only")
+    if args.tier and not b_layer:
+        raise SystemExit("--tier needs --parse-model")
+    if args.tier and (args.soft_weight or args.soft_tier_weight):
+        raise SystemExit("--tier runs G-tier with the plan's weight only")
+    offset = TIER_TEST_OFFSET if args.tier and args.split == "test" else 0
+    if args.tier:
+        args.soft_tier_weight = [TIER_WEIGHT]
+    out_root = (TIER_OUT_ROOTS if args.tier else B_OUT_ROOTS if b_layer else OUT_ROOTS)[args.split]
+    freeze_path, plan_path = ((TIER_FREEZE_PATH, TIER_PLAN_PATH) if args.tier else
+                              (B_FREEZE_PATH, B_PLAN_PATH) if b_layer else (FREEZE_PATH, PLAN_PATH))
     if args.split == "test":
         done = finished_test_runs(out_root, args.layer, args.parse_model)
         if done:
@@ -681,7 +704,7 @@ def main() -> None:
         print(f"frozen plan matches ({freeze['frozen_at']}, commit {str(freeze.get('git_commit'))[:12]})")
 
     titles = {row["appid"]: row["name"] or "" for row in reader.query(TITLES_QUERY)}
-    users, selection = select_users(reader, facts, catalog.keys, args.users, titles, args.layer, args.split)
+    users, selection = select_users(reader, facts, catalog.keys, args.users, titles, args.layer, args.split, offset)
     if args.layer != "none":
         selection["same_series"] = sum(layer_anchor(user, args.layer).same_series for user in users)
     print(f"users: {len(users)} ({args.split}, layer {args.layer}), selection {selection}")
@@ -753,7 +776,8 @@ def main() -> None:
     if args.layer != "none" and not b_layer:
         summary["anchor_gain"] = anchor_gain(dialogues)
     manifest = {
-        "experiment": ("B" if b_layer else "E1") + ("" if args.split == "test" else "-pre"), "split": args.split,
+        "experiment": ("B-tier" if args.tier else "B" if b_layer else "E1") + ("" if args.split == "test" else "-pre"),
+        "split": args.split,
         "users": len(users), "parse_model": args.parse_model, "parsing": parsing,
         "seeds": args.seeds, "groups": present_groups(dialogues), "freeze": freeze,
         "soft_weights": args.soft_weight, "soft_tier_weights": args.soft_tier_weight,
