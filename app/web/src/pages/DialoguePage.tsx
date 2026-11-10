@@ -6,6 +6,7 @@ import ChatBubble from "../components/ChatBubble";
 import GameCard from "../components/GameCard";
 import { cardFromCandidate } from "../components/cardData";
 import DialogueStatePanel from "../components/DialogueStatePanel";
+import LiveDialogue from "../components/LiveDialogue";
 import type { PageControls } from "../components/PageHeader";
 import QuestionWhy from "../components/QuestionWhy";
 import styles from "./DialoguePage.module.css";
@@ -13,10 +14,32 @@ import styles from "./DialoguePage.module.css";
 const DIALOGUES = (mock as { dialogues: RecordedDialogue[] }).dialogues;
 const ANSWERS: Answer[] = ["yes", "no", "no_preference"];
 
-// Replays recorded dialogues turn by turn. When the dialogue API exists, `turns` will grow from its responses
-// and the answer buttons will send the user's choice instead of showing the recorded one.
+type Mode = "live" | "replay";
+
+// The dialogue tab: a real dialogue with the API, or a replay of dialogues recorded for the evaluation.
 export default function DialoguePage(controls: PageControls) {
   const { devMode } = controls;
+  const { t } = useI18n();
+  const d = t.dialogue;
+  const [mode, setMode] = useState<Mode>("live");
+
+  return (
+    <div className={styles.page}>
+      <div className={styles.modes} role="tablist">
+        {(["live", "replay"] as Mode[]).map((m) => (
+          <button key={m} type="button" role="tab" aria-selected={mode === m}
+                  className={mode === m ? styles.modeActive : styles.mode} onClick={() => setMode(m)}>
+            {m === "live" ? d.modeLive : d.modeReplay}
+          </button>
+        ))}
+      </div>
+      {mode === "live" ? <LiveDialogue devMode={devMode} /> : <ReplayDialogue devMode={devMode} />}
+    </div>
+  );
+}
+
+// Replays recorded dialogues turn by turn, with the simulated user's answers.
+function ReplayDialogue({ devMode }: { devMode: boolean }) {
   const { t } = useI18n();
   const d = t.dialogue;
   const [index, setIndex] = useState(0);
@@ -43,15 +66,11 @@ export default function DialoguePage(controls: PageControls) {
   }
 
   if (!dialogue || !current) {
-    return (
-      <div className={styles.page}>
-      </div>
-    );
+    return null;
   }
 
   return (
-    <div className={styles.page}>
-
+    <>
       <p className={styles.note}>{d.replayNote}</p>
 
       <div className={styles.toolbar}>
@@ -85,7 +104,7 @@ export default function DialoguePage(controls: PageControls) {
           <DialogueStatePanel state={current.state} />
         </div>
       </div>
-    </div>
+    </>
   );
 }
 
@@ -117,7 +136,7 @@ function Turn({ turn, latest, last, devMode }: TurnProps) {
         <div className={styles.list}>
           {turn.candidates.map((game, i) => (
             <GameCard key={game.appid} data={cardFromCandidate(game, i + 1, t, devMode)} rank={i + 1}
-                      devMode={devMode} actions />
+                      devMode={devMode} />
           ))}
         </div>
       ) : (

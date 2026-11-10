@@ -167,6 +167,15 @@
   color: var(--color-danger-text);
 }
 
+.tentative {
+  margin-left: 2px;
+  padding: 0 5px;
+  border: 1px dashed currentColor;
+  border-radius: 999px;
+  font-size: 10px;
+  opacity: 0.85;
+}
+
 .reason {
   margin: 0;
   display: flex;
@@ -326,6 +335,11 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.actions button:hover {
+  border-color: var(--color-primary);
+  color: var(--color-text);
 }
 
 .actions button {

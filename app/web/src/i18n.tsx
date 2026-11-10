@@ -3,6 +3,22 @@ import type { Lang } from "./types/recommend";
 import type { Answer, Attribute, Relation } from "./types/dialogue";
 
 interface DialogueDict {
+  modeLive: string;
+  modeReplay: string;
+  liveNote: string;
+  livePlaceholder: string;
+  liveEmpty: string;
+  readNothing: string;
+  unmatched: (words: string[]) => string;
+  cardSaid: Record<"similar" | "same_developer" | "reject", (name: string) => string>;
+  confirmSaid: (labels: string[]) => string;
+  removeSaid: (labels: string[]) => string;
+  confirmRelationSaid: string;
+  confirm: string;
+  remove: string;
+  tentative: string;
+  tentativeHelp: string;
+  noMoreQuestions: string;
   replayNote: string;
   pick: string;
   relationName: Record<Relation | "none", string>;
@@ -58,7 +74,8 @@ interface DialogueDict {
     like: string;
     sameDeveloper: string;
     notThis: string;
-    soon: string;
+    tentative: string;
+    tentativeTitle: string;
   };
 }
 
@@ -150,6 +167,27 @@ const ja: Dict = {
   tabDialogue: "対話",
   tabPreview: "試作",
   dialogue: {
+    modeLive: "話してみる",
+    modeReplay: "評価の記録を再生",
+    liveNote:
+      "グラフで探す対話型推薦です。文章で伝えた条件は「仮」として扱い、合うものが少なければ近いゲームも見せます。質問にボタンで答えるか、右の条件の ✓ を押すと確定します。",
+    livePlaceholder: "例：協力プレイできるホラーで、2000円以下のもの",
+    liveEmpty: "条件に合うゲームが見つかりませんでした。右の条件を ✕ で外すか、別の言い方で伝えてください。",
+    readNothing: "条件を読み取れませんでした。ジャンルやゲーム名を入れて言い直してください。",
+    unmatched: (words) => `${words.map((w) => `「${w}」`).join("")}はグラフの言葉に結びつけられませんでした。`,
+    cardSaid: {
+      similar: (name) => `${name}に近いものがいい`,
+      same_developer: (name) => `${name}と同じ開発元のものがいい`,
+      reject: (name) => `${name}は違う`,
+    },
+    confirmSaid: (labels) => `${labels.map((l) => `「${l}」`).join("")}で合っています`,
+    removeSaid: (labels) => `${labels.map((l) => `「${l}」`).join("")}は外して`,
+    confirmRelationSaid: "基準のゲームとの関係は合っています",
+    confirm: "合っている",
+    remove: "外す",
+    tentative: "仮",
+    tentativeHelp: "点線は文章から読み取った「仮」の条件です。合っていれば ✓、違っていれば ✕。",
+    noMoreQuestions: "質問ではこれ以上絞り込めません。文章で条件を足すか、カードのボタンで伝えてください。",
     replayNote:
       "評価用に記録した対話を再生しています。ユーザ役は模擬ユーザ、検索はグラフ（G）です。新しい対話 API につないだら、同じ画面で実際に話せるようにします。",
     pick: "対話を選ぶ",
@@ -230,7 +268,8 @@ const ja: Dict = {
       like: "これに近いもの",
       sameDeveloper: "同じ開発元で",
       notThis: "これは違う",
-      soon: "対話 API につないだら使えます",
+      tentative: "仮",
+      tentativeTitle: "文章から読み取った仮の条件です。合わないゲームも、近い候補として出ることがあります。",
     },
   },
 };
@@ -278,6 +317,27 @@ const en: Dict = {
   tabDialogue: "Dialogue",
   tabPreview: "preview",
   dialogue: {
+    modeLive: "Talk",
+    modeReplay: "Replay an evaluation",
+    liveNote:
+      "A dialogue recommender that searches the graph. Conditions you type are tentative: if few games meet them all, close ones are shown too. Answering a question with a button, or ✓ on the right, makes them firm.",
+    livePlaceholder: "e.g. a co-op horror game under $15",
+    liveEmpty: "No game fits. Remove a condition on the right with ✕, or say it another way.",
+    readNothing: "No condition could be read. Try again with a genre or a game's name.",
+    unmatched: (words) => `Could not link ${words.map((w) => `"${w}"`).join(", ")} to the graph.`,
+    cardSaid: {
+      similar: (name) => `Something like ${name}`,
+      same_developer: (name) => `By the same developer as ${name}`,
+      reject: (name) => `Not ${name}`,
+    },
+    confirmSaid: (labels) => `Yes, ${labels.join(", ")}`,
+    removeSaid: (labels) => `Drop ${labels.join(", ")}`,
+    confirmRelationSaid: "Yes, that relation to the reference game",
+    confirm: "Right",
+    remove: "Remove",
+    tentative: "tentative",
+    tentativeHelp: "Dashed conditions were read from your text and are tentative. ✓ if right, ✕ if wrong.",
+    noMoreQuestions: "Questions can't narrow it down further. Add a condition in words, or use a card's buttons.",
     replayNote:
       "Replaying a dialogue recorded for evaluation: a simulated user talks to the graph retriever (G). Once the new dialogue API is connected, the same screen will take real input.",
     pick: "Choose a dialogue",
@@ -358,7 +418,8 @@ const en: Dict = {
       like: "More like this",
       sameDeveloper: "Same developer",
       notThis: "Not this",
-      soon: "Available once the dialogue API is connected",
+      tentative: "tentative",
+      tentativeTitle: "Read from your text, not confirmed: games without it may be shown as close matches.",
     },
   },
 };

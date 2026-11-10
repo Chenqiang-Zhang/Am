@@ -95,7 +95,11 @@ export function cardFromCandidate(game: DialogueCandidate, rank: number, t: Dict
     price: game.price,
     currency: "USD",
     meta: info ? [...info.developers, ...(info.year ? [t.dialogue.card.released(info.year)] : [])] : [],
-    checks: game.checks.map((check) => ({ label: checkLabel(check, t), ok: check.ok })),
+    checks: game.checks.map((check) => ({
+      label: checkLabel(check, t),
+      ok: check.ok,
+      tentative: check.kind !== "budget" && check.tentative === true,
+    })),
     reason,
     chips,
     stats: info

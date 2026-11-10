@@ -34,9 +34,16 @@
 }
 
 .pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   padding: 1px 8px;
   border-radius: 999px;
   font-size: 12px;
+}
+
+.label {
+  overflow-wrap: anywhere;
 }
 
 .want {
@@ -45,12 +52,60 @@
   border: 1px solid rgba(34, 197, 94, 0.4);
 }
 
+/* read from free text, not confirmed */
+.wantTentative {
+  composes: pill;
+  background: rgba(34, 197, 94, 0.06);
+  border: 1px dashed rgba(34, 197, 94, 0.6);
+}
+
 .avoid {
   composes: pill;
   background: var(--color-danger-bg);
   border: 1px solid var(--color-danger-border);
+}
+
+.avoid .label {
   text-decoration: line-through;
   text-decoration-color: var(--color-danger-text);
+}
+
+.mark {
+  font-size: 10px;
+  color: var(--color-text-muted);
+}
+
+.confirm,
+.remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.confirm:hover:not(:disabled) {
+  border-color: rgba(34, 197, 94, 0.8);
+  color: #86efac;
+}
+
+.remove:hover:not(:disabled) {
+  border-color: var(--color-danger-border);
+  color: var(--color-danger-text);
+}
+
+.help {
+  margin: var(--space-3) 0 0;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--color-text-muted);
 }
 
 .anchor {
@@ -60,6 +115,12 @@
 .relation {
   composes: pill;
   background: var(--color-primary-weak);
+  color: var(--color-primary-hover);
+}
+
+.relationTentative {
+  composes: pill;
+  border: 1px dashed var(--color-primary-hover);
   color: var(--color-primary-hover);
 }
 

@@ -14,6 +14,7 @@ export interface CardChip {
 export interface CardCheck {
   label: string;
   ok: boolean;
+  tentative?: boolean; // a condition read from free text, not confirmed: a game may be shown without it
 }
 
 export interface CardStats {

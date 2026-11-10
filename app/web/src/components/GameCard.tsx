@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { CardStats, GameCardData } from "../types/card";
+import type { CardActionKind } from "../types/dialogue";
 import { useI18n } from "../i18n";
 import GameDrawer from "./GameDrawer";
 import styles from "./GameCard.module.css";
@@ -8,7 +9,7 @@ interface Props {
   data: GameCardData;
   rank: number;
   devMode: boolean;
-  actions?: boolean; // the dialogue's next-step buttons (disabled until the dialogue API is connected)
+  onAction?: (action: CardActionKind) => void; // the live dialogue's next-step buttons; none without it
 }
 
 const CHIPS_SHOWN = 3;
@@ -44,7 +45,7 @@ export function StatsLine({ stats }: { stats: CardStats }) {
   );
 }
 
-export default function GameCard({ data, rank, devMode, actions = false }: Props) {
+export default function GameCard({ data, rank, devMode, onAction }: Props) {
   const { t } = useI18n();
   const c = t.dialogue.card;
   const [imageFailed, setImageFailed] = useState(false);
@@ -81,9 +82,11 @@ export default function GameCard({ data, rank, devMode, actions = false }: Props
         {data.checks.length > 0 && (
           <ul className={styles.checks}>
             {data.checks.map((check, i) => (
-              <li key={i} className={check.ok ? styles.ok : styles.ng}>
+              <li key={i} className={check.ok ? styles.ok : styles.ng}
+                  title={check.tentative ? c.tentativeTitle : undefined}>
                 <span aria-hidden="true">{check.ok ? "✓" : "✗"}</span>
                 {check.label}
+                {check.tentative && <span className={styles.tentative}>{c.tentative}</span>}
               </li>
             ))}
           </ul>
@@ -127,11 +130,11 @@ export default function GameCard({ data, rank, devMode, actions = false }: Props
             {c.details(data.readableReviews)}
             <span aria-hidden="true">›</span>
           </button>
-          {actions && (
-            <div className={styles.actions} title={c.soon}>
-              <button type="button" disabled>{c.like}</button>
-              <button type="button" disabled>{c.sameDeveloper}</button>
-              <button type="button" disabled>{c.notThis}</button>
+          {onAction && (
+            <div className={styles.actions}>
+              <button type="button" onClick={() => onAction("similar")}>{c.like}</button>
+              <button type="button" onClick={() => onAction("same_developer")}>{c.sameDeveloper}</button>
+              <button type="button" onClick={() => onAction("reject")}>{c.notThis}</button>
             </div>
           )}
         </div>

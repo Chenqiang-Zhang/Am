@@ -1,6 +1,7 @@
-// The dialogue recommender's turn, as the screen expects it. For now it is filled from recorded E1-pre
-// dialogues (src/mocks/dialogues.json, built by scripts/build_dialogue_mock.py); the dialogue API is meant to
-// return the same shape. Field names follow app/api/chat_state.py (ChatState, ChatEvidence).
+// The dialogue recommender's turn, as the screen expects it. POST /dialogue/turn returns it (app/api/dialogue.py),
+// and the replay of recorded evaluation dialogues reads the same shape (src/mocks/dialogues.json, built by
+// scripts/build_dialogue_mock.py). Both are built by app/api/dialogue_view.py. Field names follow
+// app/api/chat_state.py (ChatState, ChatEvidence).
 
 export type AttributeKind = "tag" | "studio" | "price";
 
@@ -26,6 +27,9 @@ export interface DialogueState {
   relation: Relation | null;
   max_price: number | null;
   min_price: number | null; // more than, from a "no" to a price band
+  // keys of include read from free text, not confirmed with a button: G-tier ranks by them instead of filtering
+  tentative?: string[];
+  tentative_relation?: boolean; // the anchors' relation was read from free text
 }
 
 export type EvidencePath = "tag" | "anchor_tag" | "studio" | "co_play";
@@ -40,7 +44,7 @@ export interface Evidence {
 
 // One condition of the state and whether the game meets it.
 export type ConditionCheck =
-  | { kind: "include" | "exclude"; attribute: Attribute; ok: boolean }
+  | { kind: "include" | "exclude"; attribute: Attribute; ok: boolean; tentative?: boolean }
   | { kind: "budget"; min: number | null; max: number | null; ok: boolean };
 
 // Facts about the game from the graph, besides the evidence for this recommendation.
@@ -69,6 +73,9 @@ export interface DialogueCandidate {
 }
 
 export interface UserTurn {
+  text?: string | null; // live dialogues: what the user typed (include etc. are what the parser read from it)
+  max_price?: number | null;
+  unmatched?: string[]; // words the parser could not link to the graph
   include: Attribute[];
   exclude: Attribute[];
   anchors: GameRef[];
@@ -105,4 +112,26 @@ export interface RecordedDialogue {
   anchor: GameRef | null;
   target: GameRef;
   turns: DialogueTurn[];
+}
+
+// POST /dialogue/turn. The browser keeps `state` (graph IDs, opaque to the screen) and sends it back each turn.
+export type CardActionKind = "similar" | "same_developer" | "reject";
+
+export interface DialogueTurnRequest {
+  dialogue_id?: string;
+  state?: unknown;
+  text?: string;
+  answer?: { key: string; answer: Answer };
+  confirm?: string[];
+  confirm_relation?: boolean;
+  remove?: string[];
+  card?: { appid: string; action: CardActionKind };
+  lang: "ja" | "en";
+}
+
+export interface DialogueTurnResponse {
+  dialogue_id: string;
+  retriever: "tier" | "hard";
+  state: unknown;
+  turn: DialogueTurn;
 }

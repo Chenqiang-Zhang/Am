@@ -1,12 +1,18 @@
 from contextlib import asynccontextmanager
 from functools import cache
 
-from fastapi import Depends, FastAPI, Query
+import threading
+
+from fastapi import Depends, FastAPI, HTTPException, Query
 
 from utils.graph_reader import GraphReader
 from utils.llm_client import LlmClient
 
 from .chat import chat
+from .chat_queries import GraphRetriever
+from .chat_questioner import load_catalog
+from .dialogue import TIER_WEIGHT, DialogueEngine, DialogueRequest, ParserUnavailable, RETRIEVER_MODE
+from .dialogue_view import Names, game_info
 from .models import (
     ChatRequest,
     ChatResponse,
@@ -30,6 +36,35 @@ def get_llm_client() -> LlmClient:
     return LlmClient("chat")
 
 
+_parser_lock = threading.Lock()
+_parser_box: dict = {}
+
+
+def _parse(text: str):
+    """The Japanese parser (chat_nlu.py), loaded on the first free text: it embeds the graph's names via Ollama."""
+    from .chat_nlu import load_parser
+
+    with _parser_lock:
+        if "parser" not in _parser_box:
+            try:
+                _parser_box["parser"] = load_parser(get_graph_reader())
+            except (OSError, RuntimeError) as error:  # Ollama is not reachable, or lacks the model
+                raise ParserUnavailable() from error
+    try:
+        return _parser_box["parser"].parse(text)
+    except OSError as error:
+        raise ParserUnavailable() from error
+
+
+@cache
+def get_dialogue_engine() -> DialogueEngine:
+    reader = get_graph_reader()
+    tier = RETRIEVER_MODE == "tier"
+    retriever = GraphRetriever(reader, soft_weight=TIER_WEIGHT if tier else None, soft_tier=tier)
+    return DialogueEngine(retriever, load_catalog(reader), Names(reader), lambda appids: game_info(reader, appids),
+                          _parse, mode="tier" if tier else "hard")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     yield
@@ -51,6 +86,14 @@ def post_chat(
     llm_client: LlmClient = Depends(get_llm_client),
 ) -> ChatResponse:
     return chat(reader, llm_client, request.messages, request.player_id, request.limit, request.lang)
+
+
+@app.post("/dialogue/turn")
+def post_dialogue_turn(request: DialogueRequest, engine: DialogueEngine = Depends(get_dialogue_engine)) -> dict:
+    try:
+        return engine.turn(request)
+    except ParserUnavailable as error:
+        raise HTTPException(status_code=503, detail="parser unavailable") from error
 
 
 @app.post("/recommend", response_model=RecommendResponse)

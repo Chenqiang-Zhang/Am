@@ -1,0 +1,217 @@
+"""The dialogue recommender's turn (POST /dialogue/turn).
+
+The browser keeps the state (ChatState, graph IDs only) and sends it back with each turn, so the server holds no
+session; the state is validated as untrusted input. One turn:
+
+1. The user's input becomes state updates. Free text goes through the parser (chat_nlu.py) and its include keys
+   and relation are tentative. Buttons are firm: an answer to the question, confirming or removing a tentative
+   condition, a card's "something like this" / "same developer" (a new anchor) or "not this" (rejected).
+2. The retriever returns the list (LIST_SIZE games), which is recorded as shown, then the pool for the next
+   question (POOL_SIZE), as in the evaluation (eval/crs/simulator.py).
+3. The response carries the new state and what the screen shows (dialogue_view.py).
+
+The retriever is G-tier by default (DIALOGUE_RETRIEVER=tier): tentative conditions rank instead of filter, and
+only the games meeting the most of them come back (B_TIER_PLAN.md; on the test split it beat both G and
+V-entropy on dialogues with a parsed opening, and equalled G when the parse was right). DIALOGUE_RETRIEVER=hard
+gives G, which filters by every condition.
+"""
+
+import json
+import os
+import time
+import uuid
+from collections.abc import Callable
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from .chat_questioner import POOL_SIZE, EntropyQuestioner, QuestionCatalog, entropy_table
+from .chat_state import (
+    ATTRIBUTE_KEY,
+    APPID,
+    MAX_ANCHORS,
+    MAX_SEEN_GAMES,
+    Candidate,
+    ChatState,
+    Relation,
+    Retriever,
+    TurnUpdate,
+    _clean,
+    apply_update,
+    record_question,
+    record_shown,
+)
+from .dialogue_view import Names, candidate_view, question_why, state_view
+from .models import Lang
+
+LIST_SIZE = 10
+MAX_TEXT = 300
+TIER_WEIGHT = 100.0  # eval/crs/run_e1.py TIER_WEIGHT; with soft_tier it only picks the tier, never the order
+RETRIEVER_MODE = os.environ.get("DIALOGUE_RETRIEVER", "tier")
+LOG_ROOT = Path(os.environ.get("DIALOGUE_LOG_ROOT", "data/logs/dialogue"))
+
+Answer = Literal["yes", "no", "no_preference"]
+
+
+class AnswerInput(BaseModel):
+    key: str
+    answer: Answer
+
+
+class CardAction(BaseModel):
+    appid: str
+    action: Literal["similar", "same_developer", "reject"]
+
+
+class DialogueRequest(BaseModel):
+    dialogue_id: str | None = None  # the browser's id for the conversation; the server makes one if missing
+    state: ChatState | None = None
+    text: str | None = Field(default=None, max_length=MAX_TEXT)
+    answer: AnswerInput | None = None
+    confirm: list[str] = Field(default_factory=list)  # tentative keys the user confirmed
+    confirm_relation: bool = False  # the user confirmed the anchors' relation read from free text
+    remove: list[str] = Field(default_factory=list)  # keys the user took off (not avoided: just not wanted)
+    card: CardAction | None = None
+    lang: Lang = "ja"
+
+
+Parse = Callable[[str], TurnUpdate]
+
+
+class DialogueEngine:
+    """One turn of the dialogue, with the graph parts passed in (tests give fakes)."""
+
+    def __init__(self, retriever: Retriever, catalog: QuestionCatalog, names: Names,
+                 game_info: Callable[[list[str]], dict[str, dict]], parse: Parse | None,
+                 mode: str = RETRIEVER_MODE, log_root: Path | None = LOG_ROOT) -> None:
+        self.retriever = retriever
+        self.catalog = catalog
+        self.questioner = EntropyQuestioner(catalog)
+        self.names = names
+        self.game_info = game_info
+        self.parse = parse
+        self.mode = mode
+        self.log_root = log_root
+
+    def updates(self, request: DialogueRequest, state: ChatState) -> tuple[list[TurnUpdate], dict]:
+        """The request's state updates, free text first so that a button in the same request wins, and what the
+        parser understood (for the screen)."""
+        updates: list[TurnUpdate] = []
+        understood: dict = {"text": None, "unmatched": []}
+        text = (request.text or "").strip()
+        if text:
+            if self.parse is None:
+                raise ParserUnavailable()
+            parsed = self.parse(text)
+            understood = {"text": text, "unmatched": list(getattr(parsed, "unmatched", []) or []),
+                          "update": TurnUpdate(**parsed.model_dump(include=set(TurnUpdate.model_fields)))}
+            updates.append(understood["update"].model_copy(update={"tentative": True}))
+        if request.answer is not None and ATTRIBUTE_KEY.match(request.answer.key):
+            key, answer = request.answer.key, request.answer.answer
+            updates.append(TurnUpdate(include=[key]) if answer == "yes"
+                           else TurnUpdate(exclude=[key]) if answer == "no"
+                           else TurnUpdate(no_preference=[key]))
+        confirm = [key for key in _clean(request.confirm, ATTRIBUTE_KEY, 30) if key in state.tentative]
+        if confirm:
+            updates.append(TurnUpdate(include=confirm))
+        remove = _clean(request.remove, ATTRIBUTE_KEY, 30)
+        if remove:
+            updates.append(TurnUpdate(no_preference=remove))
+        return updates, understood
+
+    def apply(self, state: ChatState, request: DialogueRequest, updates: list[TurnUpdate]) -> ChatState:
+        turn = state.turn + 1
+        for update in updates:
+            state = apply_update(state, update)
+        if request.confirm_relation:
+            state = state.model_copy(update={"tentative_relation": False})
+        card = request.card
+        if card is not None and APPID.match(card.appid):
+            if card.action == "reject":
+                rejected = _clean(state.rejected + [card.appid], APPID, MAX_SEEN_GAMES)
+                state = state.model_copy(update={"rejected": rejected})
+            else:  # a card's button names the game as the one anchor, firmly
+                relation: Relation = card.action
+                state = ChatState(**{**state.model_dump(), "anchors": [card.appid][:MAX_ANCHORS],
+                                     "relation": relation, "tentative_relation": False})
+        return ChatState(**{**state.model_dump(), "turn": turn})
+
+    def turn(self, request: DialogueRequest) -> dict:
+        start = time.perf_counter()
+        dialogue_id = request.dialogue_id or uuid.uuid4().hex
+        before = request.state or ChatState()
+        updates, understood = self.updates(request, before)
+        state = self.apply(before, request, updates)
+        shown = self.retriever.retrieve(state, LIST_SIZE)
+        after = record_shown(state, [candidate.appid for candidate in shown])
+        pool: list[Candidate] = self.retriever.retrieve(after, POOL_SIZE) if shown else []
+        question = self.questioner.choose(after, pool) if pool else None
+        entropy = entropy_table(after, pool, self.catalog) if question else {}
+        if question is not None:
+            after = record_question(after, question)
+        seconds = time.perf_counter() - start
+
+        lang = request.lang
+        info = self.game_info([candidate.appid for candidate in shown])
+        parsed_update: TurnUpdate | None = understood.get("update")
+        response = {
+            "dialogue_id": dialogue_id,
+            "retriever": self.mode,
+            "state": after.model_dump(),
+            "turn": {
+                "turn": state.turn,
+                "user": {
+                    "text": understood["text"],
+                    "include": [self.names.attribute(k, lang) for k in (parsed_update.include if parsed_update else [])],
+                    "exclude": [self.names.attribute(k, lang) for k in (parsed_update.exclude if parsed_update else [])],
+                    "anchors": [self.names.game(a) for a in (parsed_update.anchors if parsed_update else [])],
+                    "relation": parsed_update.relation if parsed_update else None,
+                    "max_price": parsed_update.max_price if parsed_update else None,
+                    "unmatched": understood["unmatched"],
+                    "answer": ({"question": self.names.attribute(request.answer.key, lang),
+                                "answer": request.answer.answer} if request.answer else None),
+                },
+                "state": state_view(state, self.names, lang),
+                "candidates": [candidate_view(c, state, self.catalog, self.names, info, lang) for c in shown],
+                "question": self.names.attribute(question, lang) if question else None,
+                "answer": None,
+                "why": question_why(question, pool, entropy, self.catalog, self.names, lang) if question else None,
+                "hit_rank": None,
+            },
+        }
+        self.log(dialogue_id, request, before, state, shown, len(pool), question, seconds)
+        return response
+
+    def log(self, dialogue_id: str, request: DialogueRequest, before: ChatState, state: ChatState,
+            shown: list[Candidate], pool_size: int, question: str | None, seconds: float) -> None:
+        """One JSON line per turn, to see later how often G-tier falls back to a lower tier on real input."""
+        if self.log_root is None:
+            return
+        now = datetime.now(timezone.utc)
+        record = {
+            "at": now.isoformat(),
+            "dialogue_id": dialogue_id,
+            "retriever": self.mode,
+            "request": request.model_dump(exclude={"state"}),
+            "state_before": before.model_dump(),
+            "state": state.model_dump(),
+            "shown": [c.appid for c in shown],
+            "unmet_tentative": {c.appid: [k for k in state.tentative if not self.catalog.has(c.appid, k)]
+                                for c in shown},
+            "pool_size": pool_size,
+            "question": question,
+            "seconds": round(seconds, 3),
+        }
+        path = self.log_root / f"{now:%Y-%m-%d}.jsonl"
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as file:
+                file.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except OSError:
+            pass  # a log that cannot be written must not break the dialogue
+
+
+class ParserUnavailable(Exception):
+    """Free text came in, but the parser (Ollama) could not be loaded."""
