@@ -27,14 +27,15 @@ def load_questions(path: Path = QUESTIONS_PATH) -> list[dict]:
     return [json.loads(line) for line in path.open(encoding="utf-8") if line.strip()]
 
 
-def split_of(questions: list[dict]) -> dict[str, str]:
-    """A third of each category goes to dev, the rest to test, by the hash of the question id."""
+def split_of(questions: list[dict], salt: str = "e2-split") -> dict[str, str]:
+    """A third of each category goes to dev, the rest to test, by the hash of the question id. The parser v3
+    questions use their own salt (PARSER_V3_PLAN.md)."""
     split: dict[str, str] = {}
     by_category: dict[str, list[str]] = {}
     for question in questions:
         by_category.setdefault(question["category"], []).append(question["id"])
     for ids in by_category.values():
-        ranked = sorted(ids, key=lambda i: hashlib.sha256(f"e2-split:{i}".encode()).hexdigest())
+        ranked = sorted(ids, key=lambda i: hashlib.sha256(f"{salt}:{i}".encode()).hexdigest())
         dev = round(len(ranked) * DEV_SHARE)
         for position, question_id in enumerate(ranked):
             split[question_id] = "dev" if position < dev else "test"
@@ -152,9 +153,11 @@ def questions_sha256(path: Path = QUESTIONS_PATH) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true", help="validate the questions against the graph")
+    parser.add_argument("--questions", type=Path, default=QUESTIONS_PATH)
+    parser.add_argument("--salt", default="e2-split", help="the split's hash salt (parser v3: parser-v3-split)")
     args = parser.parse_args()
-    questions = load_questions()
-    split = split_of(questions)
+    questions = load_questions(args.questions)
+    split = split_of(questions, args.salt)
     if args.check:
         from utils.graph_reader import GraphReader
 
@@ -169,7 +172,7 @@ def main() -> None:
         counts.setdefault(q["category"], {"dev": 0, "test": 0})[split[q["id"]]] += 1
     for category, c in counts.items():
         print(f"  {category:10s} dev {c['dev']}  test {c['test']}")
-    print(f"questions sha256 {questions_sha256()[:12]}")
+    print(f"questions sha256 {questions_sha256(args.questions)[:12]}")
 
 
 if __name__ == "__main__":
