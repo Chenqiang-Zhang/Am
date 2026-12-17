@@ -102,3 +102,12 @@ def test_engine_without_an_explainer_leaves_the_reason_to_the_screen(tmp_path):
                             lambda appids: {}, None, mode="tier", log_root=None)
     response = engine.turn(DialogueRequest(state=ChatState()))
     assert all(card["explanation"] is None for card in response["turn"]["candidates"])
+
+
+def test_facts_say_small_co_play_shares_as_under_one_percent_and_drop_repeated_names():
+    evidence = [{"path": "co_play", "label": "", "share": 0.004, "anchor": PORTAL, "count": 17},
+                {"path": "anchor_tag", "label": "ストラテジー", "share": 2.0, "anchor": PORTAL},
+                {"path": "anchor_tag", "label": "ストラテジー", "share": 1.0, "anchor": PORTAL}]
+    out = facts(candidate(evidence=evidence))
+    assert out[0]["text"] == "「Portal」を遊んだ人のうち 17 人（1%未満）が、このゲームも遊んでいる"
+    assert [f["kind"] for f in out] == ["co_play", "anchor_tag"]
