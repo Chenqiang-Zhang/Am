@@ -1,3 +1,4 @@
+import os
 from contextlib import asynccontextmanager
 from functools import cache
 
@@ -9,6 +10,7 @@ from utils.graph_reader import GraphReader
 from utils.llm_client import LlmClient
 
 from .chat import chat
+from .chat_evidence import Explainer
 from .chat_queries import GraphRetriever
 from .chat_questioner import load_catalog
 from .dialogue import TIER_WEIGHT, DialogueEngine, DialogueRequest, ParserUnavailable, RETRIEVER_MODE
@@ -56,13 +58,22 @@ def _parse(text: str):
         raise ParserUnavailable() from error
 
 
+def _explain_complete(messages: list[dict], schema: dict) -> dict:
+    """The reasons' LLM call: the parser's Ollama model (chat_nlu.py), imported on first use."""
+    from .chat_nlu import ollama_complete
+
+    return ollama_complete(messages, schema)
+
+
 @cache
 def get_dialogue_engine() -> DialogueEngine:
     reader = get_graph_reader()
     tier = RETRIEVER_MODE == "tier"
     retriever = GraphRetriever(reader, soft_weight=TIER_WEIGHT if tier else None, soft_tier=tier)
     return DialogueEngine(retriever, load_catalog(reader), Names(reader), lambda appids: game_info(reader, appids),
-                          _parse, mode="tier" if tier else "hard")
+                          _parse, mode="tier" if tier else "hard",
+                          explainer=Explainer(_explain_complete) if os.environ.get("DIALOGUE_EXPLAIN", "1") != "0"
+                          else None)
 
 
 @asynccontextmanager

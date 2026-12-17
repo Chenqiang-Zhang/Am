@@ -8,7 +8,8 @@ session; the state is validated as untrusted input. One turn:
    condition, a card's "something like this" / "same developer" (a new anchor) or "not this" (rejected).
 2. The retriever returns the list (LIST_SIZE games), which is recorded as shown, then the pool for the next
    question (POOL_SIZE), as in the evaluation (eval/crs/simulator.py).
-3. The response carries the new state and what the screen shows (dialogue_view.py).
+3. The response carries the new state and what the screen shows (dialogue_view.py). With an explainer, the LLM
+   writes the top games' reasons from their graph evidence only (chat_evidence.py, one call per turn).
 
 The retriever is G-tier by default (DIALOGUE_RETRIEVER=tier): tentative conditions rank instead of filter, and
 only the games meeting the most of them come back (B_TIER_PLAN.md; on the test split it beat both G and
@@ -27,6 +28,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from .chat_evidence import Explainer
 from .chat_questioner import POOL_SIZE, EntropyQuestioner, QuestionCatalog, entropy_table
 from .chat_state import (
     ATTRIBUTE_KEY,
@@ -88,7 +90,8 @@ class DialogueEngine:
 
     def __init__(self, retriever: Retriever, catalog: QuestionCatalog, names: Names,
                  game_info: Callable[[list[str]], dict[str, dict]], parse: Parse | None,
-                 mode: str = RETRIEVER_MODE, log_root: Path | None = LOG_ROOT) -> None:
+                 mode: str = RETRIEVER_MODE, log_root: Path | None = LOG_ROOT,
+                 explainer: Explainer | None = None) -> None:
         self.retriever = retriever
         self.catalog = catalog
         self.questioner = EntropyQuestioner(catalog)
@@ -97,6 +100,7 @@ class DialogueEngine:
         self.parse = parse
         self.mode = mode
         self.log_root = log_root
+        self.explainer = explainer
 
     def updates(self, request: DialogueRequest, state: ChatState) -> tuple[list[TurnUpdate], dict]:
         """The request's state updates, free text first so that a button in the same request wins, and what the
@@ -187,6 +191,12 @@ class DialogueEngine:
 
         lang = request.lang
         info = self.game_info([candidate.appid for candidate in shown])
+        views = [candidate_view(c, state, self.catalog, self.names, info, lang) for c in shown]
+        explain_start = time.perf_counter()
+        explanations = self.explainer.explain(views, lang) if self.explainer is not None and views else {}
+        explain_seconds = time.perf_counter() - explain_start
+        for view in views:
+            view["explanation"] = explanations.get(view["appid"])
         parsed_update: TurnUpdate | None = understood.get("update")
         response = {
             "dialogue_id": dialogue_id,
@@ -206,7 +216,7 @@ class DialogueEngine:
                                 "answer": request.answer.answer} if request.answer else None),
                 },
                 "state": state_view(state, self.names, lang),
-                "candidates": [candidate_view(c, state, self.catalog, self.names, info, lang) for c in shown],
+                "candidates": views,
                 "question": self.names.attribute(question, lang) if question else None,
                 "answer": None,
                 "why": question_why(question, pool, entropy, self.catalog, self.names, lang) if question else None,
@@ -215,13 +225,16 @@ class DialogueEngine:
                           for option in relax],
             },
         }
-        self.log(dialogue_id, request, before, state, shown, len(pool), question, seconds, relax)
+        self.log(dialogue_id, request, before, state, shown, len(pool), question, seconds, relax,
+                 explanations, explain_seconds)
         return response
 
     def log(self, dialogue_id: str, request: DialogueRequest, before: ChatState, state: ChatState,
             shown: list[Candidate], pool_size: int, question: str | None, seconds: float,
-            relax: list[dict] | None = None) -> None:
-        """One JSON line per turn, to see later how often G-tier falls back to a lower tier on real input."""
+            relax: list[dict] | None = None, explanations: dict | None = None,
+            explain_seconds: float = 0.0) -> None:
+        """One JSON line per turn, to see later how often G-tier falls back to a lower tier on real input, and
+        what the LLM wrote as reasons from which facts (for E4)."""
         if self.log_root is None:
             return
         now = datetime.now(timezone.utc)
@@ -239,6 +252,8 @@ class DialogueEngine:
             "relax": relax or [],
             "question": question,
             "seconds": round(seconds, 3),
+            "explanations": explanations or {},
+            "explain_seconds": round(explain_seconds, 3),
         }
         path = self.log_root / f"{now:%Y-%m-%d}.jsonl"
         try:

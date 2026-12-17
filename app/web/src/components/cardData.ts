@@ -55,6 +55,16 @@ function graphReason(evidence: Evidence[], t: Dict): [string | null, Evidence[]]
   return [null, []];
 }
 
+// The LLM's sentence (live dialogues), and the evidence of the facts it says it used.
+function llmReason(game: DialogueCandidate): [string | null, Evidence[]] {
+  const explanation = game.explanation!;
+  const said = explanation.all_facts
+    .filter((fact) => explanation.facts.includes(fact.id) && fact.evidence !== null)
+    .map((fact) => game.evidence[fact.evidence!])
+    .filter((item): item is Evidence => item !== undefined);
+  return [explanation.text, said];
+}
+
 function evidenceChip(item: Evidence, t: Dict): CardChip {
   const d = t.dialogue;
   const anchor = item.anchor?.name ?? "";
@@ -82,7 +92,7 @@ function checkLabel(check: ConditionCheck, t: Dict): string {
 // (all of the evidence in the developer view).
 export function cardFromCandidate(game: DialogueCandidate, rank: number, t: Dict, devMode: boolean): GameCardData {
   const info = game.info;
-  const [reason, said] = graphReason(game.evidence, t);
+  const [reason, said] = game.explanation ? llmReason(game) : graphReason(game.evidence, t);
   const chips = [...game.evidence]
     .filter((item) => devMode || (item.path !== "tag" && !said.includes(item)))
     .sort((a, b) => CHIP_ORDER[a.path] - CHIP_ORDER[b.path] || b.share - a.share)

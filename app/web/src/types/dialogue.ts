@@ -59,6 +59,21 @@ export interface GameInfo {
   top_tags: string[]; // its user tags of rank 1-5
 }
 
+// A fact the reason's LLM was given (app/api/chat_evidence.py): one evidence path or a met or missed condition.
+export interface ExplanationFact {
+  id: string; // "f1"
+  kind: EvidencePath | "exclude" | "unmet" | "budget";
+  text: string;
+  evidence: number | null; // index into the candidate's evidence, for a path
+}
+
+// The LLM's reason for a top game, written from its facts only. Live dialogues only, and only when the LLM answered.
+export interface Explanation {
+  text: string;
+  facts: string[]; // ids of the facts the LLM says it used
+  all_facts: ExplanationFact[];
+}
+
 export interface DialogueCandidate {
   appid: string;
   name: string;
@@ -70,6 +85,7 @@ export interface DialogueCandidate {
   evidence: Evidence[];
   checks: ConditionCheck[];
   info: GameInfo | null;
+  explanation?: Explanation | null;
 }
 
 export interface UserTurn {
