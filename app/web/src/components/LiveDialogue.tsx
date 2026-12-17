@@ -8,6 +8,7 @@ import type {
   DialogueState,
   DialogueTurn,
   DialogueTurnRequest,
+  Relaxation,
 } from "../types/dialogue";
 import { useI18n } from "../i18n";
 import ChatBubble from "./ChatBubble";
@@ -87,6 +88,11 @@ export default function LiveDialogue({ devMode }: { devMode: boolean }) {
   const onConfirm = (a: Attribute) => send({ confirm: [a.key] }, d.confirmSaid([a.label]));
   const onRemove = (a: Attribute) => send({ remove: [a.key] }, d.removeSaid([a.label]));
   const onConfirmRelation = () => send({ confirm_relation: true }, d.confirmRelationSaid);
+  const onRelax = (r: Relaxation) => {
+    if (r.kind === "budget") send({ clear_budget: true }, d.clearBudgetSaid);
+    else if (r.kind === "anchor") send({ clear_anchor: true }, d.clearAnchorSaid);
+    else if (r.attribute) send({ remove: [r.attribute.key] }, d.removeSaid([r.attribute.label]));
+  };
 
   return (
     <>
@@ -99,7 +105,7 @@ export default function LiveDialogue({ devMode }: { devMode: boolean }) {
           <ChatBubble role="assistant" content={t.greeting} />
           {turns.map((item, i) => (
             <LiveTurnView key={`${dialogueId}-${i}`} item={item} latest={i === turns.length - 1 && !loading}
-                          devMode={devMode} onAnswer={onAnswer} onCard={onCard} />
+                          devMode={devMode} onAnswer={onAnswer} onCard={onCard} onRelax={onRelax} />
           ))}
           {pending && <ChatBubble role="user" content={pending} />}
           {pending && <ChatBubble role="assistant" content="" loading />}
@@ -130,9 +136,10 @@ interface TurnProps {
   devMode: boolean;
   onAnswer: (question: Attribute, answer: Answer) => void;
   onCard: (game: DialogueCandidate, action: CardActionKind) => void;
+  onRelax: (relaxation: Relaxation) => void;
 }
 
-function LiveTurnView({ item, latest, devMode, onAnswer, onCard }: TurnProps) {
+function LiveTurnView({ item, latest, devMode, onAnswer, onCard, onRelax }: TurnProps) {
   const { t } = useI18n();
   const d = t.dialogue;
   const { said, turn } = item;
@@ -152,7 +159,21 @@ function LiveTurnView({ item, latest, devMode, onAnswer, onCard }: TurnProps) {
       )}
 
       {turn.candidates.length === 0 ? (
-        <ChatBubble role="assistant" content={d.liveEmpty} />
+        <>
+          <ChatBubble role="assistant" content={(turn.relax?.length ?? 0) > 0 ? d.relaxIntro : d.relaxNone} />
+          {latest && (turn.relax?.length ?? 0) > 0 && (
+            <div className={styles.answers}>
+              {turn.relax?.map((r) => (
+                <button key={`${r.kind}-${r.key ?? ""}`} type="button" className={styles.answerButton}
+                        onClick={() => onRelax(r)}>
+                  {d.relaxOption(
+                    r.kind === "budget" ? d.relaxBudget : r.kind === "anchor" ? d.relaxAnchor : `「${r.attribute?.label}」`,
+                    r.count, r.capped)}
+                </button>
+              ))}
+            </div>
+          )}
+        </>
       ) : (
         <>
           <ChatBubble role="assistant" content={d.listIntro(turn.candidates.length)} />

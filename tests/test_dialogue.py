@@ -49,6 +49,10 @@ class FakeRetriever:
                 continue
             if any(CATALOG.has(appid, key) for key in state.exclude):
                 continue
+            price = GAMES[appid].price
+            if (state.max_price is not None and price > state.max_price) or \
+                    (state.min_price is not None and price <= state.min_price):
+                continue
             met = sum(CATALOG.has(appid, key) for key in state.tentative)
             out.append(Candidate(appid=appid, score=1.0 + met))
         return sorted(out, key=lambda c: (-c.score, int(c.appid)))[:k]
@@ -146,3 +150,42 @@ def test_japanese_tag_names(tmp_path):
     assert names.attribute("tag:co_op", "ja")["label"] == "協力プレイ"
     assert names.attribute("tag:co_op", "en")["label"] == "Co-op"
     assert names.attribute("tag:horror", "ja")["label"] == "Horror"
+
+
+def test_nothing_fits_offers_conditions_to_drop_never_exclusions(tmp_path):
+    e = engine(None, tmp_path)
+    # Co-op and Horror both: 0, 15. Action excluded: 15 left. Budget under 10 leaves none.
+    state = ChatState(include=["tag:co_op", "tag:horror"], exclude=["tag:action"], max_price=10)
+    response = e.turn(DialogueRequest(state=state))
+    view = response["turn"]
+    assert view["candidates"] == []
+    relax = view["relax"]
+    kinds = [(r["kind"], r["key"]) for r in relax]
+    assert ("budget", None) in kinds
+    assert all(r["kind"] != "exclude" for r in relax)
+    assert relax == sorted(relax, key=lambda r: -r["count"])
+    budget = next(r for r in relax if r["kind"] == "budget")
+    assert budget["count"] == 1 and budget["attribute"] is None  # game 15
+    co_op = next(r for r in relax if r["key"] == "tag:co_op")
+    assert co_op["attribute"]["label"] == "Co-op"
+    assert co_op["count"] == 1  # horror, not action, under 10: game 5
+    log = [json.loads(line) for line in next(tmp_path.glob("*.jsonl")).open()]
+    assert log[-1]["relax"] == relax_without_labels(relax)
+
+
+def relax_without_labels(relax):
+    return [{k: v for k, v in r.items() if k != "attribute"} for r in relax]
+
+
+def test_relaxations_only_when_nothing_fits(tmp_path):
+    response = engine(None, tmp_path).turn(DialogueRequest(state=ChatState(include=["tag:co_op"])))
+    assert response["turn"]["candidates"] and response["turn"]["relax"] == []
+
+
+def test_clear_budget_and_anchor(tmp_path):
+    e = engine(None, tmp_path)
+    state = ChatState(max_price=5, min_price=1, anchors=["3"], relation="same_developer")
+    after = ChatState(**e.turn(DialogueRequest(state=state, clear_budget=True))["state"])
+    assert after.max_price is None and after.min_price is None and after.anchors == ["3"]
+    after = ChatState(**e.turn(DialogueRequest(state=state, clear_anchor=True))["state"])
+    assert after.anchors == [] and after.relation is None and after.max_price == 5

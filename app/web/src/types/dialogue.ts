@@ -103,6 +103,15 @@ export interface DialogueTurn {
   answer: Answer | null;
   why: QuestionWhy | null;
   hit_rank: number | null;
+  relax?: Relaxation[]; // live dialogues, when nothing fits: conditions to drop and the games there would then be
+}
+
+export interface Relaxation {
+  kind: "include" | "budget" | "anchor";
+  key: string | null;
+  attribute: Attribute | null; // the include key's name
+  count: number;
+  capped: boolean; // count is the cap: at least this many
 }
 
 export interface RecordedDialogue {
@@ -126,6 +135,8 @@ export interface DialogueTurnRequest {
   confirm_relation?: boolean;
   remove?: string[];
   card?: { appid: string; action: CardActionKind };
+  clear_budget?: boolean;
+  clear_anchor?: boolean;
   lang: "ja" | "en";
 }
 

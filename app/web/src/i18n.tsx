@@ -7,7 +7,6 @@ interface DialogueDict {
   modeReplay: string;
   liveNote: string;
   livePlaceholder: string;
-  liveEmpty: string;
   readNothing: string;
   unmatched: (words: string[]) => string;
   cardSaid: Record<"similar" | "same_developer" | "reject", (name: string) => string>;
@@ -19,6 +18,13 @@ interface DialogueDict {
   tentative: string;
   tentativeHelp: string;
   noMoreQuestions: string;
+  relaxIntro: string;
+  relaxNone: string;
+  relaxOption: (what: string, count: number, capped: boolean) => string;
+  relaxBudget: string;
+  relaxAnchor: string;
+  clearBudgetSaid: string;
+  clearAnchorSaid: string;
   replayNote: string;
   pick: string;
   relationName: Record<Relation | "none", string>;
@@ -172,7 +178,6 @@ const ja: Dict = {
     liveNote:
       "グラフで探す対話型推薦です。文章で伝えた条件は「仮」として扱い、合うものが少なければ近いゲームも見せます。質問にボタンで答えるか、右の条件の ✓ を押すと確定します。",
     livePlaceholder: "例：協力プレイできるホラーで、2000円以下のもの",
-    liveEmpty: "条件に合うゲームが見つかりませんでした。右の条件を ✕ で外すか、別の言い方で伝えてください。",
     readNothing: "条件を読み取れませんでした。ジャンルやゲーム名を入れて言い直してください。",
     unmatched: (words) => `${words.map((w) => `「${w}」`).join("")}はグラフの言葉に結びつけられませんでした。`,
     cardSaid: {
@@ -188,6 +193,13 @@ const ja: Dict = {
     tentative: "仮",
     tentativeHelp: "点線は文章から読み取った「仮」の条件です。合っていれば ✓、違っていれば ✕。",
     noMoreQuestions: "質問ではこれ以上絞り込めません。文章で条件を足すか、カードのボタンで伝えてください。",
+    relaxIntro: "条件に合うゲームが見つかりませんでした。どれか1つを外すと、次の本数が見つかります。",
+    relaxNone: "条件に合うゲームが見つかりませんでした。条件を1つ外すだけでは見つからないので、言い直すか「最初から」で始め直してください。",
+    relaxOption: (what, count, capped) => `${what}を外す（${count}${capped ? " 本以上" : " 本"}）`,
+    relaxBudget: "予算",
+    relaxAnchor: "基準のゲーム",
+    clearBudgetSaid: "予算は気にしない",
+    clearAnchorSaid: "基準のゲームは外して",
     replayNote:
       "評価用に記録した対話を再生しています。ユーザ役は模擬ユーザ、検索はグラフ（G）です。新しい対話 API につないだら、同じ画面で実際に話せるようにします。",
     pick: "対話を選ぶ",
@@ -322,7 +334,6 @@ const en: Dict = {
     liveNote:
       "A dialogue recommender that searches the graph. Conditions you type are tentative: if few games meet them all, close ones are shown too. Answering a question with a button, or ✓ on the right, makes them firm.",
     livePlaceholder: "e.g. a co-op horror game under $15",
-    liveEmpty: "No game fits. Remove a condition on the right with ✕, or say it another way.",
     readNothing: "No condition could be read. Try again with a genre or a game's name.",
     unmatched: (words) => `Could not link ${words.map((w) => `"${w}"`).join(", ")} to the graph.`,
     cardSaid: {
@@ -338,6 +349,13 @@ const en: Dict = {
     tentative: "tentative",
     tentativeHelp: "Dashed conditions were read from your text and are tentative. ✓ if right, ✕ if wrong.",
     noMoreQuestions: "Questions can't narrow it down further. Add a condition in words, or use a card's buttons.",
+    relaxIntro: "No game fits. Dropping one of these would find:",
+    relaxNone: "No game fits, and dropping one condition is not enough. Say it another way, or start over.",
+    relaxOption: (what, count, capped) => `Drop ${what} (${count}${capped ? "+" : ""})`,
+    relaxBudget: "the budget",
+    relaxAnchor: "the reference game",
+    clearBudgetSaid: "Any price is fine",
+    clearAnchorSaid: "Drop the reference game",
     replayNote:
       "Replaying a dialogue recorded for evaluation: a simulated user talks to the graph retriever (G). Once the new dialogue API is connected, the same screen will take real input.",
     pick: "Choose a dialogue",

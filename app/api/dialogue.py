@@ -47,6 +47,7 @@ from .dialogue_view import Names, candidate_view, question_why, state_view
 from .models import Lang
 
 LIST_SIZE = 10
+RELAX_COUNT_CAP = 100  # "100 or more" is enough to choose what to drop
 MAX_TEXT = 300
 TIER_WEIGHT = 100.0  # eval/crs/run_e1.py TIER_WEIGHT; with soft_tier it only picks the tier, never the order
 RETRIEVER_MODE = os.environ.get("DIALOGUE_RETRIEVER", "tier")
@@ -74,6 +75,8 @@ class DialogueRequest(BaseModel):
     confirm_relation: bool = False  # the user confirmed the anchors' relation read from free text
     remove: list[str] = Field(default_factory=list)  # keys the user took off (not avoided: just not wanted)
     card: CardAction | None = None
+    clear_budget: bool = False  # drop max_price and min_price (a relaxation the screen offered)
+    clear_anchor: bool = False  # drop the anchors and their relation
     lang: Lang = "ja"
 
 
@@ -127,6 +130,10 @@ class DialogueEngine:
             state = apply_update(state, update)
         if request.confirm_relation:
             state = state.model_copy(update={"tentative_relation": False})
+        if request.clear_budget:
+            state = state.model_copy(update={"max_price": None, "min_price": None})
+        if request.clear_anchor:
+            state = ChatState(**{**state.model_dump(), "anchors": [], "relation": None})
         card = request.card
         if card is not None and APPID.match(card.appid):
             if card.action == "reject":
@@ -137,6 +144,30 @@ class DialogueEngine:
                 state = ChatState(**{**state.model_dump(), "anchors": [card.appid][:MAX_ANCHORS],
                                      "relation": relation, "tentative_relation": False})
         return ChatState(**{**state.model_dump(), "turn": turn})
+
+    def relaxations(self, state: ChatState) -> list[dict]:
+        """When nothing fits: each condition the user could drop, and how many games there would then be.
+
+        Only wanted things are offered: an include key, the budget, the anchor. Exclusions and games the user
+        turned down are never relaxed (a game the user said no to must not come back). Options that still give
+        nothing are left out; the rest come with the most games first, then in the state's order.
+        """
+        options: list[tuple[dict, ChatState]] = []
+        for key in state.include:
+            options.append(({"kind": "include", "key": key},
+                            ChatState(**{**state.model_dump(), "include": [k for k in state.include if k != key]})))
+        if state.max_price is not None or state.min_price is not None:
+            options.append(({"kind": "budget", "key": None},
+                             state.model_copy(update={"max_price": None, "min_price": None})))
+        if state.anchors:
+            options.append(({"kind": "anchor", "key": None},
+                             ChatState(**{**state.model_dump(), "anchors": [], "relation": None})))
+        found = []
+        for i, (option, relaxed) in enumerate(options):
+            count = len(self.retriever.retrieve(relaxed, RELAX_COUNT_CAP))
+            if count:
+                found.append((-count, i, {**option, "count": count, "capped": count >= RELAX_COUNT_CAP}))
+        return [option for _, _, option in sorted(found)]
 
     def turn(self, request: DialogueRequest) -> dict:
         start = time.perf_counter()
@@ -151,6 +182,7 @@ class DialogueEngine:
         entropy = entropy_table(after, pool, self.catalog) if question else {}
         if question is not None:
             after = record_question(after, question)
+        relax = self.relaxations(state) if not shown else []
         seconds = time.perf_counter() - start
 
         lang = request.lang
@@ -179,13 +211,16 @@ class DialogueEngine:
                 "answer": None,
                 "why": question_why(question, pool, entropy, self.catalog, self.names, lang) if question else None,
                 "hit_rank": None,
+                "relax": [{**option, "attribute": self.names.attribute(option["key"], lang) if option["key"] else None}
+                          for option in relax],
             },
         }
-        self.log(dialogue_id, request, before, state, shown, len(pool), question, seconds)
+        self.log(dialogue_id, request, before, state, shown, len(pool), question, seconds, relax)
         return response
 
     def log(self, dialogue_id: str, request: DialogueRequest, before: ChatState, state: ChatState,
-            shown: list[Candidate], pool_size: int, question: str | None, seconds: float) -> None:
+            shown: list[Candidate], pool_size: int, question: str | None, seconds: float,
+            relax: list[dict] | None = None) -> None:
         """One JSON line per turn, to see later how often G-tier falls back to a lower tier on real input."""
         if self.log_root is None:
             return
@@ -201,6 +236,7 @@ class DialogueEngine:
             "unmet_tentative": {c.appid: [k for k in state.tentative if not self.catalog.has(c.appid, k)]
                                 for c in shown},
             "pool_size": pool_size,
+            "relax": relax or [],
             "question": question,
             "seconds": round(seconds, 3),
         }
