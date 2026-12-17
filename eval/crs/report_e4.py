@@ -2,8 +2,11 @@
 
     python -m eval.crs.report_e4 data/eval/e4/<time>
 
-Reads items.jsonl and labels.jsonl ({"key", "label": faithful | added | wrong, "used": [fact ids], "note"}, keyed
-as judge.jsonl is). Main test: the faithful share of qwen3.5 against qwen2.5 on the reasons both models wrote for
+Reads items.jsonl and labels.jsonl ({"key", "uid", "label": faithful | added | wrong, "used": [fact ids], "note"}).
+
+A dialogue id does not say its layer, and the four layers have the same test users, so the same id (and judge key)
+can name dialogues of two layers. Rows and labels are therefore matched by uid, the layer and the item, and a turn
+is the layer and its turn key (changed after the freeze, 2026-12-17: E4_PLAN.md 変更履歴). Main test: the faithful share of qwen3.5 against qwen2.5 on the reasons both models wrote for
 the same game on the same turn (McNemar), with a bootstrap interval of the difference over turns. The rest is
 descriptive. Writes data/eval/e4_reports/<time>_<split>.json.
 """
@@ -30,6 +33,9 @@ def judge_key(item: str) -> str:
 
 def load(run: Path) -> list[dict]:
     rows = [json.loads(line) for line in (run / "items.jsonl").open(encoding="utf-8")]
+    for row in rows:
+        row["uid"] = f"{row['layer']}|{row['item']}"
+        row["turn_key"] = f"{row['layer']}|{row['turn_key']}"
     labels_path = run / "labels.jsonl"
     labels = {}
     if labels_path.exists():
@@ -38,9 +44,9 @@ def load(run: Path) -> list[dict]:
                 label = json.loads(line)
                 if label.get("label") not in LABELS:
                     raise SystemExit(f"unknown label {label.get('label')!r} for {label.get('key')}")
-                labels[label["key"]] = label
+                labels[label["uid"]] = label
     for row in rows:
-        row["judged"] = labels.get(judge_key(row["item"])) if row["text"] else None
+        row["judged"] = labels.get(row["uid"]) if row["text"] else None
     return rows
 
 

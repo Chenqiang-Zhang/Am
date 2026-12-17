@@ -63,3 +63,19 @@ def test_report_counts_labels_and_pairs_the_models_by_game():
     test = main_test(rows)
     assert (test["pairs"], test["only_a"], test["only_b"]) == (3, 2, 1)
     assert test["difference"] == round(1 / 3, 4)
+
+
+def test_load_tells_apart_the_same_dialogue_id_in_two_layers(tmp_path):
+    from eval.crs.report_e4 import load
+
+    base = {"item": "G-tier100|p|0|1|10|m", "turn_key": "G-tier100|p|0|1", "appid": "10", "model": "m",
+            "text": "x", "cited": [], "facts": FACTS, "call_seconds": 1.0,
+            "auto": {"names": [], "numbers": [], "error": False}}
+    (tmp_path / "items.jsonl").write_text("\n".join(json.dumps({**base, "layer": layer}) for layer in ("none", "similar")))
+    key = judge_key(base["item"])
+    (tmp_path / "labels.jsonl").write_text(
+        json.dumps({"key": key, "uid": "none|" + base["item"], "label": "faithful", "used": []}) + "\n"
+        + json.dumps({"key": key, "uid": "similar|" + base["item"], "label": "wrong", "used": []}) + "\n")
+    rows = load(tmp_path)
+    assert [(r["turn_key"], r["judged"]["label"]) for r in rows] == [
+        ("none|G-tier100|p|0|1", "faithful"), ("similar|G-tier100|p|0|1", "wrong")]
