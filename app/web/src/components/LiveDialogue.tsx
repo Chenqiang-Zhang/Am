@@ -19,6 +19,7 @@ import QuestionWhy from "./QuestionWhy";
 import styles from "../pages/DialoguePage.module.css";
 
 const ANSWERS: Answer[] = ["yes", "no", "no_preference"];
+const FIRST_CARDS = 3; // the games with reasons; the rest open on demand, so the question stays near the reply
 const EMPTY_STATE: DialogueState = { include: [], exclude: [], anchors: [], relation: null, max_price: null, min_price: null };
 
 type Input = Omit<DialogueTurnRequest, "lang" | "state" | "dialogue_id">;
@@ -103,6 +104,16 @@ export default function LiveDialogue({ devMode }: { devMode: boolean }) {
       <div className={styles.layout}>
         <section className={styles.conversation}>
           <ChatBubble role="assistant" content={t.greeting} />
+          {turns.length === 0 && !loading && (
+            <div className={styles.answers}>
+              {d.examples.map((example) => (
+                <button key={example} type="button" className={styles.answerButton}
+                        onClick={() => send({ text: example }, example)}>
+                  {example}
+                </button>
+              ))}
+            </div>
+          )}
           {turns.map((item, i) => (
             <LiveTurnView key={`${dialogueId}-${i}`} item={item} latest={i === turns.length - 1 && !loading}
                           devMode={devMode} onAnswer={onAnswer} onCard={onCard} onRelax={onRelax} />
@@ -144,23 +155,28 @@ function LiveTurnView({ item, latest, devMode, onAnswer, onCard, onRelax }: Turn
   const d = t.dialogue;
   const { said, turn } = item;
   const [expanded, setExpanded] = useState(false);
+  const [allCards, setAllCards] = useState(false);
   const open = latest || expanded;
+  const cards = allCards ? turn.candidates : turn.candidates.slice(0, FIRST_CARDS);
+  const hidden = turn.candidates.length - cards.length;
   const user = turn.user;
   const readSomething = user.include.length + user.exclude.length + user.anchors.length > 0 || user.max_price != null;
+  const reply = turn.reply;
 
   return (
     <div className={styles.turn}>
       <ChatBubble role="user" content={said} />
-      {user.text && (user.unmatched?.length ?? 0) > 0 && (
+      {!reply && user.text && (user.unmatched?.length ?? 0) > 0 && (
         <ChatBubble role="assistant" content={d.unmatched(user.unmatched ?? [])} />
       )}
-      {user.text && !readSomething && (user.unmatched?.length ?? 0) === 0 && (
+      {!reply && user.text && !readSomething && (user.unmatched?.length ?? 0) === 0 && (
         <ChatBubble role="assistant" content={d.readNothing} />
       )}
 
       {turn.candidates.length === 0 ? (
         <>
-          <ChatBubble role="assistant" content={(turn.relax?.length ?? 0) > 0 ? d.relaxIntro : d.relaxNone} />
+          <ChatBubble role="assistant"
+                      content={reply?.intro ?? ((turn.relax?.length ?? 0) > 0 ? d.relaxIntro : d.relaxNone)} />
           {latest && (turn.relax?.length ?? 0) > 0 && (
             <div className={styles.answers}>
               {turn.relax?.map((r) => (
@@ -176,14 +192,22 @@ function LiveTurnView({ item, latest, devMode, onAnswer, onCard, onRelax }: Turn
         </>
       ) : (
         <>
-          <ChatBubble role="assistant" content={d.listIntro(turn.candidates.length)} />
+          <ChatBubble role="assistant" content={reply?.intro ?? d.listIntro(turn.candidates.length)} />
           {open ? (
-            <div className={styles.list}>
-              {turn.candidates.map((game, i) => (
-                <GameCard key={game.appid} data={cardFromCandidate(game, i + 1, t, devMode)} rank={i + 1}
-                          devMode={devMode} onAction={latest ? (action) => onCard(game, action) : undefined} />
-              ))}
-            </div>
+            <>
+              <div className={styles.list}>
+                {cards.map((game, i) => (
+                  <GameCard key={game.appid} data={cardFromCandidate(game, i + 1, t, devMode)} rank={i + 1}
+                            devMode={devMode} onAction={latest ? (action) => onCard(game, action) : undefined} />
+                ))}
+              </div>
+              {hidden > 0 && (
+                <button type="button" className={styles.collapsed} onClick={() => setAllCards(true)}>
+                  {d.showMore(hidden)}
+                  <span className={styles.passed}>{turn.candidates.slice(FIRST_CARDS).map((g) => g.name).join(" · ")}</span>
+                </button>
+              )}
+            </>
           ) : (
             <button type="button" className={styles.collapsed} onClick={() => setExpanded(true)}>
               <span className={styles.passed}>{d.passed}</span>
@@ -196,7 +220,7 @@ function LiveTurnView({ item, latest, devMode, onAnswer, onCard, onRelax }: Turn
         </>
       )}
 
-      {turn.question && <ChatBubble role="assistant" content={d.question(turn.question)} />}
+      {turn.question && <ChatBubble role="assistant" content={reply?.ask ?? d.question(turn.question)} />}
       {turn.question && turn.why && (
         <QuestionWhy key={`${turn.turn}-${latest}`} question={turn.question} why={turn.why} initiallyOpen={false} />
       )}

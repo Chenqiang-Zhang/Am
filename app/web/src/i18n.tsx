@@ -7,6 +7,7 @@ interface DialogueDict {
   modeReplay: string;
   liveNote: string;
   livePlaceholder: string;
+  examples: string[]; // what to try first, as buttons under the greeting
   readNothing: string;
   unmatched: (words: string[]) => string;
   cardSaid: Record<"similar" | "same_developer" | "reject", (name: string) => string>;
@@ -53,6 +54,7 @@ interface DialogueDict {
   turnOf: (turn: number, total: number) => string;
   showAll: (count: number) => string;
   showLess: string;
+  showMore: (count: number) => string; // the live list starts with the top games only
   simulatedAnswer: string;
   why: {
     title: string;
@@ -178,6 +180,7 @@ const ja: Dict = {
     liveNote:
       "グラフで探す対話型推薦です。文章で伝えた条件は「仮」として扱い、合うものが少なければ近いゲームも見せます。質問にボタンで答えるか、右の条件の ✓ を押すと確定します。",
     livePlaceholder: "例：協力プレイできるホラーで、2000円以下のもの",
+    examples: ["協力プレイできるホラーゲーム", "Portalみたいなパズルゲーム", "1000円以下で遊べる短いゲーム"],
     readNothing: "条件を読み取れませんでした。ジャンルやゲーム名を入れて言い直してください。",
     unmatched: (words) => `${words.map((w) => `「${w}」`).join("")}はグラフの言葉に結びつけられませんでした。`,
     cardSaid: {
@@ -250,6 +253,7 @@ const ja: Dict = {
     next: "次へ",
     turnOf: (turn, total) => `ターン ${turn} / ${total}`,
     showAll: (count) => `根拠をすべて見る（${count}）`,
+    showMore: (count) => `ほか ${count} 件も見る`,
     showLess: "閉じる",
     simulatedAnswer: "模擬ユーザの答え",
     why: {
@@ -334,6 +338,7 @@ const en: Dict = {
     liveNote:
       "A dialogue recommender that searches the graph. Conditions you type are tentative: if few games meet them all, close ones are shown too. Answering a question with a button, or ✓ on the right, makes them firm.",
     livePlaceholder: "e.g. a co-op horror game under $15",
+    examples: ["A co-op horror game", "A puzzle game like Portal", "A short game under $5"],
     readNothing: "No condition could be read. Try again with a genre or a game's name.",
     unmatched: (words) => `Could not link ${words.map((w) => `"${w}"`).join(", ")} to the graph.`,
     cardSaid: {
@@ -406,6 +411,7 @@ const en: Dict = {
     next: "Next",
     turnOf: (turn, total) => `Turn ${turn} / ${total}`,
     showAll: (count) => `All evidence (${count})`,
+    showMore: (count) => `Show ${count} more`,
     showLess: "Close",
     simulatedAnswer: "Simulated user's answer",
     why: {

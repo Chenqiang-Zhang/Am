@@ -120,6 +120,13 @@ export interface DialogueTurn {
   why: QuestionWhy | null;
   hit_rank: number | null;
   relax?: Relaxation[]; // live dialogues, when nothing fits: conditions to drop and the games there would then be
+  reply?: Reply | null; // live dialogues: the system's words, written by the LLM from the turn's facts
+}
+
+// What the system says in a live turn (app/api/chat_evidence.py): before the cards, and the next question.
+export interface Reply {
+  intro: string;
+  ask: string | null;
 }
 
 export interface Relaxation {
