@@ -9,6 +9,16 @@ Two LLM calls at most, and the LLM never writes an ID:
    is returned in `unmatched`, to ask back about.
 
 The result is a TurnUpdate plus `unmatched`. Prices in yen are converted at JPY_PER_USD, the graph being in USD.
+
+v3 (PARSER_V3_PLAN.md) adds rules around the two calls, each for an error v2 made on dev:
+
+- A candidate whose name is the English rendering (for a game, whose name starts with it) wins over the LLM's
+  pick, which sometimes took a near neighbour ("Zombies" -> Vampire, "Stardew Valley" -> Starbound).
+- Words that name the relation, not a company ("会社", "開発元", "メーカー"), are never linked to a studio, and a
+  relation the request states with such words fills a missing one.
+- A tag linked with an embedding similarity under MIN_TAG_SIMILARITY is asked back about instead: the graph has
+  no tag for "猫" or "ペンギン", and the nearest one is not what the user meant.
+- Prices written with kanji numerals ("千円") are price words, not something to ask back about.
 """
 
 import hashlib
@@ -35,6 +45,10 @@ CANDIDATES = {"tag": 8, "game": 6, "studio": 6}
 MAX_MENTIONS = 8
 MAX_CHOICES = 1  # two near-duplicate tags of one word both became hard conditions (B_PLAN.md)
 EMBED_BATCH = 64
+# On dev, wanted tag links scored 0.60-0.66 as often as wrong ones ("猫" -> Cartoon 0.64), so the threshold only
+# drops links far below any wanted one ("ペンギン" -> Psychedelic 0.54); the link prompt handles the rest.
+MIN_TAG_SIMILARITY = 0.58
+MIN_PREFIX = 4  # a game title is matched by its start only from this many letters
 
 Complete = Callable[[list[dict], dict], dict]  # (messages, JSON schema) -> parsed JSON
 Embed = Callable[[list[str]], np.ndarray]
@@ -164,6 +178,10 @@ currency: max_price の通貨。「ドル」は "USD"、「円」は "JPY"、無
 - 価格の言葉（「10ドル以下」「無料」）は mentions に入れず、max_price に入れる。
 - 「基本無料」「無料プレイ」は遊び方の種類なので、kind "tag"（Free to Play）にする。価格ではないので max_price は null のまま。
 - 同じ言葉を2回出さない。
+- 「2Dアクション」「協力アクション」「雰囲気のいいパズル」のように、2つ以上の特徴をつなげた言葉は、特徴ごとに別々に出す。
+- 「協力プレイ」「協力できる」は english "Co-op" にする。「ローカル」「ソファで」とあるときだけ "Local Co-Op"、「オンライン」とあるときだけ "Online Co-Op" にする。「画面分割」は "Split Screen" にする。
+- 「〇〇は苦手」「〇〇じゃない」「〇〇以外」「〇〇は無し」「〇〇は嫌」の〇〇は polarity "exclude" にする。「簡単なの」「難しくない」は "Difficult" の exclude にする。
+- 「会社」「開発元」「メーカー」「スタジオ」「作ったところ」のような、関係を表すだけの言葉は mentions に出さない（relation で表す）。
 
 例:
 発言: レトロな見た目のレースゲームで、オンライン対戦は要らない
@@ -175,6 +193,12 @@ currency: max_price の通貨。「ドル」は "USD"、「円」は "JPY"、無
 {"mentions": [{"text": "Half-Life 2", "kind": "game", "polarity": "include", "english": "Half-Life 2"},
  {"text": "PS4でも遊べる", "kind": "other", "polarity": "include", "english": ""}],
  "relation": "co_played", "max_price": 500, "currency": "JPY"}
+発言: 雰囲気のいい2Dアクションで、ゾンビもの以外
+{"mentions": [{"text": "雰囲気のいい", "kind": "tag", "polarity": "include", "english": "Atmospheric"},
+ {"text": "2D", "kind": "tag", "polarity": "include", "english": "2D"},
+ {"text": "アクション", "kind": "tag", "polarity": "include", "english": "Action"},
+ {"text": "ゾンビもの", "kind": "tag", "polarity": "exclude", "english": "Zombies"}],
+ "relation": null, "max_price": null, "currency": null}
 発言: ベセスダのRPG
 {"mentions": [{"text": "ベセスダ", "kind": "studio", "polarity": "include", "english": "Bethesda"},
  {"text": "RPG", "kind": "tag", "polarity": "include", "english": "RPG"}],
@@ -189,7 +213,7 @@ LINK_PROMPT = """あなたはゲーム検索の条件を、決まった候補に
 - 1つの言葉には、いちばん意味の近い候補を1つだけ選ぶ。
 - ゲームのタイトルは、そのゲーム本体を1つ選ぶ。DLC、サウンドトラック、体験版は選ばない。シリーズ名だけなら、いちばん遊ばれている本編を選ぶ。
 - ユーザが避けたい言葉（「〇〇以外」「〇〇じゃなくて」）でも、その言葉と同じ意味の候補を選ぶ。避けるかどうかは別に扱う。
-- 合う候補がなければ、空の配列にする。
+- 合う候補がなければ、空の配列にする。動物、食べ物、場所、季節、登場人物のように、候補に同じ意味の言葉がないものは、近いだけの候補を選ばず空にする（「猫」に Cute、「料理」に Crafting、「雪山」に Survival を選ばない）。
 
 出力: 言葉 i の答えを "m{i}" に、候補の番号の配列で入れる。例: {"m0": [0], "m1": [], "m2": [3]}"""
 
@@ -198,8 +222,48 @@ def _schema(model: type[BaseModel]) -> dict:
     return model.model_json_schema()
 
 
-PRICE_WORDS = re.compile(r"\d[\d,]*\s*(円|ドル|ﾄﾞﾙ)|[$＄]\s*\d|(?<!基本)無料(?!プレイ)|タダ|予算")
+PRICE_WORDS = re.compile(r"[\d一二三四五六七八九十百千万][\d,一二三四五六七八九十百千万]*\s*(円|ドル|ﾄﾞﾙ)|[$＄]\s*\d"
+                         r"|(?<!基本)無料(?!プレイ)|タダ|予算|お金")
+# words that name how a game relates to another, not a company (v3)
+RELATION_WORDS = re.compile(r"会社|開発元|開発会社|開発|制作|メーカー|スタジオ|デベロッパー|作った|作ってる|ところ|同じ")
+SAME_DEVELOPER_CUES = re.compile(r"作った|作ってる|開発元|開発会社|同じ会社|同じところ|メーカー|スタジオの|が出してる|デベロッパー")
+CO_PLAYED_CUES = re.compile(r"(遊んで|やって|プレイして|ハマって)(る|いる)人|プレイヤー|好きな人|好きの人|ファン(?!タ)")
+# words the extraction prompt says are not conditions, which the LLM still lists now and then (v3)
+NOT_CONDITIONS = {"ゲーム", "げーむ", "やつ", "もの", "作品", "タイトル", "おすすめ", "オススメ", "何か", "なにか"}
+PARTICLES = re.compile(r"[のとがをにでへもはや、。\s]")
 FREE_TO_PLAY = re.compile(r"基本無料|無料プレイ")
+
+
+def names_relation_only(text: str) -> bool:
+    """"会社" or "同じ開発元": words that say how a game relates to another, not which company (v3)."""
+    return not PARTICLES.sub("", RELATION_WORDS.sub("", text))
+
+
+def stated_relation(text: str) -> Relation | None:
+    """The relation the request states in so many words, if any (v3)."""
+    if SAME_DEVELOPER_CUES.search(text):
+        return "same_developer"
+    if CO_PLAYED_CUES.search(text):
+        return "co_played"
+    return None
+
+
+def players(entry: Entry) -> int:
+    match = re.match(r"(\d+) players", entry.note)
+    return int(match.group(1)) if match else 0
+
+
+def named_entry(entries: list[Entry], english: str, kind: str) -> "Entry | None":
+    """The candidate named by the English rendering: letter for letter, or for a game, the most played one whose
+    title starts with it ("Dark Souls" -> "DARK SOULS: Prepare To Die Edition") (v3)."""
+    exact = exact_entry(entries, english)
+    if exact is not None or kind != "game":
+        return exact
+    wanted = normalize(english)
+    if len(wanted) < MIN_PREFIX:
+        return None
+    starts = [e for e in entries if normalize(e.name).startswith(wanted)]
+    return max(starts, key=players, default=None)
 
 
 def is_price(text: str) -> bool:
@@ -212,6 +276,7 @@ class Parser:
         self.indexes = indexes
         self.complete = complete
         self.embed = embed
+        self.positions = {kind: {e.id: i for i, e in enumerate(index.entries)} for kind, index in indexes.items()}
 
     def extract(self, text: str) -> Extraction:
         raw = self.complete([{"role": "system", "content": EXTRACT_PROMPT},
@@ -235,20 +300,28 @@ class Parser:
                     continue
             return Extraction(mentions=mentions[:MAX_MENTIONS], **rest)
 
-    def candidates(self, mentions: list[Mention]) -> list[list[Entry]]:
+    def candidates(self, mentions: list[Mention]) -> tuple[list[list[Entry]], list[dict[str, float]]]:
         """For each mention, the nearest names to its English rendering, then to its own words (the rendering of a
-        Japanese title can be wrong), without repeats."""
+        Japanese title can be wrong), without repeats; for a game, the most played title that starts with the
+        rendering comes first (v3). Also each candidate's similarity to the mention (the higher of the two)."""
         if not mentions:
-            return []
+            return [], []
         english = _unit(self.embed([m.english or m.text for m in mentions]))
         written = _unit(self.embed([m.text for m in mentions]))
-        found = []
+        found, similarity = [], []
         for m, by_english, by_text in zip(mentions, english, written):
             index, k = self.indexes[m.kind], CANDIDATES[m.kind]
             entries = index.nearest(by_english, k, exact=normalize(m.english))
             entries += [e for e in index.nearest(by_text, k // 2, exact=normalize(m.text)) if e not in entries]
+            if m.kind == "game":
+                named = named_entry(index.entries, m.english, "game")
+                if named is not None and named not in entries:
+                    entries = [named] + entries
             found.append(entries)
-        return found
+            rows = [self.positions[m.kind][e.id] for e in entries]
+            similarity.append({e.id: float(max(index.vectors[r] @ by_english, index.vectors[r] @ by_text))
+                               for e, r in zip(entries, rows)})
+        return found, similarity
 
     def link(self, text: str, mentions: list[Mention], candidates: list[list[Entry]]) -> dict[int, list[Entry]]:
         lines = [f"発言: {text}", ""]
@@ -272,14 +345,19 @@ class Parser:
     def parse(self, text: str) -> Parse:
         extraction = self.extract(text)
         mentions = [m for m in {(m.text, m.kind): m for m in extraction.mentions}.values() if not is_price(m.text)]
+        # "同じ会社" as a studio or a wish: the words name the relation, not a company (v3)
+        mentions = [m for m in mentions if not names_relation_only(m.text) and m.text.strip() not in NOT_CONDITIONS]
         linkable = [m for m in mentions if m.kind != "other"]
         unmatched = [m.text for m in mentions if m.kind == "other"]
-        candidates = self.candidates(linkable)
+        candidates, similarity = self.candidates(linkable)
         chosen = self.link(text, linkable, candidates) if linkable else {}
-        for i, mention in enumerate(linkable):  # the LLM chose none, but one name is exactly what was said
-            exact = exact_entry(candidates[i], mention.english)
-            if not chosen.get(i) and exact is not None:
-                chosen[i] = [exact]
+        for i, mention in enumerate(linkable):
+            named = named_entry(candidates[i], mention.english, mention.kind)
+            if named is not None:  # the name the user said wins over the LLM's pick (v3)
+                chosen[i] = [named]
+            elif mention.kind == "tag" and chosen.get(i) and \
+                    similarity[i].get(chosen[i][0].id, 1.0) < MIN_TAG_SIMILARITY:
+                chosen[i] = []  # only a distant tag: ask back instead (v3)
         include: list[str] = []
         exclude: list[str] = []
         anchors: list[str] = []
@@ -289,16 +367,20 @@ class Parser:
                 unmatched.append(mention.text)
             elif mention.kind == "game":
                 if mention.polarity == "include":
-                    anchors += ids[:1]
+                    anchors += [a for a in ids[:1] if a not in anchors]
             else:
-                (include if mention.polarity == "include" else exclude).extend(ids)
+                target = include if mention.polarity == "include" else exclude
+                target.extend(k for k in ids if k not in target)
         price = extraction.max_price
         if price == 0 and FREE_TO_PLAY.search(text) and not PRICE_WORDS.search(FREE_TO_PLAY.sub("", text)):
             price = None  # "基本無料" names a kind of game, not a budget
         if price is not None and extraction.currency == "JPY":
             price = round(price / JPY_PER_USD, 2)
-        return Parse(include=include, exclude=exclude, anchors=anchors,
-                     relation=extraction.relation if anchors else None, max_price=price, unmatched=unmatched)
+        relation = extraction.relation if anchors else None
+        if anchors and relation in (None, "similar"):  # a relation said in words beats a missing one (v3)
+            relation = stated_relation(text) or relation
+        return Parse(include=include, exclude=[k for k in exclude if k not in include], anchors=anchors,
+                     relation=relation, max_price=price, unmatched=unmatched)
 
 
 # ---- the Ollama server ----
