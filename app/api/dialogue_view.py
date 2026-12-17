@@ -5,6 +5,7 @@ evaluation dialogues (app/web/scripts/build_dialogue_mock.py) build their turns 
 format.
 """
 
+import html
 import json
 from pathlib import Path
 
@@ -24,17 +25,19 @@ class Names:
     """Display names of games, tag groups and studios, loaded once from the graph."""
 
     def __init__(self, reader: GraphReader, tag_names_ja: Path = TAG_NAMES_JA) -> None:
-        self.games = {row["appid"]: row for row in reader.query(
-            "MATCH (g:Game) RETURN g.appid AS appid, g.name AS name, g.price AS price")}
+        # UCSD's names keep HTML entities ("Painkiller Hell &amp; Damnation"): shown unescaped
+        self.games = {row["appid"]: {**row, "name": html.unescape(row["name"]) if row["name"] else row["name"]}
+                      for row in reader.query("MATCH (g:Game) RETURN g.appid AS appid, g.name AS name, g.price AS price")}
         self.tags: dict[str, str] = {}
         self.tag_by_id: dict[str, str] = {}
         for row in reader.query("MATCH (t:Tag) RETURN t.tag_id AS tag_id, t.name AS name ORDER BY tag_id"):
             # a group's label is its user tag's name when it has one, as players know the tag by that name
+            row = {**row, "name": html.unescape(row["name"] or "")}
             self.tag_by_id[row["tag_id"]] = row["name"]
             key = tag_key(row["tag_id"])
             if key not in self.tags or row["tag_id"].startswith("usertag:"):
                 self.tags[key] = row["name"]
-        self.studios = {row["studio_id"]: row["name"] for row in reader.query(
+        self.studios = {row["studio_id"]: html.unescape(row["name"] or "") for row in reader.query(
             "MATCH (s:Studio) WHERE s.studio_id <> '' RETURN s.studio_id AS studio_id, s.name AS name")}
         # Japanese names of the tag groups the evaluation's openings use (translated, then fixed by hand)
         self.tags_ja: dict[str, str] = {}

@@ -58,11 +58,15 @@ def _parse(text: str):
         raise ParserUnavailable() from error
 
 
+# qwen3.5:9b wrote faithful reasons far more often than qwen2.5:7b in E4 (0.97 against 0.59)
+EXPLAIN_MODEL = os.environ.get("DIALOGUE_EXPLAIN_MODEL", "qwen3.5:9b")
+
+
 def _explain_complete(messages: list[dict], schema: dict) -> dict:
-    """The reasons' LLM call: the parser's Ollama model (chat_nlu.py), imported on first use."""
+    """The reply's and reasons' LLM call on Ollama (chat_nlu.py's client, imported on first use)."""
     from .chat_nlu import ollama_complete
 
-    return ollama_complete(messages, schema)
+    return ollama_complete(messages, schema, model=EXPLAIN_MODEL)
 
 
 @cache

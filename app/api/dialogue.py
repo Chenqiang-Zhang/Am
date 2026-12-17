@@ -9,7 +9,8 @@ session; the state is validated as untrusted input. One turn:
 2. The retriever returns the list (LIST_SIZE games), which is recorded as shown, then the pool for the next
    question (POOL_SIZE), as in the evaluation (eval/crs/simulator.py).
 3. The response carries the new state and what the screen shows (dialogue_view.py). With an explainer, the LLM
-   writes the top games' reasons from their graph evidence only (chat_evidence.py, one call per turn).
+   writes the system's reply (what was read, how many games fit, the next question in plain words) from the turn's
+   facts, and the top games' reasons from their graph evidence only (chat_evidence.py, two calls side by side).
 
 The retriever is G-tier by default (DIALOGUE_RETRIEVER=tier): tentative conditions rank instead of filter, and
 only the games meeting the most of them come back (B_TIER_PLAN.md; on the test split it beat both G and
@@ -28,7 +29,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from .chat_evidence import Explainer
+from .chat_evidence import Explainer, turn_facts
 from .chat_questioner import POOL_SIZE, EntropyQuestioner, QuestionCatalog, entropy_table
 from .chat_state import (
     ATTRIBUTE_KEY,
@@ -56,6 +57,17 @@ RETRIEVER_MODE = os.environ.get("DIALOGUE_RETRIEVER", "tier")
 LOG_ROOT = Path(os.environ.get("DIALOGUE_LOG_ROOT", "data/logs/dialogue"))
 
 Answer = Literal["yes", "no", "no_preference"]
+
+ACTION_WORDS = {
+    "ja": {"similar": "「{name}」に似たゲームを求めた", "same_developer": "「{name}」と同じ開発元のゲームを求めた",
+           "reject": "「{name}」は違うと言った", "confirm": "「{label}」を条件として確定した",
+           "remove": "「{label}」を条件から外した", "confirm_relation": "基準のゲームとの関係を確定した",
+           "clear_budget": "予算を外した", "clear_anchor": "基準のゲームを外した"},
+    "en": {"similar": 'asked for games like "{name}"', "same_developer": 'asked for games by the developer of "{name}"',
+           "reject": 'said "{name}" is not it', "confirm": 'confirmed "{label}"', "remove": 'dropped "{label}"',
+           "confirm_relation": "confirmed the relation to the base game", "clear_budget": "dropped the budget",
+           "clear_anchor": "dropped the base game"},
+}
 
 
 class AnswerInput(BaseModel):
@@ -192,11 +204,6 @@ class DialogueEngine:
         lang = request.lang
         info = self.game_info([candidate.appid for candidate in shown])
         views = [candidate_view(c, state, self.catalog, self.names, info, lang) for c in shown]
-        explain_start = time.perf_counter()
-        explanations = self.explainer.explain(views, lang) if self.explainer is not None and views else {}
-        explain_seconds = time.perf_counter() - explain_start
-        for view in views:
-            view["explanation"] = explanations.get(view["appid"])
         parsed_update: TurnUpdate | None = understood.get("update")
         response = {
             "dialogue_id": dialogue_id,
@@ -223,16 +230,44 @@ class DialogueEngine:
                 "hit_rank": None,
                 "relax": [{**option, "attribute": self.names.attribute(option["key"], lang) if option["key"] else None}
                           for option in relax],
+                "reply": None,
             },
         }
+        explain_start = time.perf_counter()
+        explanations: dict = {}
+        if self.explainer is not None:
+            appids = [c.appid for c in shown] + [c.appid for c in pool]
+            fully_met = sum(all(self.catalog.has(appid, key) for key in state.tentative) for appid in appids)
+            capped = len(pool) >= POOL_SIZE
+            lines = turn_facts(response["turn"], self.action_lines(request, lang), lang,
+                               POOL_SIZE if capped else len(appids), fully_met if state.tentative else None, capped)
+            written = self.explainer.respond(views, lines, lang)
+            explanations = written["explanations"]
+            response["turn"]["reply"] = written["reply"]
+        explain_seconds = time.perf_counter() - explain_start
+        for view in views:
+            view["explanation"] = explanations.get(view["appid"])
         self.log(dialogue_id, request, before, state, shown, len(pool), question, seconds, relax,
-                 explanations, explain_seconds)
+                 explanations, explain_seconds, response["turn"]["reply"])
         return response
+
+    def action_lines(self, request: DialogueRequest, lang: Lang) -> list[str]:
+        """The user's button actions of this request in words, for the reply (the response does not carry them)."""
+        words = ACTION_WORDS[lang]
+        lines = []
+        if request.card is not None and APPID.match(request.card.appid):
+            lines.append(words[request.card.action].format(name=self.names.game(request.card.appid)["name"]))
+        for key in _clean(request.confirm, ATTRIBUTE_KEY, 30):
+            lines.append(words["confirm"].format(label=self.names.attribute(key, lang)["label"]))
+        for key in _clean(request.remove, ATTRIBUTE_KEY, 30):
+            lines.append(words["remove"].format(label=self.names.attribute(key, lang)["label"]))
+        lines += [words[flag] for flag in ("confirm_relation", "clear_budget", "clear_anchor") if getattr(request, flag)]
+        return lines
 
     def log(self, dialogue_id: str, request: DialogueRequest, before: ChatState, state: ChatState,
             shown: list[Candidate], pool_size: int, question: str | None, seconds: float,
             relax: list[dict] | None = None, explanations: dict | None = None,
-            explain_seconds: float = 0.0) -> None:
+            explain_seconds: float = 0.0, reply: dict | None = None) -> None:
         """One JSON line per turn, to see later how often G-tier falls back to a lower tier on real input, and
         what the LLM wrote as reasons from which facts (for E4)."""
         if self.log_root is None:
@@ -253,6 +288,7 @@ class DialogueEngine:
             "question": question,
             "seconds": round(seconds, 3),
             "explanations": explanations or {},
+            "reply": reply,
             "explain_seconds": round(explain_seconds, 3),
         }
         path = self.log_root / f"{now:%Y-%m-%d}.jsonl"

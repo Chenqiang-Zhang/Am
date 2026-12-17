@@ -86,8 +86,10 @@ def test_engine_puts_reasons_on_the_top_cards_and_logs_them(tmp_path):
     engine = DialogueEngine(FakeRetriever(), CATALOG, Names(NamesReader(), tag_names_ja=tmp_path / "none.json"),
                             lambda appids: {}, None, mode="tier", log_root=tmp_path,
                             explainer=Explainer(complete, top=2))
-    response = engine.turn(DialogueRequest(state=ChatState(exclude=["tag:horror"])))
+    response = engine.turn(DialogueRequest(state=ChatState(exclude=["tag:horror"]), card={"appid": "3", "action": "reject"}))
     cards = response["turn"]["candidates"]
+    assert response["turn"]["reply"] is None  # the fake LLM wrote no intro
+    assert any("- ユーザの操作：「Game 3」は違うと言った" in call[0][1]["content"] for call in complete.calls)
     assert cards[0]["explanation"]["text"] == "ホラーではありません。"
     assert cards[0]["explanation"]["all_facts"][0]["kind"] == "exclude"
     assert cards[1]["explanation"]["facts"] == ["f1"]
@@ -111,3 +113,59 @@ def test_facts_say_small_co_play_shares_as_under_one_percent_and_drop_repeated_n
     out = facts(candidate(evidence=evidence))
     assert out[0]["text"] == "「Portal」を遊んだ人のうち 17 人（1%未満）が、このゲームも遊んでいる"
     assert [f["kind"] for f in out] == ["co_play", "anchor_tag"]
+
+
+TURN = {
+    "user": {"text": "協力プレイのホラー、猫", "include": [{"key": "tag:co_op", "label": "協力プレイ"}],
+             "exclude": [], "anchors": [], "relation": None, "max_price": None, "unmatched": ["猫"], "answer": None},
+    "state": {"include": [{"key": "tag:co_op", "label": "協力プレイ"}], "exclude": [{"key": "tag:zombies", "label": "ゾンビ"}],
+              "anchors": [{"appid": "400", "name": "Portal"}], "relation": "similar", "max_price": 20.0,
+              "tentative": ["tag:co_op"]},
+    "candidates": [candidate(checks=[{"kind": "include", "attribute": {"key": "tag:co_op", "label": "協力プレイ"},
+                                      "ok": False, "tentative": True}])],
+    "question": {"key": "tag:multiplayer", "kind": "tag", "label": "マルチプレイ"},
+    "relax": [],
+}
+
+
+def test_turn_facts_say_what_was_read_the_count_and_the_next_question():
+    from app.api.chat_evidence import turn_facts
+
+    lines = turn_facts(TURN, ["「Portal」に似たゲームを求めた"], "ja", total=53, fully_met=20)
+    assert lines == [
+        "ユーザの発言：「協力プレイのホラー、猫」", "読み取った欲しい条件：協力プレイ", "読み取れなかった言葉：猫",
+        "ユーザの操作：「Portal」に似たゲームを求めた", "いまの欲しい条件：協力プレイ", "いまの避けたい条件：ゾンビ",
+        "いま基準にしているゲーム：Portal（似ているゲーム）", "いまの予算：$20 まで（約3,000円）",
+        "文章から読んだ条件は、まだ確定していない（画面で確定や取り消しができる）",
+        "候補のゲーム：53件。上位1件をカードで見せる",
+        "そのうち、文章から読んだ条件にすべて合うゲーム：20件（ほかは一部だけ合う）",
+        "次に聞くこと：「マルチプレイ」のタグが欲しいか"]
+
+
+def test_turn_facts_with_no_game_list_what_could_be_dropped():
+    from app.api.chat_evidence import turn_facts
+
+    turn = {**TURN, "candidates": [], "question": None, "user": {**TURN["user"], "text": None},
+            "relax": [{"kind": "budget", "key": None, "attribute": None, "count": 100, "capped": True},
+                      {"kind": "include", "key": "tag:co_op", "attribute": {"label": "協力プレイ"}, "count": 4,
+                       "capped": False}]}
+    lines = turn_facts(turn, [], "ja")
+    assert lines[-3:] == ["合うゲーム：0件", "「予算」を外すと 100件以上", "「協力プレイ」を外すと 4件"]
+
+
+def test_respond_writes_the_reply_and_the_reasons_with_the_prompt_e4_measured():
+    from app.api.chat_evidence import PROMPT
+
+    def complete(messages, schema):
+        if "intro" in schema["properties"]:
+            return {"intro": " 協力プレイのゲームを探しました。 ", "ask": "マルチプレイは欲しいですか？"}
+        assert messages[0]["content"] == PROMPT["ja"]
+        return {"g0": {"text": "パズルのタグがあります。", "facts": ["f1"]}}
+
+    out = Explainer(complete).respond([candidate(evidence=EVIDENCE[:1])], ["候補のゲーム：1件"])
+    assert out["reply"] == {"intro": "協力プレイのゲームを探しました。", "ask": "マルチプレイは欲しいですか？"}
+    assert out["explanations"]["10"]["text"] == "パズルのタグがあります。"
+    # no question: an empty ask; no games: still a reply; a failed call: nothing, and the screen keeps its templates
+    assert Explainer(FakeComplete({"intro": "x", "ask": ""})).respond([], ["合うゲーム：0件"])["reply"] == \
+        {"intro": "x", "ask": None}
+    assert Explainer(FakeComplete(OSError())).respond([], []) == {"reply": None, "explanations": {}}
