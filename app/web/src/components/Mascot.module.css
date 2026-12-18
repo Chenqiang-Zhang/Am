@@ -1,0 +1,106 @@
+/* the runner's face in a round frame */
+.avatar {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background-color: #1b2a3a;
+  background-image: var(--sprite);
+  background-repeat: no-repeat;
+  background-size: 150% auto;
+  background-position: 46% 14%;
+  image-rendering: pixelated;
+  border: 1px solid rgba(34, 211, 238, 0.45);
+  box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.08);
+}
+
+/* the whole runner, bobbing in place */
+.hero {
+  position: relative;
+  display: inline-grid;
+  place-items: end center;
+  width: 112px;
+  height: 128px;
+}
+
+.halo {
+  position: absolute;
+  inset: 8px -18px 6px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(139, 92, 246, 0.35), rgba(34, 211, 238, 0.08) 70%, transparent);
+  filter: blur(4px);
+}
+
+.heroImg {
+  position: relative;
+  width: 96px;
+  height: auto;
+  image-rendering: pixelated;
+  animation: bob 0.9s steps(2, end) infinite;
+}
+
+.shadow {
+  position: absolute;
+  bottom: -4px;
+  width: 64px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+/* the run in moves the whole figure; the bob stays on the image (one animation per element: an element that
+   already bobs would keep its bob running over the run in) */
+.enter {
+  animation: runIn 0.7s steps(7, end) both;
+}
+
+@keyframes bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-4px); }
+}
+
+@keyframes runIn {
+  from { transform: translateX(-46vw); }
+  to { transform: translateX(0); }
+}
+
+/* a small runner on a scrolling pixel track */
+.track {
+  position: relative;
+  display: inline-block;
+  width: 84px;
+  height: 36px;
+  overflow: hidden;
+  flex: none;
+}
+
+.runner {
+  position: absolute;
+  left: 26px;
+  bottom: 5px;
+  width: 24px;
+  height: auto;
+  image-rendering: pixelated;
+  animation: hop 0.24s steps(2, end) infinite;
+}
+
+.ground {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 2px;
+  height: 3px;
+  background: repeating-linear-gradient(to right, var(--color-primary) 0 8px, var(--color-accent) 8px 12px);
+  animation: scroll 0.4s linear infinite;
+  width: 200%;
+}
+
+@keyframes hop {
+  0%, 100% { transform: translateY(0) rotate(-2deg); }
+  50% { transform: translateY(-3px) rotate(2deg); }
+}
+
+@keyframes scroll {
+  from { transform: translateX(0); }
+  to { transform: translateX(-12px); }
+}

@@ -5,9 +5,27 @@ import type { Answer, Attribute, Relation } from "./types/dialogue";
 interface DialogueDict {
   modeLive: string;
   modeReplay: string;
-  liveNote: string;
+  welcomeTitle: string;
+  welcomeBody: string;
+  examplesLabel: string;
   livePlaceholder: string;
   examples: string[]; // what to try first, as buttons under the greeting
+  answerPlaceholder: string; // the input's hint while a question waits for its answer
+  answerHint: string;
+  thinkingText: string[]; // what the server does for a typed message, in order
+  thinkingAnswer: string[]; // ... and for a button
+  newChat: string;
+  stateEmpty: string;
+  stateHelp: string;
+  change: {
+    want: (label: string) => string;
+    avoid: (label: string) => string;
+    confirmed: (label: string) => string;
+    removed: (label: string) => string;
+    budget: (range: string) => string;
+    anchor: (name: string, relation: string) => string;
+    anchorCleared: string;
+  };
   readNothing: string;
   unmatched: (words: string[]) => string;
   cardSaid: Record<"similar" | "same_developer" | "reject", (name: string) => string>;
@@ -95,6 +113,8 @@ interface Dict {
   recommendAnonymous: string;
   greeting: string;
   devView: string;
+  playerLabel: string;
+  chatNote: string; // the chat tab is the earlier version
   anonymous: string;
   player: (index: number, playedCount: number) => string;
   inputPlaceholder: string;
@@ -128,7 +148,7 @@ interface Dict {
   close: string;
   openStore: string;
   tabDialogue: string;
-  tabPreview: string;
+  help: string;
   dialogue: DialogueDict;
 }
 
@@ -137,9 +157,11 @@ const ja: Dict = {
   tabChat: "チャット",
   tabRecommend: "おすすめ",
   recommendForPlayer: "選んだプレイヤーの履歴から、遊んでいないゲームをおすすめします。",
-  recommendAnonymous: "履歴がないので、遊んだプレイヤーが多い順に表示しています。右上でプレイヤーを選ぶと、その履歴からおすすめします。",
+  recommendAnonymous: "履歴がないので、遊んだプレイヤーが多い順に表示しています。上でプレイヤーを選ぶと、その履歴からおすすめします。",
   greeting: "こんにちは！どんなゲームをお探しですか？",
   devView: "開発者ビュー",
+  playerLabel: "プレイヤー",
+  chatNote: "LLM だけで答える以前の版です（比較用）。グラフで探す対話は「対話」タブへ。",
   anonymous: "履歴なし（匿名）",
   player: (index, playedCount) => `プレイヤー ${index}（${playedCount}本プレイ）`,
   inputPlaceholder: "メッセージを入力（例：友達と協力プレイできるアクションゲーム）",
@@ -173,13 +195,31 @@ const ja: Dict = {
   close: "閉じる",
   openStore: "Steamで見る",
   tabDialogue: "対話",
-  tabPreview: "試作",
+  help: "使い方",
   dialogue: {
     modeLive: "話してみる",
     modeReplay: "評価の記録を再生",
-    liveNote:
-      "グラフで探す対話型推薦です。文章で伝えた条件は「仮」として扱い、合うものが少なければ近いゲームも見せます。質問にボタンで答えるか、右の条件の ✓ を押すと確定します。",
+    welcomeTitle: "どんなゲームを探しましょう？",
+    welcomeBody:
+      "ジャンルや遊び方、予算、似ているゲームを文章で伝えてください。ゲームどうしのつながり（グラフ）から候補を探し、質問しながら一緒に絞り込みます。",
+    examplesLabel: "たとえば",
     livePlaceholder: "例：協力プレイできるホラーで、2000円以下のもの",
+    answerPlaceholder: "文章でも答えられます（例：いらない、どちらでも、はい。あと安いもの）",
+    answerHint: "下の欄に文章で答えても大丈夫です",
+    thinkingText: ["文章を読み取っています", "グラフから候補を探しています", "おすすめの理由を書いています"],
+    thinkingAnswer: ["候補を絞り込んでいます", "おすすめの理由を書いています"],
+    newChat: "新しい会話",
+    stateEmpty: "まだありません",
+    stateHelp: "話しかけると、読み取った条件がここに集まります。",
+    change: {
+      want: (label) => `＋ ${label}`,
+      avoid: (label) => `避ける：${label}`,
+      confirmed: (label) => `確定：${label}`,
+      removed: (label) => `外した：${label}`,
+      budget: (range) => `予算：${range}`,
+      anchor: (name, relation) => `基準：${name}（${relation}）`,
+      anchorCleared: "基準のゲームを外した",
+    },
     examples: ["協力プレイできるホラーゲーム", "Portalみたいなパズルゲーム", "1000円以下で遊べる短いゲーム"],
     readNothing: "条件を読み取れませんでした。ジャンルやゲーム名を入れて言い直してください。",
     unmatched: (words) => `${words.map((w) => `「${w}」`).join("")}はグラフの言葉に結びつけられませんでした。`,
@@ -204,7 +244,7 @@ const ja: Dict = {
     clearBudgetSaid: "予算は気にしない",
     clearAnchorSaid: "基準のゲームは外して",
     replayNote:
-      "評価用に記録した対話を再生しています。ユーザ役は模擬ユーザ、検索はグラフ（G）です。新しい対話 API につないだら、同じ画面で実際に話せるようにします。",
+      "評価用に記録した対話を再生しています。ユーザ役は模擬ユーザ、検索はグラフ（G）です。「次へ」でターンを進めます。自分で話すときは「話してみる」へ。",
     pick: "対話を選ぶ",
     relationName: {
       none: "アンカーなし",
@@ -295,9 +335,11 @@ const en: Dict = {
   tabChat: "Chat",
   tabRecommend: "Recommended",
   recommendForPlayer: "Games this player has not played yet, based on their play history.",
-  recommendAnonymous: "No history, so games are shown by number of players. Pick a player at the top right to get recommendations from their history.",
+  recommendAnonymous: "No history, so games are shown by number of players. Pick a player above to get recommendations from their history.",
   greeting: "Hi! What kind of game are you looking for?",
   devView: "Developer view",
+  playerLabel: "Player",
+  chatNote: "The earlier version, answered by an LLM only (for comparison). The graph dialogue is in the Dialogue tab.",
   anonymous: "No history (anonymous)",
   player: (index, playedCount) => `Player ${index} (${playedCount} games played)`,
   inputPlaceholder: "Type a message (e.g. co-op action game to play with friends)",
@@ -331,13 +373,31 @@ const en: Dict = {
   close: "Close",
   openStore: "Open on Steam",
   tabDialogue: "Dialogue",
-  tabPreview: "preview",
+  help: "How to use",
   dialogue: {
     modeLive: "Talk",
     modeReplay: "Replay an evaluation",
-    liveNote:
-      "A dialogue recommender that searches the graph. Conditions you type are tentative: if few games meet them all, close ones are shown too. Answering a question with a button, or ✓ on the right, makes them firm.",
+    welcomeTitle: "What shall we look for?",
+    welcomeBody:
+      "Tell me a genre, how you like to play, a budget or a game you liked. I search the links between games (a graph) and narrow the list down with you by asking questions.",
+    examplesLabel: "For example",
     livePlaceholder: "e.g. a co-op horror game under $15",
+    answerPlaceholder: "You can also type an answer (e.g. no, either is fine, yes, and cheap)",
+    answerHint: "Or type your answer below",
+    thinkingText: ["Reading your message", "Searching the graph", "Writing the reasons"],
+    thinkingAnswer: ["Narrowing the list", "Writing the reasons"],
+    newChat: "New chat",
+    stateEmpty: "None yet",
+    stateHelp: "Tell me what you want and the conditions I read gather here.",
+    change: {
+      want: (label) => `+ ${label}`,
+      avoid: (label) => `Avoid: ${label}`,
+      confirmed: (label) => `Confirmed: ${label}`,
+      removed: (label) => `Dropped: ${label}`,
+      budget: (range) => `Budget: ${range}`,
+      anchor: (name, relation) => `Base: ${name} (${relation})`,
+      anchorCleared: "Dropped the base game",
+    },
     examples: ["A co-op horror game", "A puzzle game like Portal", "A short game under $5"],
     readNothing: "No condition could be read. Try again with a genre or a game's name.",
     unmatched: (words) => `Could not link ${words.map((w) => `"${w}"`).join(", ")} to the graph.`,
@@ -362,7 +422,7 @@ const en: Dict = {
     clearBudgetSaid: "Any price is fine",
     clearAnchorSaid: "Drop the reference game",
     replayNote:
-      "Replaying a dialogue recorded for evaluation: a simulated user talks to the graph retriever (G). Once the new dialogue API is connected, the same screen will take real input.",
+      "Replaying a dialogue recorded for evaluation: a simulated user talks to the graph retriever (G). 'Next' moves on a turn. To talk yourself, go to 'Talk'.",
     pick: "Choose a dialogue",
     relationName: {
       none: "No anchor",

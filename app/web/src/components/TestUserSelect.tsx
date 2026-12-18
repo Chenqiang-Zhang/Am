@@ -32,6 +32,16 @@ export function useStoredPlayerId(): [string, (id: string) => void] {
 
 export default function TestUserSelect({ playerId, onChange }: Props) {
   const { t } = useI18n();
+  return (
+    <label className={styles.field}>
+      <span className={styles.label}>{t.playerLabel}</span>
+      <PlayerOptions playerId={playerId} onChange={onChange} />
+    </label>
+  );
+}
+
+function PlayerOptions({ playerId, onChange }: Props) {
+  const { t } = useI18n();
   const [players, setPlayers] = useState<SamplePlayer[]>([]);
 
   useEffect(() => {

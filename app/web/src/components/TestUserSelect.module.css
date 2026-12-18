@@ -1,12 +1,25 @@
-.select {
+.field {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
   flex: 0 0 auto;
-  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+.label {
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.select {
+  padding: 6px 12px;
   border: 1px solid var(--color-border);
   border-radius: 999px;
   background: var(--color-surface);
   color: var(--color-text);
   font-size: 13px;
-  max-width: 220px;
+  max-width: 240px;
 }
 
 .select:hover {

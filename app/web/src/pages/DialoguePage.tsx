@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import mock from "../mocks/dialogues.json";
 import type { Answer, DialogueTurn, RecordedDialogue } from "../types/dialogue";
 import { useI18n } from "../i18n";
@@ -16,30 +16,39 @@ const ANSWERS: Answer[] = ["yes", "no", "no_preference"];
 
 type Mode = "live" | "replay";
 
+interface Props extends PageControls {
+  heroEntrance?: boolean;
+}
+
 // The dialogue tab: a real dialogue with the API, or a replay of dialogues recorded for the evaluation.
-export default function DialoguePage(controls: PageControls) {
+export default function DialoguePage({ heroEntrance = false, ...controls }: Props) {
   const { devMode } = controls;
   const { t } = useI18n();
   const d = t.dialogue;
   const [mode, setMode] = useState<Mode>("live");
 
+  const modes = (
+    <div className={styles.modes} role="tablist">
+      {(["live", "replay"] as Mode[]).map((m) => (
+        <button key={m} type="button" role="tab" aria-selected={mode === m}
+                className={mode === m ? styles.modeActive : styles.mode} onClick={() => setMode(m)}>
+          {m === "live" ? d.modeLive : d.modeReplay}
+        </button>
+      ))}
+    </div>
+  );
+
   return (
     <div className={styles.page}>
-      <div className={styles.modes} role="tablist">
-        {(["live", "replay"] as Mode[]).map((m) => (
-          <button key={m} type="button" role="tab" aria-selected={mode === m}
-                  className={mode === m ? styles.modeActive : styles.mode} onClick={() => setMode(m)}>
-            {m === "live" ? d.modeLive : d.modeReplay}
-          </button>
-        ))}
-      </div>
-      {mode === "live" ? <LiveDialogue devMode={devMode} /> : <ReplayDialogue devMode={devMode} />}
+      {mode === "live"
+        ? <LiveDialogue devMode={devMode} heroEntrance={heroEntrance} modes={modes} />
+        : <ReplayDialogue devMode={devMode} modes={modes} />}
     </div>
   );
 }
 
 // Replays recorded dialogues turn by turn, with the simulated user's answers.
-function ReplayDialogue({ devMode }: { devMode: boolean }) {
+function ReplayDialogue({ devMode, modes }: { devMode: boolean; modes: ReactNode }) {
   const { t } = useI18n();
   const d = t.dialogue;
   const [index, setIndex] = useState(0);
@@ -71,9 +80,10 @@ function ReplayDialogue({ devMode }: { devMode: boolean }) {
 
   return (
     <>
+      <div className={styles.toolbar}>{modes}</div>
       <p className={styles.note}>{d.replayNote}</p>
 
-      <div className={styles.toolbar}>
+      <div className={styles.replayBar}>
         <label className={styles.pick}>
           <span>{d.pick}</span>
           <select value={index} onChange={(e) => choose(Number(e.target.value))}>
@@ -94,7 +104,7 @@ function ReplayDialogue({ devMode }: { devMode: boolean }) {
 
       <div className={styles.layout}>
         <section className={styles.conversation}>
-          <ChatBubble role="assistant" content={t.greeting} />
+          <ChatBubble role="assistant" content={t.greeting} avatar />
           {visible.map((turn, i) => (
             <Turn key={`${dialogue.id}-${turn.turn}`} turn={turn} latest={i === visible.length - 1}
                   last={turn.turn === turns.length} devMode={devMode} />
@@ -104,6 +114,7 @@ function ReplayDialogue({ devMode }: { devMode: boolean }) {
           <DialogueStatePanel state={current.state} />
         </div>
       </div>
+      <div className={styles.replayGap} />
     </>
   );
 }
@@ -131,18 +142,21 @@ function Turn({ turn, latest, last, devMode }: TurnProps) {
     <div className={styles.turn}>
       {said && <ChatBubble role="user" content={said} />}
 
-      <ChatBubble role="assistant" content={d.listIntro(turn.candidates.length)} />
+      <ChatBubble role="assistant" avatar content={d.listIntro(turn.candidates.length)} />
       {open ? (
-        <div className={styles.list}>
-          {turn.candidates.map((game, i) => (
-            <GameCard key={game.appid} data={cardFromCandidate(game, i + 1, t, devMode)} rank={i + 1}
-                      devMode={devMode} />
-          ))}
+        <div className={styles.cards}>
+          <div className={styles.list}>
+            {turn.candidates.map((game, i) => (
+              <GameCard key={game.appid} data={cardFromCandidate(game, i + 1, t, devMode)} rank={i + 1}
+                        devMode={devMode} layout="row" />
+            ))}
+          </div>
         </div>
       ) : (
         <button type="button" className={styles.collapsed} onClick={() => setExpanded(true)}>
           <span className={styles.passed}>{d.passed}</span>
-          {turn.candidates.map((game) => game.name).join(" · ")}
+          <span className={styles.collapsedNames}>{turn.candidates.map((game) => game.name).join(" · ")}</span>
+          <span className={styles.collapsedOpen} aria-hidden="true">▾</span>
         </button>
       )}
       {!latest && expanded && (
@@ -151,22 +165,27 @@ function Turn({ turn, latest, last, devMode }: TurnProps) {
 
       {turn.hit_rank != null && <ChatBubble role="user" content={d.listHit(turn.hit_rank)} />}
 
-      {turn.question && <ChatBubble role="assistant" content={d.question(turn.question)} />}
-      {turn.question && turn.why && (
-        <QuestionWhy key={`${turn.turn}-${latest}`} question={turn.question} why={turn.why} initiallyOpen={latest} />
+      {turn.question && (
+        <ChatBubble role="assistant" avatar tone={latest ? "question" : "plain"} content={d.question(turn.question)}>
+          {/* Only on the latest turn: on earlier ones the next turn's user bubble already shows the answer. */}
+          {latest && (
+            <div className={styles.answerRow} aria-label={d.simulatedAnswer}>
+              <span className={styles.answerNote}>{d.simulatedAnswer}</span>
+              {ANSWERS.map((answer) => (
+                <span key={answer} className={answer === turn.answer ? styles.answerPicked : styles.answerShown}>
+                  {d.answers[answer]}
+                </span>
+              ))}
+            </div>
+          )}
+        </ChatBubble>
       )}
-      {/* Only on the latest turn: on earlier ones the next turn's user bubble already shows the answer. */}
-      {turn.question && latest && (
-        <div className={styles.answers} aria-label={d.simulatedAnswer}>
-          <span className={styles.answerNote}>{d.simulatedAnswer}</span>
-          {ANSWERS.map((answer) => (
-            <span key={answer} className={answer === turn.answer ? styles.answerPicked : styles.answer}>
-              {d.answers[answer]}
-            </span>
-          ))}
+      {turn.question && turn.why && (
+        <div className={styles.indented}>
+          <QuestionWhy key={`${turn.turn}-${latest}`} question={turn.question} why={turn.why} initiallyOpen={latest} />
         </div>
       )}
-      {!turn.question && turn.hit_rank == null && !last && <ChatBubble role="assistant" content={d.stopped} />}
+      {!turn.question && turn.hit_rank == null && !last && <ChatBubble role="assistant" avatar content={d.stopped} />}
     </div>
   );
 }

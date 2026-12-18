@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { CardStats, GameCardData } from "../types/card";
 import type { CardActionKind } from "../types/dialogue";
 import { useI18n } from "../i18n";
@@ -10,6 +10,7 @@ interface Props {
   rank: number;
   devMode: boolean;
   onAction?: (action: CardActionKind) => void; // the live dialogue's next-step buttons; none without it
+  layout?: "tile" | "row"; // row: the image on the left, for a list inside the conversation
 }
 
 const CHIPS_SHOWN = 3;
@@ -45,7 +46,23 @@ export function StatsLine({ stats }: { stats: CardStats }) {
   );
 }
 
-export default function GameCard({ data, rank, devMode, onAction }: Props) {
+// A row needs room for the image beside the text: on a phone a row is a tile.
+const NARROW = "(max-width: 640px)";
+
+function useNarrow(): boolean {
+  const [narrow, setNarrow] = useState(() => window.matchMedia(NARROW).matches);
+  useEffect(() => {
+    const query = window.matchMedia(NARROW);
+    const update = () => setNarrow(query.matches);
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
+  return narrow;
+}
+
+export default function GameCard({ data, rank, devMode, onAction, layout: wanted = "tile" }: Props) {
+  const narrow = useNarrow();
+  const layout = narrow ? "tile" : wanted;
   const { t } = useI18n();
   const c = t.dialogue.card;
   const [imageFailed, setImageFailed] = useState(false);
@@ -54,19 +71,34 @@ export default function GameCard({ data, rank, devMode, onAction }: Props) {
   const highlight = devMode && data.target;
   const chips = allChips ? data.chips : data.chips.slice(0, CHIPS_SHOWN);
 
+  const thumb = (
+    <a className={styles.thumbLink} href={data.store_url} target="_blank" rel="noreferrer" title={t.openStore}>
+      {imageFailed ? (
+        <div className={styles.thumbPlaceholder} aria-hidden="true" />
+      ) : (
+        <img className={styles.thumb} src={data.image_url} alt={data.name} loading="lazy"
+             onError={() => setImageFailed(true)} />
+      )}
+      <span className={styles.rank}>{rank}</span>
+      {highlight && <span className={styles.targetBadge}>{t.dialogue.target}</span>}
+      <span className={styles.price}>{formatPrice(data.price, data.currency, t.free, t.priceUnknown)}</span>
+    </a>
+  );
+  const stats = data.stats && <StatsLine stats={data.stats} />;
+  const details = (
+    <button type="button" className={styles.details} onClick={() => setDrawer(true)}>
+      <span aria-hidden="true">★</span>
+      {c.details(data.readableReviews)}
+      <span aria-hidden="true">›</span>
+    </button>
+  );
+  const row = layout === "row";
+
   return (
-    <article className={highlight ? styles.target : styles.card} style={{ animationDelay: `${(rank - 1) * 40}ms` }}>
-      <a className={styles.thumbLink} href={data.store_url} target="_blank" rel="noreferrer" title={t.openStore}>
-        {imageFailed ? (
-          <div className={styles.thumbPlaceholder} aria-hidden="true" />
-        ) : (
-          <img className={styles.thumb} src={data.image_url} alt={data.name} loading="lazy"
-               onError={() => setImageFailed(true)} />
-        )}
-        <span className={styles.rank}>{rank}</span>
-        {highlight && <span className={styles.targetBadge}>{t.dialogue.target}</span>}
-        <span className={styles.price}>{formatPrice(data.price, data.currency, t.free, t.priceUnknown)}</span>
-      </a>
+    <article className={`${highlight ? styles.target : styles.card} ${row ? styles.row : ""}`}
+             style={{ animationDelay: `${(rank - 1) * 60}ms` }}>
+      {/* a row keeps the image, the numbers and the details button in a column on the left */}
+      {row ? <div className={styles.aside}>{thumb}{stats}{details}</div> : thumb}
 
       <div className={styles.body}>
         <a className={styles.title} href={data.store_url} target="_blank" rel="noreferrer" title={data.name}>
@@ -92,12 +124,7 @@ export default function GameCard({ data, rank, devMode, onAction }: Props) {
           </ul>
         )}
 
-        {data.reason && (
-          <p className={styles.reason}>
-            <span aria-hidden="true">💡</span>
-            {data.reason}
-          </p>
-        )}
+        {data.reason && <p className={styles.reason}>{data.reason}</p>}
 
         {data.chips.length > 0 && (
           <div className={styles.chips}>
@@ -116,7 +143,7 @@ export default function GameCard({ data, rank, devMode, onAction }: Props) {
           </div>
         )}
 
-        {data.stats && <StatsLine stats={data.stats} />}
+        {!row && stats}
 
         {data.tags.length > 0 && (
           <div className={styles.tags}>
@@ -124,20 +151,24 @@ export default function GameCard({ data, rank, devMode, onAction }: Props) {
           </div>
         )}
 
-        <div className={styles.footer}>
-          <button type="button" className={styles.details} onClick={() => setDrawer(true)}>
-            <span aria-hidden="true">★</span>
-            {c.details(data.readableReviews)}
-            <span aria-hidden="true">›</span>
-          </button>
-          {onAction && (
-            <div className={styles.actions}>
-              <button type="button" onClick={() => onAction("similar")}>{c.like}</button>
-              <button type="button" onClick={() => onAction("same_developer")}>{c.sameDeveloper}</button>
-              <button type="button" onClick={() => onAction("reject")}>{c.notThis}</button>
-            </div>
-          )}
-        </div>
+        {(!row || onAction) && (
+          <div className={styles.footer}>
+            {!row && details}
+            {onAction && (
+              <div className={styles.actions}>
+                <button type="button" onClick={() => onAction("similar")}>
+                  <span aria-hidden="true">≈</span>{c.like}
+                </button>
+                <button type="button" onClick={() => onAction("same_developer")}>
+                  <span aria-hidden="true">⌂</span>{c.sameDeveloper}
+                </button>
+                <button type="button" className={styles.reject} onClick={() => onAction("reject")}>
+                  <span aria-hidden="true">✕</span>{c.notThis}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {drawer && <GameDrawer data={data} onClose={() => setDrawer(false)} />}

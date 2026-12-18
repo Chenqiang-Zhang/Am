@@ -8,7 +8,7 @@ import PageHeader, { type PageControls, type Tab } from "./components/PageHeader
 import styles from "./App.module.css";
 import { useStoredPlayerId } from "./components/TestUserSelect";
 
-const TABS: Tab[] = ["chat", "dialogue", "recommend"];
+const TABS: Tab[] = ["dialogue", "recommend", "chat"];
 
 // A link with #dialogue (or #chat, #recommend) opens that tab after the splash screen; ?nosplash skips the
 // splash (for screenshots and quick reloads while developing).
@@ -23,7 +23,7 @@ export default function App() {
   const linked = tabFromHash();
   const [showSplash, setShowSplash] = useState(!SKIP_SPLASH);
   const [heroEntrance, setHeroEntrance] = useState(false);
-  const [tab, setTab] = useState<Tab>(linked ?? "chat");
+  const [tab, setTab] = useState<Tab>(linked ?? "dialogue");
   const [devMode, setDevMode] = useState(false);
   const [playerId, setPlayerId] = useStoredPlayerId();
 
@@ -49,7 +49,7 @@ export default function App() {
         <PageHeader {...controls} />
       </div>
       {tab === "chat" && <ChatPage heroEntrance={heroEntrance} {...controls} />}
-      {tab === "dialogue" && <DialoguePage {...controls} />}
+      {tab === "dialogue" && <DialoguePage heroEntrance={heroEntrance} {...controls} />}
       {tab === "recommend" && <RecommendPage {...controls} />}
     </LangProvider>
   );

@@ -4,13 +4,14 @@ import type { Recommendation } from "../types/recommend";
 import { useI18n } from "../i18n";
 import type { PageControls } from "../components/PageHeader";
 import RecommendationList from "../components/RecommendationList";
+import TestUserSelect from "../components/TestUserSelect";
 import styles from "./RecommendPage.module.css";
 
 const LIMIT = 10;
 
 export default function RecommendPage(controls: PageControls) {
   const { t, lang } = useI18n();
-  const { playerId, devMode } = controls;
+  const { playerId, devMode, onPlayerChange } = controls;
   const [recommendations, setRecommendations] = useState<Recommendation[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -36,8 +37,11 @@ export default function RecommendPage(controls: PageControls) {
 
   return (
     <div className={styles.page}>
-      <p className={styles.intro}>{playerId ? t.recommendForPlayer : t.recommendAnonymous}</p>
-      {loading && <p className={styles.intro}>{t.loading}</p>}
+      <div className={styles.toolbar}>
+        <TestUserSelect playerId={playerId} onChange={onPlayerChange} />
+        <p className={styles.intro}>{playerId ? t.recommendForPlayer : t.recommendAnonymous}</p>
+      </div>
+      {loading && <p className={styles.loading}>{t.loading}</p>}
       {error && (
         <div className={styles.error} role="alert">
           {error}

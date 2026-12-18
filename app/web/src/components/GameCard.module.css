@@ -176,12 +176,16 @@
   opacity: 0.85;
 }
 
+/* the reason, in the system's words: the part to read first after the name */
 .reason {
-  margin: 0;
-  display: flex;
-  gap: 6px;
-  font-size: 13px;
-  line-height: 1.5;
+  margin: 2px 0;
+  padding: 7px 11px;
+  border-left: 3px solid var(--color-primary);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: linear-gradient(90deg, rgba(139, 92, 246, 0.13), rgba(139, 92, 246, 0.03));
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: #e4e0fb;
 }
 
 .chips {
@@ -337,17 +341,93 @@
   gap: 6px;
 }
 
-.actions button:hover {
-  border-color: var(--color-primary);
-  color: var(--color-text);
-}
-
 .actions button {
   flex: 1 1 auto;
-  padding: 4px 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 10px;
   border-radius: 999px;
   border: 1px solid var(--color-border);
   background: var(--color-surface-2);
   color: var(--color-text-muted);
   font-size: 12px;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+
+.actions button:hover:not(:disabled) {
+  border-color: var(--color-primary);
+  background: var(--color-primary-weak);
+  color: var(--color-text);
+}
+
+.actions button span {
+  font-size: 11px;
+  opacity: 0.8;
+}
+
+.actions .reject:hover:not(:disabled) {
+  border-color: var(--color-danger-border);
+  background: var(--color-danger-bg);
+  color: var(--color-danger-text);
+}
+
+/* ---- row: the image, numbers and details on the left, the text on the right ---- */
+.row {
+  display: grid;
+  grid-template-columns: 216px minmax(0, 1fr);
+  align-items: stretch;
+}
+
+.aside {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) 0 var(--space-3) var(--space-3);
+}
+
+.aside .thumbLink {
+  border-radius: var(--radius-sm);
+}
+
+.aside .thumbLink::after {
+  height: 45%;
+}
+
+.aside .stats {
+  flex-direction: column;
+  gap: 0;
+  font-size: 11.5px;
+  line-height: 1.7;
+}
+
+.aside .details {
+  align-self: flex-start;
+  margin-top: auto;
+  padding: 4px 12px;
+  font-size: 12px;
+}
+
+.row .body {
+  padding: var(--space-3) var(--space-4);
+  gap: 6px;
+}
+
+.row .footer {
+  flex-direction: row;
+  justify-content: flex-end;
+}
+
+.row .actions {
+  justify-content: flex-end;
+}
+
+.row .actions button {
+  flex: 0 0 auto;
+  padding: 4px 10px;
+}
+
+.row:hover {
+  transform: none;
 }

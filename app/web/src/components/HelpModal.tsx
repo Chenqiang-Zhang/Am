@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { createPortal } from "react-dom";
 import { useI18n } from "../i18n";
 import styles from "./HelpModal.module.css";
 
@@ -9,52 +10,58 @@ interface Props {
 const STEPS_JA = [
   {
     icon: "💬",
-    title: "遊びたいゲームを話しかける",
-    body: "「友達と協力プレイできる、笑えるパズルゲーム」など、自然な言葉で入力してください。",
+    title: "遊びたいゲームを文章で伝える",
+    body: "「対話」タブで、「協力プレイできるホラーで、2000円以下」「Portalみたいなパズル」のように話しかけてください。ゲームどうしのつながり（グラフ）から候補を探し、理由つきで見せます。",
   },
   {
-    icon: "✨",
-    title: "おすすめが表示される",
-    body: "タグやレビューで語られている観点をもとに、候補を選んで理由つきで表示します。「レビューを見る」で実際のレビューを確認できます。",
+    icon: "❓",
+    title: "質問に答えて絞り込む",
+    body: "システムが、候補をほぼ半分に分ける質問をします。「はい／いいえ／どちらでもいい」のボタンのほか、「いらない」「どっちでもいい」のように文章でも答えられます。",
   },
   {
-    icon: "🎮",
-    title: "プレイヤーを選ぶ",
-    body: "右上でプレイヤーを選ぶと、そのプレイヤーの履歴を踏まえてチャットが答えます。「おすすめ」タブでは、履歴から遊んでいないゲームを一覧にします。",
+    icon: "🧭",
+    title: "条件を確かめる",
+    body: "文章から読み取った条件は「仮」（点線）です。「いまの条件」の ✓ で確定、✕ で外せます。カードの「これに近いもの」「同じ開発元で」「これは違う」でも伝えられます。",
   },
   {
-    icon: "🔄",
-    title: "リセットしてやり直す",
-    body: "違うゲームを探したいときは、入力欄横の「最初から」ボタンで会話をクリアできます。",
+    icon: "★",
+    title: "ほかのタブ",
+    body: "「おすすめ」は、選んだプレイヤーの履歴から、まだ遊んでいないゲームを一覧にします。「チャット」は、LLM だけで答える以前の版です（比較用）。",
   },
 ];
 
 const STEPS_EN = [
   {
     icon: "💬",
-    title: "Describe the game you want",
-    body: 'Type in natural language — e.g. "a funny co-op puzzle game to play with friends".',
+    title: "Say what you want to play",
+    body: 'In the Dialogue tab, type something like "a co-op horror game under $15" or "a puzzle game like Portal". Candidates come from the links between games (a graph), with reasons.',
   },
   {
-    icon: "✨",
-    title: "Recommendations appear",
-    body: 'Candidates are chosen from tags and the aspects reviewers talk about, and shown with reasons. Use "Show reviews" to read actual reviews.',
+    icon: "❓",
+    title: "Answer questions to narrow down",
+    body: 'The system asks a question that splits the candidates about in half. Use the Yes / No / Either buttons, or type an answer such as "no" or "either is fine".',
   },
   {
-    icon: "🎮",
-    title: "Pick a player",
-    body: "Choose a player at the top right and the chat takes that player's play history into account. The Recommended tab lists games the player has not played yet.",
+    icon: "🧭",
+    title: "Check the conditions",
+    body: 'Conditions read from your text are tentative (dashed). In "Current conditions", ✓ confirms one and ✕ drops it. The buttons on a card ("More like this", "Same developer", "Not this") work too.',
   },
   {
-    icon: "🔄",
-    title: "Start over",
-    body: 'Hit the "Start over" button next to the input to clear the conversation.',
+    icon: "★",
+    title: "The other tabs",
+    body: "Recommended lists games the chosen player has not played yet. Chat is the earlier version that answers with an LLM only (for comparison).",
   },
 ];
 
-const TIPS_JA = ["レビューは、取り込み済みのものだけが表示されます"];
+const TIPS_JA = [
+  "1回の返事には、文章の読み取りと理由の作成で数秒かかります",
+  "レビューは、取り込み済みのものだけが表示されます",
+];
 
-const TIPS_EN = ["Only imported reviews are shown"];
+const TIPS_EN = [
+  "Each reply takes a few seconds: the system reads your text and writes the reasons",
+  "Only imported reviews are shown",
+];
 
 export default function HelpModal({ onClose }: Props) {
   const { lang } = useI18n();
@@ -69,7 +76,8 @@ export default function HelpModal({ onClose }: Props) {
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  return (
+  // on the body: the top bar's blur would otherwise hold the fixed overlay inside the bar
+  return createPortal(
     <div className={styles.overlay} onClick={onClose} role="dialog" aria-modal="true">
       <div className={styles.panel} onClick={(e) => e.stopPropagation()}>
         <div className={styles.panelHeader}>
@@ -104,6 +112,7 @@ export default function HelpModal({ onClose }: Props) {
           </ul>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
