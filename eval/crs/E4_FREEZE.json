@@ -1,0 +1,29 @@
+{
+  "code_sha256": {
+    "app/api/chat_evidence.py": "16a1a94130d61bfdbe3fd79c7d8e6d6e6fa040e8c22ced1ca003cd241ee32432",
+    "app/api/dialogue_view.py": "899b2fc84d75db98a885b28587bafe1f46da9eed17c1f019d5eb69941b66b737",
+    "app/api/chat_state.py": "80c4152209b44c5de83add1e7c2be1ff3839c7f6323aba134e04691a35b7b5df",
+    "app/api/chat_questioner.py": "0ed3e16c82383cbb5a6b8c63a3dbaf69fb3b4de9aac7aa3d2e665fb58f080436",
+    "app/api/chat_nlu.py": "c130fc9b812987a048c3a7ff8c646fdb273ecfdbbf6d4585b9849845c0f6d034",
+    "eval/crs/run_e4.py": "0b7d92ad37bc441ae4dbee073a815b7a15edfa28dfbc1f50ce2f7af282f4909d",
+    "eval/crs/report_e4.py": "7aa9087cb230a94ea1d93d1a82c1452ce7f34a699af2a747f3a6c646a8f3dc7f",
+    "eval/stats.py": "3d971405b9946fa979ee65694da6852ed6998be5fc004cee8d168efc04c1dbbc",
+    "utils/graph_reader.py": "98e76583bf060e3bc7e065588c4f17ca6477e22ace82290e729c0f21f36616a7"
+  },
+  "plan_sha256": "95bab5305a6b34f60fa5db2dadc26f480b86d112a30881312aa33ab60234edbc",
+  "graph_sha256": "5654c8d7270c3e8fd3225cb56ddbef5d0a5052cbfa8f29c3619943e98bbee9c2",
+  "names_sha256": "1a837c76b20ec6f30013d3939153f864ea1adf67e4f1dc593e8da33607dae87f",
+  "tag_names_sha256": "151b13cf8ad1d8b6900e39e983a656601b09f12b85fecef97c006d359c3c43ec",
+  "turns_sha256": {
+    "none": "fd6408f27d51fc259829fb7673839dc1ac4348de1bbf119b0c4cdb86774b0db0",
+    "same_developer": "4bca53142ca61dcb430654efbbd7432b07e8b583fac6fe3dde52d66127ffd456",
+    "similar": "a7e2e6d5b127097ecaf8ddb02a1fa44a455a0806d4ed8ecf920310b10092509d",
+    "co_play": "56ac67d5ede9c4ae8637417729d3d82ed35b484d3788672b72f704368eb1a4ef"
+  },
+  "model_digests": {
+    "qwen2.5:7b-instruct": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+    "qwen3.5:9b": "d63f830f28d515fefea546f213fca7a75e9dd5176ef51a6deabc952d1c99a911"
+  },
+  "frozen_at": "2026-12-17T11:55:02.202784+00:00",
+  "git_commit": "45d46d0eacb25cd074410ff63255659a5f8674fd"
+}

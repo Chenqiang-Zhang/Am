@@ -2,11 +2,12 @@ import { useState } from "react";
 import { chat, ApiError } from "../api/client";
 import type { ChatMessage, Recommendation } from "../types/recommend";
 import { useI18n } from "../i18n";
-import ChatBubble from "../components/ChatBubble";
-import HeroIllustration from "../components/HeroIllustration";
+import ChatBubble, { ThinkingBubble } from "../components/ChatBubble";
+import Mascot from "../components/Mascot";
+import TestUserSelect from "../components/TestUserSelect";
 import QuickReplies from "../components/QuickReplies";
 import RecommendationList from "../components/RecommendationList";
-import PageHeader, { type PageControls } from "../components/PageHeader";
+import type { PageControls } from "../components/PageHeader";
 import styles from "./ChatPage.module.css";
 
 const LIMIT = 8;
@@ -18,7 +19,7 @@ interface Props extends PageControls {
 }
 
 export default function ChatPage({ heroEntrance = false, ...controls }: Props) {
-  const { playerId, devMode } = controls;
+  const { playerId, devMode, onPlayerChange } = controls;
   const { t, lang } = useI18n();
   const [conversation, setConversation] = useState<ChatMessage[]>([]);
   const [options, setOptions] = useState<string[]>([]);
@@ -69,15 +70,20 @@ export default function ChatPage({ heroEntrance = false, ...controls }: Props) {
 
   return (
     <div className={styles.page}>
-      <PageHeader {...controls} />
+      <div className={styles.toolbar}>
+        <span className={styles.legacy}>{t.chatNote}</span>
+        <TestUserSelect playerId={playerId} onChange={onPlayerChange} />
+      </div>
 
       <section className={styles.conversation}>
-        {conversation.length === 0 && <HeroIllustration entering={heroEntrance} />}
-        <ChatBubble role="assistant" content={t.greeting} />
+        {conversation.length === 0 && (
+          <div className={styles.hero}><Mascot variant="hero" entering={heroEntrance} /></div>
+        )}
+        <ChatBubble role="assistant" content={t.greeting} avatar />
         {conversation.map((m, i) => (
-          <ChatBubble key={i} role={m.role} content={m.content} />
+          <ChatBubble key={i} role={m.role} content={m.content} avatar={m.role === "assistant"} />
         ))}
-        {loading && <ChatBubble role="assistant" content="" loading />}
+        {loading && <ThinkingBubble steps={[t.thinking]} />}
         {!loading && options.length > 0 && (
           <QuickReplies options={options} onPick={send} allowOther disabled={loading} />
         )}

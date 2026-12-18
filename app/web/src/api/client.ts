@@ -7,9 +7,11 @@ import type {
   ReviewsResponse,
   SamplePlayersResponse,
 } from "../types/recommend";
+import type { DialogueTurnRequest, DialogueTurnResponse } from "../types/dialogue";
 
 const BASE = "/api";
 const CHAT_TIMEOUT_MS = 45_000;
+const DIALOGUE_TIMEOUT_MS = 90_000; // the first free text also loads the parser
 
 export class ApiError extends Error {
   status: number;
@@ -34,6 +36,9 @@ async function request<T>(path: string, init?: RequestInit, timeoutMs?: number):
   } finally {
     window.clearTimeout(timeoutId);
   }
+  if (res.status === 503) {
+    throw new ApiError(res.status, "文章の解析（Ollama）に接続できませんでした。ボタンでの操作は続けられます。");
+  }
   if (!res.ok) {
     throw new ApiError(res.status, `APIエラー (${res.status})`);
   }
@@ -50,6 +55,10 @@ function postJson(body: unknown): RequestInit {
 
 export function chat(req: ChatRequest): Promise<ChatResponse> {
   return request("/chat", postJson(req), CHAT_TIMEOUT_MS);
+}
+
+export function dialogueTurn(req: DialogueTurnRequest): Promise<DialogueTurnResponse> {
+  return request("/dialogue/turn", postJson(req), DIALOGUE_TIMEOUT_MS);
 }
 
 export function recommend(req: RecommendRequest): Promise<RecommendResponse> {

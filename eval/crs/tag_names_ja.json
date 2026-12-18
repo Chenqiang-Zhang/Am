@@ -1,0 +1,1502 @@
+{
+ "tag:1980s": {
+  "en": "1980s",
+  "ja": "80年代"
+ },
+ "tag:1990_s": {
+  "en": "1990's",
+  "ja": "90年代"
+ },
+ "tag:2_5d": {
+  "en": "2.5D",
+  "ja": "2.5D"
+ },
+ "tag:2d": {
+  "en": "2D",
+  "ja": "2D"
+ },
+ "tag:2d_fighter": {
+  "en": "2D Fighter",
+  "ja": "2D格闘ゲーム"
+ },
+ "tag:360_video": {
+  "en": "360 Video",
+  "ja": "360度動画"
+ },
+ "tag:3d_platformer": {
+  "en": "3D Platformer",
+  "ja": "3Dアクションゲーム"
+ },
+ "tag:3d_vision": {
+  "en": "3D Vision",
+  "ja": "3Dメガネ対応"
+ },
+ "tag:4_player_local": {
+  "en": "4 Player Local",
+  "ja": "ローカル4人プレイ"
+ },
+ "tag:4x": {
+  "en": "4X",
+  "ja": "4X戦略"
+ },
+ "tag:6dof": {
+  "en": "6DOF",
+  "ja": "6自由度"
+ },
+ "tag:abstract": {
+  "en": "Abstract",
+  "ja": "抽象的"
+ },
+ "tag:action": {
+  "en": "Action",
+  "ja": "アクション"
+ },
+ "tag:action_adventure": {
+  "en": "Action-Adventure",
+  "ja": "アクションアドベンチャー"
+ },
+ "tag:action_rpg": {
+  "en": "Action RPG",
+  "ja": "アクションRPG"
+ },
+ "tag:adventure": {
+  "en": "Adventure",
+  "ja": "アドベンチャー"
+ },
+ "tag:agriculture": {
+  "en": "Agriculture",
+  "ja": "農業"
+ },
+ "tag:aliens": {
+  "en": "Aliens",
+  "ja": "エイリアン"
+ },
+ "tag:alternate_history": {
+  "en": "Alternate History",
+  "ja": "架空歴史"
+ },
+ "tag:america": {
+  "en": "America",
+  "ja": "アメリカもの"
+ },
+ "tag:animation_amp_modeling": {
+  "en": "Animation & Modeling",
+  "ja": "アニメーション・モデリング"
+ },
+ "tag:animation_modeling": {
+  "en": "Animation & Modeling",
+  "ja": "アニメーション・モデリング"
+ },
+ "tag:anime": {
+  "en": "Anime",
+  "ja": "アニメ"
+ },
+ "tag:arcade": {
+  "en": "Arcade",
+  "ja": "アーケード"
+ },
+ "tag:arena_shooter": {
+  "en": "Arena Shooter",
+  "ja": "アリーナシューター"
+ },
+ "tag:artificial_intelligence": {
+  "en": "Artificial Intelligence",
+  "ja": "AI"
+ },
+ "tag:assassin": {
+  "en": "Assassin",
+  "ja": "暗殺"
+ },
+ "tag:asynchronous_multiplayer": {
+  "en": "Asynchronous Multiplayer",
+  "ja": "非同期マルチプレイ"
+ },
+ "tag:atmospheric": {
+  "en": "Atmospheric",
+  "ja": "雰囲気重視"
+ },
+ "tag:audio_production": {
+  "en": "Audio Production",
+  "ja": "サウンド制作"
+ },
+ "tag:base_building": {
+  "en": "Base Building",
+  "ja": "基地建設"
+ },
+ "tag:based_on_a_novel": {
+  "en": "Based On A Novel",
+  "ja": "小説原作"
+ },
+ "tag:basketball": {
+  "en": "Basketball",
+  "ja": "バスケ"
+ },
+ "tag:batman": {
+  "en": "Batman",
+  "ja": "バットマン"
+ },
+ "tag:beat_em_up": {
+  "en": "Beat 'em up",
+  "ja": "アクションゲーム"
+ },
+ "tag:benchmark": {
+  "en": "Benchmark",
+  "ja": "ベンチマーク"
+ },
+ "tag:blood": {
+  "en": "Blood",
+  "ja": "ブラッド"
+ },
+ "tag:board_game": {
+  "en": "Board Game",
+  "ja": "ボードゲーム"
+ },
+ "tag:bowling": {
+  "en": "Bowling",
+  "ja": "ボーリング"
+ },
+ "tag:building": {
+  "en": "Building",
+  "ja": "建築"
+ },
+ "tag:bullet_hell": {
+  "en": "Bullet Hell",
+  "ja": "弾幕シューティング"
+ },
+ "tag:bullet_time": {
+  "en": "Bullet Time",
+  "ja": "スローモーション"
+ },
+ "tag:capitalism": {
+  "en": "Capitalism",
+  "ja": "資本主義"
+ },
+ "tag:captions_available": {
+  "en": "Captions available",
+  "ja": "字幕あり"
+ },
+ "tag:card_game": {
+  "en": "Card Game",
+  "ja": "カードゲーム"
+ },
+ "tag:cartoon": {
+  "en": "Cartoon",
+  "ja": "アニメ風"
+ },
+ "tag:cartoony": {
+  "en": "Cartoony",
+  "ja": "かわいらしい"
+ },
+ "tag:casual": {
+  "en": "Casual",
+  "ja": "カジュアル"
+ },
+ "tag:character_action_game": {
+  "en": "Character Action Game",
+  "ja": "アクションゲーム"
+ },
+ "tag:character_customization": {
+  "en": "Character Customization",
+  "ja": "キャラカスタマイズ"
+ },
+ "tag:chess": {
+  "en": "Chess",
+  "ja": "チェス"
+ },
+ "tag:choices_matter": {
+  "en": "Choices Matter",
+  "ja": "選択肢が重要"
+ },
+ "tag:choose_your_own_adventure": {
+  "en": "Choose Your Own Adventure",
+  "ja": "選択肢型アドベンチャー"
+ },
+ "tag:cinematic": {
+  "en": "Cinematic",
+  "ja": "映画のような"
+ },
+ "tag:city_builder": {
+  "en": "City Builder",
+  "ja": "街づくりシミュレーション"
+ },
+ "tag:class_based": {
+  "en": "Class-Based",
+  "ja": "クラス制"
+ },
+ "tag:classic": {
+  "en": "Classic",
+  "ja": "クラシック"
+ },
+ "tag:clicker": {
+  "en": "Clicker",
+  "ja": "クリックゲーム"
+ },
+ "tag:co_op": {
+  "en": "Co-op",
+  "ja": "協力プレイ"
+ },
+ "tag:co_op_campaign": {
+  "en": "Co-op Campaign",
+  "ja": "協力プレイモード"
+ },
+ "tag:cold_war": {
+  "en": "Cold War",
+  "ja": "冷戦"
+ },
+ "tag:colorful": {
+  "en": "Colorful",
+  "ja": "カラフル"
+ },
+ "tag:comedy": {
+  "en": "Comedy",
+  "ja": "コメディ"
+ },
+ "tag:comic_book": {
+  "en": "Comic Book",
+  "ja": "コミック"
+ },
+ "tag:commentary_available": {
+  "en": "Commentary available",
+  "ja": "解説あり"
+ },
+ "tag:competitive": {
+  "en": "Competitive",
+  "ja": "対戦型"
+ },
+ "tag:conspiracy": {
+  "en": "Conspiracy",
+  "ja": "陰謀論"
+ },
+ "tag:controller": {
+  "en": "Controller",
+  "ja": "コントローラー"
+ },
+ "tag:conversation": {
+  "en": "Conversation",
+  "ja": "会話"
+ },
+ "tag:crafting": {
+  "en": "Crafting",
+  "ja": "クラフト"
+ },
+ "tag:crime": {
+  "en": "Crime",
+  "ja": "犯罪"
+ },
+ "tag:cross_platform_multiplayer": {
+  "en": "Cross-Platform Multiplayer",
+  "ja": "クロスプラットフォーム対戦"
+ },
+ "tag:crowdfunded": {
+  "en": "Crowdfunded",
+  "ja": "クラウドファンディング"
+ },
+ "tag:crpg": {
+  "en": "CRPG",
+  "ja": "クソゲー"
+ },
+ "tag:cult_classic": {
+  "en": "Cult Classic",
+  "ja": "カルト的人気作品"
+ },
+ "tag:cute": {
+  "en": "Cute",
+  "ja": "かわいい"
+ },
+ "tag:cyberpunk": {
+  "en": "Cyberpunk",
+  "ja": "サイバーパンク"
+ },
+ "tag:cycling": {
+  "en": "Cycling",
+  "ja": "自転車ゲーム"
+ },
+ "tag:dark": {
+  "en": "Dark",
+  "ja": "ダークな雰囲気"
+ },
+ "tag:dark_comedy": {
+  "en": "Dark Comedy",
+  "ja": "ブラックユーモア"
+ },
+ "tag:dark_fantasy": {
+  "en": "Dark Fantasy",
+  "ja": "ダークファンタジー"
+ },
+ "tag:dark_humor": {
+  "en": "Dark Humor",
+  "ja": "ブラックユーモア"
+ },
+ "tag:dating_sim": {
+  "en": "Dating Sim",
+  "ja": "恋愛シミュレーション"
+ },
+ "tag:demons": {
+  "en": "Demons",
+  "ja": "悪魔"
+ },
+ "tag:design_amp_illustration": {
+  "en": "Design & Illustration",
+  "ja": "デザイン・イラスト"
+ },
+ "tag:design_illustration": {
+  "en": "Design & Illustration",
+  "ja": "デザイン・イラスト"
+ },
+ "tag:destruction": {
+  "en": "Destruction",
+  "ja": "破壊"
+ },
+ "tag:detective": {
+  "en": "Detective",
+  "ja": "探偵"
+ },
+ "tag:difficult": {
+  "en": "Difficult",
+  "ja": "高難易度"
+ },
+ "tag:dinosaurs": {
+  "en": "Dinosaurs",
+  "ja": "恐竜"
+ },
+ "tag:diplomacy": {
+  "en": "Diplomacy",
+  "ja": "外交"
+ },
+ "tag:documentary": {
+  "en": "Documentary",
+  "ja": "ドキュメンタリー"
+ },
+ "tag:downloadable_content": {
+  "en": "Downloadable Content",
+  "ja": "DLC"
+ },
+ "tag:dragons": {
+  "en": "Dragons",
+  "ja": "ドラゴン"
+ },
+ "tag:drama": {
+  "en": "Drama",
+  "ja": "ドラマ"
+ },
+ "tag:driving": {
+  "en": "Driving",
+  "ja": "ドライビング"
+ },
+ "tag:dungeon_crawler": {
+  "en": "Dungeon Crawler",
+  "ja": "ダンジョン探索"
+ },
+ "tag:dynamic_narration": {
+  "en": "Dynamic Narration",
+  "ja": "ダイナミックナレーション"
+ },
+ "tag:dystopian": {
+  "en": "Dystopian",
+  "ja": "ディストピア"
+ },
+ "tag:e_sports": {
+  "en": "e-sports",
+  "ja": "eスポーツ"
+ },
+ "tag:early_access": {
+  "en": "Early Access",
+  "ja": "アーリーアクセス"
+ },
+ "tag:economy": {
+  "en": "Economy",
+  "ja": "経済シミュレーション"
+ },
+ "tag:education": {
+  "en": "Education",
+  "ja": "教育系"
+ },
+ "tag:episodic": {
+  "en": "Episodic",
+  "ja": "エピソード制"
+ },
+ "tag:experience": {
+  "en": "Experience",
+  "ja": "体験"
+ },
+ "tag:experimental": {
+  "en": "Experimental",
+  "ja": "実験的"
+ },
+ "tag:exploration": {
+  "en": "Exploration",
+  "ja": "探索"
+ },
+ "tag:family_friendly": {
+  "en": "Family Friendly",
+  "ja": "ファミリー向け"
+ },
+ "tag:fantasy": {
+  "en": "Fantasy",
+  "ja": "ファンタジー"
+ },
+ "tag:fast_paced": {
+  "en": "Fast-Paced",
+  "ja": "スピーディー"
+ },
+ "tag:feature_film": {
+  "en": "Feature Film",
+  "ja": "映画"
+ },
+ "tag:female_protagonist": {
+  "en": "Female Protagonist",
+  "ja": "女性主人公"
+ },
+ "tag:fighting": {
+  "en": "Fighting",
+  "ja": "格闘"
+ },
+ "tag:first_person": {
+  "en": "First-Person",
+  "ja": "一人称視点"
+ },
+ "tag:fishing": {
+  "en": "Fishing",
+  "ja": "釣り"
+ },
+ "tag:flight": {
+  "en": "Flight",
+  "ja": "フライト"
+ },
+ "tag:fmv": {
+  "en": "FMV",
+  "ja": "実写映像"
+ },
+ "tag:football": {
+  "en": "Football",
+  "ja": "サッカー"
+ },
+ "tag:foreign": {
+  "en": "Foreign",
+  "ja": "海外ゲーム"
+ },
+ "tag:fps": {
+  "en": "FPS",
+  "ja": "FPS"
+ },
+ "tag:free_to_play": {
+  "en": "Free to Play",
+  "ja": "基本無料"
+ },
+ "tag:full_controller_support": {
+  "en": "Full controller support",
+  "ja": "コントローラー対応"
+ },
+ "tag:funny": {
+  "en": "Funny",
+  "ja": "笑える"
+ },
+ "tag:futuristic": {
+  "en": "Futuristic",
+  "ja": "未来感"
+ },
+ "tag:gambling": {
+  "en": "Gambling",
+  "ja": "ギャンブル"
+ },
+ "tag:game_demo": {
+  "en": "Game demo",
+  "ja": "体験版"
+ },
+ "tag:game_development": {
+  "en": "Game Development",
+  "ja": "ゲーム開発"
+ },
+ "tag:gamemaker": {
+  "en": "GameMaker",
+  "ja": "ゲーム作成ツール"
+ },
+ "tag:gamepad": {
+  "en": "Gamepad",
+  "ja": "コントローラー"
+ },
+ "tag:games_workshop": {
+  "en": "Games Workshop",
+  "ja": "ウォーハンマー"
+ },
+ "tag:gaming": {
+  "en": "Gaming",
+  "ja": "ゲーム"
+ },
+ "tag:god_game": {
+  "en": "God Game",
+  "ja": "神ゲー"
+ },
+ "tag:golf": {
+  "en": "Golf",
+  "ja": "ゴルフ"
+ },
+ "tag:gore": {
+  "en": "Gore",
+  "ja": "グロテスク"
+ },
+ "tag:gothic": {
+  "en": "Gothic",
+  "ja": "ゴシック"
+ },
+ "tag:grand_strategy": {
+  "en": "Grand Strategy",
+  "ja": "ストラテジー"
+ },
+ "tag:great_soundtrack": {
+  "en": "Great Soundtrack",
+  "ja": "BGMが良い"
+ },
+ "tag:grid_based_movement": {
+  "en": "Grid-Based Movement",
+  "ja": "マス移動"
+ },
+ "tag:gun_customization": {
+  "en": "Gun Customization",
+  "ja": "武器カスタマイズ"
+ },
+ "tag:hack_and_slash": {
+  "en": "Hack and Slash",
+  "ja": "ハクスラ"
+ },
+ "tag:hacking": {
+  "en": "Hacking",
+  "ja": "ハッキング"
+ },
+ "tag:hand_drawn": {
+  "en": "Hand-drawn",
+  "ja": "手描き風"
+ },
+ "tag:hardware": {
+  "en": "Hardware",
+  "ja": "ハードウェア"
+ },
+ "tag:heist": {
+  "en": "Heist",
+  "ja": "強盗"
+ },
+ "tag:hex_grid": {
+  "en": "Hex Grid",
+  "ja": "六角グリッド"
+ },
+ "tag:hidden_object": {
+  "en": "Hidden Object",
+  "ja": "隠し絵"
+ },
+ "tag:historical": {
+  "en": "Historical",
+  "ja": "歴史もの"
+ },
+ "tag:horror": {
+  "en": "Horror",
+  "ja": "ホラー"
+ },
+ "tag:horses": {
+  "en": "Horses",
+  "ja": "馬"
+ },
+ "tag:htc_vive": {
+  "en": "HTC Vive",
+  "ja": "VIVE"
+ },
+ "tag:hunting": {
+  "en": "Hunting",
+  "ja": "狩り"
+ },
+ "tag:illuminati": {
+  "en": "Illuminati",
+  "ja": "イルミナティ"
+ },
+ "tag:in_app_purchases": {
+  "en": "In-App Purchases",
+  "ja": "課金要素"
+ },
+ "tag:includes_level_editor": {
+  "en": "Includes level editor",
+  "ja": "レベルエディター搭載"
+ },
+ "tag:includes_source_sdk": {
+  "en": "Includes Source SDK",
+  "ja": "Source SDK 収録"
+ },
+ "tag:indie": {
+  "en": "Indie",
+  "ja": "インディー"
+ },
+ "tag:intentionally_awkward_controls": {
+  "en": "Intentionally Awkward Controls",
+  "ja": "意図的に操作が難しい"
+ },
+ "tag:interactive_fiction": {
+  "en": "Interactive Fiction",
+  "ja": "インタラクティブフィクション"
+ },
+ "tag:inventory_management": {
+  "en": "Inventory Management",
+  "ja": "アイテム管理"
+ },
+ "tag:investigation": {
+  "en": "Investigation",
+  "ja": "調査"
+ },
+ "tag:isometric": {
+  "en": "Isometric",
+  "ja": "アイソメトリック視点"
+ },
+ "tag:jrpg": {
+  "en": "JRPG",
+  "ja": "JRPG"
+ },
+ "tag:keyboard_mouse": {
+  "en": "Keyboard / Mouse",
+  "ja": "キーボード・マウス"
+ },
+ "tag:kickstarter": {
+  "en": "Kickstarter",
+  "ja": "クラウドファンディング"
+ },
+ "tag:lara_croft": {
+  "en": "Lara Croft",
+  "ja": "ララ・クロフト"
+ },
+ "tag:lego": {
+  "en": "LEGO",
+  "ja": "レゴ"
+ },
+ "tag:lemmings": {
+  "en": "Lemmings",
+  "ja": "レミングス"
+ },
+ "tag:level_editor": {
+  "en": "Level Editor",
+  "ja": "レベルエディタ"
+ },
+ "tag:linear": {
+  "en": "Linear",
+  "ja": "一本道"
+ },
+ "tag:local_co_op": {
+  "en": "Local Co-Op",
+  "ja": "ローカル協力プレイ"
+ },
+ "tag:local_multi_player": {
+  "en": "Local Multi-Player",
+  "ja": "マルチプレイ"
+ },
+ "tag:local_multiplayer": {
+  "en": "Local Multiplayer",
+  "ja": "ローカルマルチプレイ"
+ },
+ "tag:loot": {
+  "en": "Loot",
+  "ja": "アイテム"
+ },
+ "tag:lore_rich": {
+  "en": "Lore-Rich",
+  "ja": "世界観が深い"
+ },
+ "tag:lovecraftian": {
+  "en": "Lovecraftian",
+  "ja": "クトゥルフ神話"
+ },
+ "tag:magic": {
+  "en": "Magic",
+  "ja": "魔法"
+ },
+ "tag:management": {
+  "en": "Management",
+  "ja": "経営"
+ },
+ "tag:mars": {
+  "en": "Mars",
+  "ja": "火星"
+ },
+ "tag:martial_arts": {
+  "en": "Martial Arts",
+  "ja": "格闘技"
+ },
+ "tag:massively_multiplayer": {
+  "en": "Massively Multiplayer",
+  "ja": "MMO"
+ },
+ "tag:match_3": {
+  "en": "Match 3",
+  "ja": "3マッチ"
+ },
+ "tag:mature": {
+  "en": "Mature",
+  "ja": "18禁"
+ },
+ "tag:mechs": {
+  "en": "Mechs",
+  "ja": "メカ"
+ },
+ "tag:medieval": {
+  "en": "Medieval",
+  "ja": "中世"
+ },
+ "tag:memes": {
+  "en": "Memes",
+  "ja": "ミーム"
+ },
+ "tag:metroidvania": {
+  "en": "Metroidvania",
+  "ja": "メトロイドヴァニア"
+ },
+ "tag:military": {
+  "en": "Military",
+  "ja": "ミリタリー"
+ },
+ "tag:mini_golf": {
+  "en": "Mini Golf",
+  "ja": "ミニゴルフ"
+ },
+ "tag:minimalist": {
+  "en": "Minimalist",
+  "ja": "ミニマル"
+ },
+ "tag:mining": {
+  "en": "Mining",
+  "ja": "採掘"
+ },
+ "tag:mmo": {
+  "en": "MMO",
+  "ja": "MMORPG"
+ },
+ "tag:mmorpg": {
+  "en": "MMORPG",
+  "ja": "MMO"
+ },
+ "tag:moba": {
+  "en": "MOBA",
+  "ja": "MOBA"
+ },
+ "tag:mod": {
+  "en": "Mod",
+  "ja": "MOD"
+ },
+ "tag:moddable": {
+  "en": "Moddable",
+  "ja": "MOD対応"
+ },
+ "tag:modern": {
+  "en": "Modern",
+  "ja": "モダン"
+ },
+ "tag:mods": {
+  "en": "Mods",
+  "ja": "MOD"
+ },
+ "tag:mods_require_hl2": {
+  "en": "Mods (require HL2)",
+  "ja": "MOD対応"
+ },
+ "tag:mouse_only": {
+  "en": "Mouse only",
+  "ja": "マウス操作のみ"
+ },
+ "tag:movie": {
+  "en": "Movie",
+  "ja": "映画"
+ },
+ "tag:multi_player": {
+  "en": "Multi-player",
+  "ja": "マルチプレイ"
+ },
+ "tag:multiplayer": {
+  "en": "Multiplayer",
+  "ja": "マルチプレイ"
+ },
+ "tag:multiple_endings": {
+  "en": "Multiple Endings",
+  "ja": "マルチエンディング"
+ },
+ "tag:music": {
+  "en": "Music",
+  "ja": "音楽"
+ },
+ "tag:music_based_procedural_generation": {
+  "en": "Music-Based Procedural Generation",
+  "ja": "音楽連動型プロシージャル生成"
+ },
+ "tag:mystery": {
+  "en": "Mystery",
+  "ja": "ミステリー"
+ },
+ "tag:mystery_dungeon": {
+  "en": "Mystery Dungeon",
+  "ja": "ダンジョン探索"
+ },
+ "tag:mythology": {
+  "en": "Mythology",
+  "ja": "神話"
+ },
+ "tag:narration": {
+  "en": "Narration",
+  "ja": "ナレーション"
+ },
+ "tag:naval": {
+  "en": "Naval",
+  "ja": "海戦"
+ },
+ "tag:ninja": {
+  "en": "Ninja",
+  "ja": "忍者"
+ },
+ "tag:noir": {
+  "en": "Noir",
+  "ja": "ノワール"
+ },
+ "tag:nonlinear": {
+  "en": "Nonlinear",
+  "ja": "ノンリニア"
+ },
+ "tag:nsfw": {
+  "en": "NSFW",
+  "ja": "成人向け"
+ },
+ "tag:nudity": {
+  "en": "Nudity",
+  "ja": "ヌード表現"
+ },
+ "tag:oculus_rift": {
+  "en": "Oculus Rift",
+  "ja": "Oculus"
+ },
+ "tag:offroad": {
+  "en": "Offroad",
+  "ja": "オフロード"
+ },
+ "tag:on_rails_shooter": {
+  "en": "On-Rails Shooter",
+  "ja": "レールシューター"
+ },
+ "tag:online_co_op": {
+  "en": "Online Co-Op",
+  "ja": "オンライン協力プレイ"
+ },
+ "tag:online_multi_player": {
+  "en": "Online Multi-Player",
+  "ja": "マルチプレイ"
+ },
+ "tag:open_world": {
+  "en": "Open World",
+  "ja": "オープンワールド"
+ },
+ "tag:otome": {
+  "en": "Otome",
+  "ja": "乙女ゲーム"
+ },
+ "tag:parkour": {
+  "en": "Parkour",
+  "ja": "パルクール"
+ },
+ "tag:parody": {
+  "en": "Parody",
+  "ja": "パロディ"
+ },
+ "tag:partial_controller_support": {
+  "en": "Partial Controller Support",
+  "ja": "一部コントローラー対応"
+ },
+ "tag:party_based_rpg": {
+  "en": "Party-Based RPG",
+  "ja": "パーティーRPG"
+ },
+ "tag:perma_death": {
+  "en": "Perma Death",
+  "ja": "ロード抜け死亡"
+ },
+ "tag:philisophical": {
+  "en": "Philisophical",
+  "ja": "哲学"
+ },
+ "tag:photo_editing": {
+  "en": "Photo Editing",
+  "ja": "写真加工"
+ },
+ "tag:physics": {
+  "en": "Physics",
+  "ja": "物理演算"
+ },
+ "tag:pinball": {
+  "en": "Pinball",
+  "ja": "ピンボール"
+ },
+ "tag:pirates": {
+  "en": "Pirates",
+  "ja": "海賊"
+ },
+ "tag:pixel_graphics": {
+  "en": "Pixel Graphics",
+  "ja": "ドット絵"
+ },
+ "tag:platformer": {
+  "en": "Platformer",
+  "ja": "プラットフォーマー"
+ },
+ "tag:point_click": {
+  "en": "Point & Click",
+  "ja": "ポイント＆クリック"
+ },
+ "tag:political": {
+  "en": "Political",
+  "ja": "政治系"
+ },
+ "tag:politics": {
+  "en": "Politics",
+  "ja": "政治系"
+ },
+ "tag:pool": {
+  "en": "Pool",
+  "ja": "ビリヤード"
+ },
+ "tag:post_apocalyptic": {
+  "en": "Post-apocalyptic",
+  "ja": "終末世界"
+ },
+ "tag:procedural_generation": {
+  "en": "Procedural Generation",
+  "ja": "自動生成"
+ },
+ "tag:programming": {
+  "en": "Programming",
+  "ja": "プログラミング"
+ },
+ "tag:psychedelic": {
+  "en": "Psychedelic",
+  "ja": "トリップ"
+ },
+ "tag:psychological": {
+  "en": "Psychological",
+  "ja": "サイコホラー"
+ },
+ "tag:psychological_horror": {
+  "en": "Psychological Horror",
+  "ja": "サイコホラー"
+ },
+ "tag:puzzle": {
+  "en": "Puzzle",
+  "ja": "パズル"
+ },
+ "tag:puzzle_platformer": {
+  "en": "Puzzle-Platformer",
+  "ja": "パズルアクション"
+ },
+ "tag:pve": {
+  "en": "PvE",
+  "ja": "協力プレイ"
+ },
+ "tag:pvp": {
+  "en": "PvP",
+  "ja": "対人戦"
+ },
+ "tag:quick_time_events": {
+  "en": "Quick-Time Events",
+  "ja": "クイックタイムイベント"
+ },
+ "tag:racing": {
+  "en": "Racing",
+  "ja": "レース"
+ },
+ "tag:real_time": {
+  "en": "Real-Time",
+  "ja": "リアルタイム制"
+ },
+ "tag:real_time_tactics": {
+  "en": "Real Time Tactics",
+  "ja": "リアルタイム戦術"
+ },
+ "tag:real_time_with_pause": {
+  "en": "Real-Time with Pause",
+  "ja": "ターン制戦略"
+ },
+ "tag:realistic": {
+  "en": "Realistic",
+  "ja": "リアリティ強め"
+ },
+ "tag:relaxing": {
+  "en": "Relaxing",
+  "ja": "癒やし系"
+ },
+ "tag:remake": {
+  "en": "Remake",
+  "ja": "リメイク"
+ },
+ "tag:replay_value": {
+  "en": "Replay Value",
+  "ja": "やり込み要素"
+ },
+ "tag:resource_management": {
+  "en": "Resource Management",
+  "ja": "資源管理"
+ },
+ "tag:retro": {
+  "en": "Retro",
+  "ja": "レトロ"
+ },
+ "tag:rhythm": {
+  "en": "Rhythm",
+  "ja": "リズムゲーム"
+ },
+ "tag:robots": {
+  "en": "Robots",
+  "ja": "ロボット"
+ },
+ "tag:rogue_like": {
+  "en": "Rogue-like",
+  "ja": "ローグライク"
+ },
+ "tag:rogue_lite": {
+  "en": "Rogue-lite",
+  "ja": "ローグライト"
+ },
+ "tag:romance": {
+  "en": "Romance",
+  "ja": "恋愛"
+ },
+ "tag:rome": {
+  "en": "Rome",
+  "ja": "ローマ"
+ },
+ "tag:room_scale": {
+  "en": "Room-Scale",
+  "ja": "ルームスケール"
+ },
+ "tag:rpg": {
+  "en": "RPG",
+  "ja": "RPG"
+ },
+ "tag:rpgmaker": {
+  "en": "RPGMaker",
+  "ja": "RPGメーカー"
+ },
+ "tag:rts": {
+  "en": "RTS",
+  "ja": "リアルタイムストラテジー"
+ },
+ "tag:runner": {
+  "en": "Runner",
+  "ja": "ランナー系ゲーム"
+ },
+ "tag:sailing": {
+  "en": "Sailing",
+  "ja": "航海"
+ },
+ "tag:sandbox": {
+  "en": "Sandbox",
+  "ja": "サンドボックス"
+ },
+ "tag:satire": {
+  "en": "Satire",
+  "ja": "風刺"
+ },
+ "tag:sci_fi": {
+  "en": "Sci-fi",
+  "ja": "SF"
+ },
+ "tag:science": {
+  "en": "Science",
+  "ja": "科学系"
+ },
+ "tag:score_attack": {
+  "en": "Score Attack",
+  "ja": "スコアアタック"
+ },
+ "tag:seated": {
+  "en": "Seated",
+  "ja": "着席型"
+ },
+ "tag:sexual_content": {
+  "en": "Sexual Content",
+  "ja": "アダルトコンテンツ"
+ },
+ "tag:shared_split_screen": {
+  "en": "Shared/Split Screen",
+  "ja": "協力プレイ"
+ },
+ "tag:shoot_em_up": {
+  "en": "Shoot 'Em Up",
+  "ja": "シューティング"
+ },
+ "tag:shooter": {
+  "en": "Shooter",
+  "ja": "シューター"
+ },
+ "tag:short": {
+  "en": "Short",
+  "ja": "短め"
+ },
+ "tag:side_scroller": {
+  "en": "Side Scroller",
+  "ja": "横スクロールアクション"
+ },
+ "tag:silent_protagonist": {
+  "en": "Silent Protagonist",
+  "ja": "無口主人公"
+ },
+ "tag:simulation": {
+  "en": "Simulation",
+  "ja": "シミュレーション"
+ },
+ "tag:single_player": {
+  "en": "Single-player",
+  "ja": "オフライン"
+ },
+ "tag:singleplayer": {
+  "en": "Singleplayer",
+  "ja": "シングルプレイ"
+ },
+ "tag:sniper": {
+  "en": "Sniper",
+  "ja": "スナイパー"
+ },
+ "tag:soccer": {
+  "en": "Soccer",
+  "ja": "サッカー"
+ },
+ "tag:software": {
+  "en": "Software",
+  "ja": "ソフト"
+ },
+ "tag:software_training": {
+  "en": "Software Training",
+  "ja": "研修"
+ },
+ "tag:sokoban": {
+  "en": "Sokoban",
+  "ja": "箱パズル"
+ },
+ "tag:soundtrack": {
+  "en": "Soundtrack",
+  "ja": "BGM"
+ },
+ "tag:space": {
+  "en": "Space",
+  "ja": "宇宙"
+ },
+ "tag:space_sim": {
+  "en": "Space Sim",
+  "ja": "スペースシム"
+ },
+ "tag:spectacle_fighter": {
+  "en": "Spectacle fighter",
+  "ja": "派手な格闘ゲーム"
+ },
+ "tag:spelling": {
+  "en": "Spelling",
+  "ja": "スペル"
+ },
+ "tag:split_screen": {
+  "en": "Split Screen",
+  "ja": "協力プレイ"
+ },
+ "tag:sports": {
+  "en": "Sports",
+  "ja": "スポーツ"
+ },
+ "tag:standing": {
+  "en": "Standing",
+  "ja": "立ち回り"
+ },
+ "tag:star_wars": {
+  "en": "Star Wars",
+  "ja": "スターウォーズ"
+ },
+ "tag:stats": {
+  "en": "Stats",
+  "ja": "ステータス"
+ },
+ "tag:stealth": {
+  "en": "Stealth",
+  "ja": "ステルス"
+ },
+ "tag:steam_achievements": {
+  "en": "Steam Achievements",
+  "ja": "実績"
+ },
+ "tag:steam_cloud": {
+  "en": "Steam Cloud",
+  "ja": "クラウドセーブ"
+ },
+ "tag:steam_leaderboards": {
+  "en": "Steam Leaderboards",
+  "ja": "ランキング"
+ },
+ "tag:steam_machine": {
+  "en": "Steam Machine",
+  "ja": "Steamマシン"
+ },
+ "tag:steam_trading_cards": {
+  "en": "Steam Trading Cards",
+  "ja": "トレーディングカード"
+ },
+ "tag:steam_turn_notifications": {
+  "en": "Steam Turn Notifications",
+  "ja": "Steamの通知設定"
+ },
+ "tag:steam_workshop": {
+  "en": "Steam Workshop",
+  "ja": "MOD"
+ },
+ "tag:steampunk": {
+  "en": "Steampunk",
+  "ja": "スチームパンク"
+ },
+ "tag:steamvr_collectibles": {
+  "en": "SteamVR Collectibles",
+  "ja": "VRアイテム収集"
+ },
+ "tag:story_rich": {
+  "en": "Story Rich",
+  "ja": "物語が深い"
+ },
+ "tag:strategy": {
+  "en": "Strategy",
+  "ja": "ストラテジー"
+ },
+ "tag:strategy_rpg": {
+  "en": "Strategy RPG",
+  "ja": "SRPG"
+ },
+ "tag:stylized": {
+  "en": "Stylized",
+  "ja": "おしゃれ"
+ },
+ "tag:superhero": {
+  "en": "Superhero",
+  "ja": "ヒーローもの"
+ },
+ "tag:supernatural": {
+  "en": "Supernatural",
+  "ja": "超常現象"
+ },
+ "tag:surreal": {
+  "en": "Surreal",
+  "ja": "シュール"
+ },
+ "tag:survival": {
+  "en": "Survival",
+  "ja": "サバイバル"
+ },
+ "tag:survival_horror": {
+  "en": "Survival Horror",
+  "ja": "サバイバルホラー"
+ },
+ "tag:swordplay": {
+  "en": "Swordplay",
+  "ja": "剣戟"
+ },
+ "tag:tactical": {
+  "en": "Tactical",
+  "ja": "戦術系"
+ },
+ "tag:tactical_rpg": {
+  "en": "Tactical RPG",
+  "ja": "タクティカルRPG"
+ },
+ "tag:tanks": {
+  "en": "Tanks",
+  "ja": "戦車"
+ },
+ "tag:team_based": {
+  "en": "Team-Based",
+  "ja": "チーム戦"
+ },
+ "tag:text_based": {
+  "en": "Text-Based",
+  "ja": "テキストベース"
+ },
+ "tag:third_person": {
+  "en": "Third Person",
+  "ja": "三人称視点"
+ },
+ "tag:third_person_shooter": {
+  "en": "Third-Person Shooter",
+  "ja": "三人称視点シューティング"
+ },
+ "tag:thriller": {
+  "en": "Thriller",
+  "ja": "ホラー"
+ },
+ "tag:time_attack": {
+  "en": "Time Attack",
+  "ja": "タイムアタック"
+ },
+ "tag:time_manipulation": {
+  "en": "Time Manipulation",
+  "ja": "時間操作"
+ },
+ "tag:time_travel": {
+  "en": "Time Travel",
+  "ja": "タイムトラベル"
+ },
+ "tag:top_down": {
+  "en": "Top-Down",
+  "ja": "俯瞰視点"
+ },
+ "tag:top_down_shooter": {
+  "en": "Top-Down Shooter",
+  "ja": "俯瞰シューティング"
+ },
+ "tag:touch_friendly": {
+  "en": "Touch-Friendly",
+  "ja": "タッチ操作対応"
+ },
+ "tag:tower_defense": {
+  "en": "Tower Defense",
+  "ja": "タワーディフェンス"
+ },
+ "tag:tracked_motion_controllers": {
+  "en": "Tracked Motion Controllers",
+  "ja": "トラッキングコントローラー"
+ },
+ "tag:trackir": {
+  "en": "TrackIR",
+  "ja": "トラッカーIR"
+ },
+ "tag:trading": {
+  "en": "Trading",
+  "ja": "トレード"
+ },
+ "tag:trading_card_game": {
+  "en": "Trading Card Game",
+  "ja": "TCG"
+ },
+ "tag:trains": {
+  "en": "Trains",
+  "ja": "鉄道"
+ },
+ "tag:transhumanism": {
+  "en": "Transhumanism",
+  "ja": "サイバーパンク"
+ },
+ "tag:turn_based": {
+  "en": "Turn-Based",
+  "ja": "ターン制"
+ },
+ "tag:turn_based_combat": {
+  "en": "Turn-Based Combat",
+  "ja": "ターン制バトル"
+ },
+ "tag:turn_based_strategy": {
+  "en": "Turn-Based Strategy",
+  "ja": "ターン制ストラテジー"
+ },
+ "tag:turn_based_tactics": {
+  "en": "Turn-Based Tactics",
+  "ja": "ターン制 戦術シミュレーション"
+ },
+ "tag:tutorial": {
+  "en": "Tutorial",
+  "ja": "チュートリアル"
+ },
+ "tag:twin_stick_shooter": {
+  "en": "Twin Stick Shooter",
+  "ja": "ダブルスティックシューター"
+ },
+ "tag:typing": {
+  "en": "Typing",
+  "ja": "タイピング"
+ },
+ "tag:underground": {
+  "en": "Underground",
+  "ja": "地下"
+ },
+ "tag:underwater": {
+  "en": "Underwater",
+  "ja": "水中探索"
+ },
+ "tag:utilities": {
+  "en": "Utilities",
+  "ja": "ツール"
+ },
+ "tag:valve_anti_cheat_enabled": {
+  "en": "Valve Anti-Cheat enabled",
+  "ja": "チート対策有効"
+ },
+ "tag:vampire": {
+  "en": "Vampire",
+  "ja": "ヴァンパイア"
+ },
+ "tag:video_production": {
+  "en": "Video Production",
+  "ja": "動画制作"
+ },
+ "tag:villain_protagonist": {
+  "en": "Villain Protagonist",
+  "ja": "悪役主人公"
+ },
+ "tag:violent": {
+  "en": "Violent",
+  "ja": "暴力"
+ },
+ "tag:visual_novel": {
+  "en": "Visual Novel",
+  "ja": "ノベルゲーム"
+ },
+ "tag:voice_control": {
+  "en": "Voice Control",
+  "ja": "音声操作"
+ },
+ "tag:voxel": {
+  "en": "Voxel",
+  "ja": "ボクセル"
+ },
+ "tag:vr": {
+  "en": "VR",
+  "ja": "VR"
+ },
+ "tag:walking_simulator": {
+  "en": "Walking Simulator",
+  "ja": "ウォーキングシミュレーター"
+ },
+ "tag:war": {
+  "en": "War",
+  "ja": "戦争"
+ },
+ "tag:wargame": {
+  "en": "Wargame",
+  "ja": "戦術シミュレーション"
+ },
+ "tag:warhammer_40k": {
+  "en": "Warhammer 40K",
+  "ja": "ウォーハンマー40K"
+ },
+ "tag:web_publishing": {
+  "en": "Web Publishing",
+  "ja": "ウェブ公開"
+ },
+ "tag:werewolves": {
+  "en": "Werewolves",
+  "ja": "狼男"
+ },
+ "tag:western": {
+  "en": "Western",
+  "ja": "西洋風"
+ },
+ "tag:windows_mixed_reality": {
+  "en": "Windows Mixed Reality",
+  "ja": "MR"
+ },
+ "tag:word_game": {
+  "en": "Word Game",
+  "ja": "パズルゲーム"
+ },
+ "tag:world_war_i": {
+  "en": "World War I",
+  "ja": "第一次世界大戦"
+ },
+ "tag:world_war_ii": {
+  "en": "World War II",
+  "ja": "第二次世界大戦"
+ },
+ "tag:wrestling": {
+  "en": "Wrestling",
+  "ja": "プロレス"
+ },
+ "tag:zombies": {
+  "en": "Zombies",
+  "ja": "ゾンビ"
+ }
+}

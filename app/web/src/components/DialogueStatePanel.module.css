@@ -1,0 +1,242 @@
+.panel {
+  background: linear-gradient(180deg, rgba(139, 92, 246, 0.06), transparent 40%), var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+
+/* a heading on wide screens; the line that opens the panel on a phone */
+.head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-4) var(--space-4) var(--space-2);
+  border: none;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: default;
+  pointer-events: none;
+}
+
+.heading {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+.count {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  display: inline-grid;
+  place-items: center;
+  background: var(--color-primary);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.summary,
+.chevron {
+  display: none;
+}
+
+.body {
+  padding: 0 var(--space-4) var(--space-4);
+}
+
+.rows {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 10px var(--space-3);
+  margin: 0;
+  font-size: 13px;
+}
+
+.rows dt {
+  color: var(--color-text-muted);
+  font-size: 12px;
+  padding-top: 2px;
+}
+
+.rows dd {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 10px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.label {
+  overflow-wrap: anywhere;
+}
+
+.want {
+  composes: pill;
+  background: var(--color-success-weak);
+  border: 1px solid rgba(34, 197, 94, 0.45);
+}
+
+/* read from free text, not confirmed */
+.wantTentative {
+  composes: pill;
+  background: rgba(34, 197, 94, 0.05);
+  border: 1px dashed rgba(34, 197, 94, 0.65);
+}
+
+.avoid {
+  composes: pill;
+  background: var(--color-danger-bg);
+  border: 1px solid var(--color-danger-border);
+}
+
+.avoid .label {
+  text-decoration: line-through;
+  text-decoration-color: var(--color-danger-text);
+}
+
+.mark {
+  font-size: 10px;
+  color: var(--color-text-muted);
+}
+
+.confirm,
+.remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  font-size: 11px;
+  line-height: 1;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+
+.confirm {
+  border-color: rgba(34, 197, 94, 0.5);
+  color: var(--color-success-text);
+}
+
+.confirm:hover:not(:disabled) {
+  background: rgba(34, 197, 94, 0.25);
+  border-color: rgba(34, 197, 94, 0.9);
+}
+
+.remove:hover:not(:disabled) {
+  border-color: var(--color-danger-border);
+  color: var(--color-danger-text);
+}
+
+.value {
+  font-weight: 600;
+  border-radius: 6px;
+}
+
+.anchorBox {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  border-radius: 6px;
+}
+
+.anchor {
+  font-weight: 600;
+}
+
+.relation {
+  composes: pill;
+  padding-right: 10px;
+  background: var(--color-primary-weak);
+  color: var(--color-primary-hover);
+}
+
+.relationTentative {
+  composes: pill;
+  padding-right: 4px;
+  border: 1px dashed var(--color-primary-hover);
+  color: var(--color-primary-hover);
+}
+
+.none {
+  color: var(--color-text-faint);
+}
+
+.help {
+  margin: var(--space-3) 0 0;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-border);
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: var(--color-text-muted);
+}
+
+/* what the latest turn changed lights up twice */
+.changed {
+  animation: lightUp 1.4s ease-out 2;
+}
+
+@keyframes lightUp {
+  0% { box-shadow: 0 0 0 0 rgba(34, 211, 238, 0.75); }
+  100% { box-shadow: 0 0 0 8px rgba(34, 211, 238, 0); }
+}
+
+@media (max-width: 900px) {
+  .head {
+    pointer-events: auto;
+    cursor: pointer;
+    padding: var(--space-3) var(--space-4);
+  }
+
+  .summary {
+    display: block;
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+    color: var(--color-text);
+  }
+
+  .chevron {
+    display: block;
+    color: var(--color-text-muted);
+    transition: transform 0.2s;
+  }
+
+  .open .chevron {
+    transform: rotate(180deg);
+  }
+
+  .body {
+    display: none;
+  }
+
+  .open .body {
+    display: block;
+  }
+}

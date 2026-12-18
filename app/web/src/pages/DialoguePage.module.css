@@ -1,0 +1,770 @@
+.page {
+  --side-w: 300px;
+  --indent: 44px; /* the avatar and its gap: what the system shows lines up with its words */
+  max-width: var(--content-w);
+  margin: 0 auto;
+  padding: var(--space-4) var(--space-4) 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+/* ---- toolbar: live / replay, and a new chat ---- */
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.toolbarEnd {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+
+.modes {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-surface);
+}
+
+.mode {
+  padding: 4px 14px;
+  border: none;
+  border-radius: 999px;
+  background: none;
+  color: var(--color-text-muted);
+  font-size: 12.5px;
+}
+
+.mode:hover {
+  color: var(--color-text);
+}
+
+.modeActive {
+  composes: mode;
+  background: var(--color-surface-3);
+  color: var(--color-text);
+  font-weight: 700;
+}
+
+.newChat {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.newChat:hover:not(:disabled) {
+  border-color: var(--color-primary);
+  background: var(--color-primary-weak);
+}
+
+.devTag {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-text-muted);
+}
+
+.error {
+  margin-left: var(--indent);
+  align-self: flex-start;
+  padding: var(--space-3) var(--space-4);
+  background: var(--color-danger-bg);
+  border: 1px solid var(--color-danger-border);
+  border-radius: var(--radius);
+  color: var(--color-danger-text);
+  font-size: 13px;
+}
+
+/* ---- the conversation and the conditions beside it ---- */
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--side-w);
+  gap: var(--space-5);
+  align-items: start;
+}
+
+.side {
+  position: sticky;
+  top: calc(var(--header-h) + var(--space-4));
+}
+
+.conversation {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  min-height: 46vh;
+}
+
+.turnAnchor {
+  scroll-margin-top: calc(var(--header-h) + var(--space-4));
+}
+
+.turn {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-top: var(--space-2);
+}
+
+.pending {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-top: var(--space-2);
+  scroll-margin-bottom: 120px;
+}
+
+.indented {
+  margin-left: var(--indent);
+}
+
+/* ---- welcome: before the first message ---- */
+.welcome {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: var(--space-6) var(--space-4) var(--space-5);
+  animation: rise 0.45s ease both;
+}
+
+@keyframes rise {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+
+.welcomeTitle {
+  text-wrap: balance;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  margin: var(--space-4) 0 var(--space-2);
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.welcomeBody {
+  margin: 0;
+  max-width: 520px;
+  color: var(--color-text-muted);
+  font-size: 14px;
+  line-height: 1.8;
+}
+
+.examplesLabel {
+  margin: var(--space-5) 0 var(--space-2);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: var(--color-text-faint);
+}
+
+.examples {
+  width: min(100%, 560px);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.example {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 12px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 14px;
+  text-align: left;
+  transition: border-color 0.15s, background 0.15s, transform 0.15s;
+}
+
+.example:hover {
+  border-color: var(--color-primary);
+  background: linear-gradient(90deg, var(--color-primary-weak), transparent), var(--color-surface);
+  transform: translateX(2px);
+}
+
+.exampleIcon {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--color-surface-2);
+  font-size: 16px;
+}
+
+.exampleGo {
+  margin-left: auto;
+  color: var(--color-text-faint);
+  transition: color 0.15s;
+}
+
+.example:hover .exampleGo {
+  color: var(--color-primary-hover);
+}
+
+/* ---- what the turn changed, under the user's words ---- */
+.changes {
+  list-style: none;
+  margin: -4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.change {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  animation: rise 0.3s ease both;
+}
+
+.change_want {
+  composes: change;
+  border-color: rgba(34, 197, 94, 0.45);
+  color: var(--color-success-text);
+}
+
+.change_confirmed {
+  composes: change;
+  border-color: rgba(34, 197, 94, 0.6);
+  background: var(--color-success-weak);
+  color: var(--color-success-text);
+}
+
+.change_avoid {
+  composes: change;
+  border-color: var(--color-danger-border);
+  color: var(--color-danger-text);
+}
+
+.change_removed {
+  composes: change;
+  border-style: dashed;
+}
+
+.change_budget {
+  composes: change;
+  border-color: rgba(251, 191, 36, 0.45);
+  color: var(--color-gold);
+}
+
+.change_anchor {
+  composes: change;
+  border-color: rgba(139, 92, 246, 0.5);
+  color: var(--color-primary-hover);
+}
+
+.changeMark {
+  padding: 0 5px;
+  border: 1px dashed currentColor;
+  border-radius: 999px;
+  font-size: 10px;
+  opacity: 0.85;
+}
+
+/* ---- the games ---- */
+.cards {
+  margin-left: var(--indent);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.more {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 14px;
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius);
+  background: rgba(20, 23, 34, 0.5);
+  color: var(--color-text-muted);
+  text-align: left;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.more:hover {
+  border-color: var(--color-primary);
+  background: var(--color-primary-weak);
+}
+
+.moreLabel {
+  color: var(--color-primary-hover);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.moreNames {
+  font-size: 12px;
+  line-height: 1.6;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* an earlier turn's games, folded into one line */
+.collapsed {
+  margin-left: var(--indent);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: rgba(20, 23, 34, 0.6);
+  color: var(--color-text-muted);
+  font-size: 12px;
+  text-align: left;
+}
+
+.collapsed:hover {
+  border-color: var(--color-primary);
+}
+
+.passed {
+  flex: none;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--color-surface-3);
+  font-weight: 700;
+  font-size: 11px;
+}
+
+.collapsedNames {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.collapsedOpen {
+  flex: none;
+}
+
+.collapse {
+  align-self: flex-start;
+  padding: 2px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: none;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+/* ---- the question and its answers ---- */
+.answerRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  font-weight: 400;
+}
+
+.answerButton {
+  min-width: 76px;
+  padding: 7px 18px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface-2);
+  color: var(--color-text);
+  font-size: 13.5px;
+  font-weight: 700;
+  transition: background 0.15s, border-color 0.15s, transform 0.1s;
+}
+
+.answerButton:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.answer_yes {
+  composes: answerButton;
+  border-color: rgba(34, 197, 94, 0.55);
+}
+
+.answer_yes:hover:not(:disabled) {
+  background: rgba(34, 197, 94, 0.22);
+  border-color: rgba(34, 197, 94, 0.9);
+}
+
+.answer_no {
+  composes: answerButton;
+  border-color: rgba(248, 113, 113, 0.5);
+}
+
+.answer_no:hover:not(:disabled) {
+  background: var(--color-danger-bg);
+  border-color: rgba(248, 113, 113, 0.9);
+}
+
+.answer_no_preference {
+  composes: answerButton;
+}
+
+.answer_no_preference:hover:not(:disabled) {
+  background: var(--color-surface-3);
+  border-color: var(--color-text-muted);
+}
+
+.answerHint {
+  margin: var(--space-2) 0 0;
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--color-text-faint);
+}
+
+.questionAnchor {
+  scroll-margin: calc(var(--header-h) + var(--space-4)) 0 140px;
+}
+
+/* the question, above the input, while its bubble is off screen */
+.dock {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-2);
+  padding: 8px 10px;
+  border: 1px solid rgba(34, 211, 238, 0.4);
+  border-radius: var(--radius);
+  background: linear-gradient(180deg, rgba(34, 211, 238, 0.1), rgba(34, 211, 238, 0.04)), var(--color-surface);
+  box-shadow: var(--shadow-float);
+  animation: rise 0.25s ease both;
+}
+
+.dockQuestion {
+  flex: 1 1 260px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--color-text);
+  font-size: 13.5px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.dockQuestion > span:first-child {
+  width: 26px;
+  height: 26px;
+}
+
+.dockText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dockJump {
+  flex: none;
+  color: var(--color-accent);
+}
+
+.dockAnswers {
+  display: flex;
+  gap: 6px;
+}
+
+.dockAnswers button {
+  min-width: 0;
+  padding: 5px 14px;
+  font-size: 12.5px;
+}
+
+/* the conditions to drop when nothing fits */
+.choices {
+  margin-left: var(--indent);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.choice {
+  padding: 7px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--color-primary);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.choice:hover {
+  background: var(--color-primary);
+  color: #fff;
+}
+
+/* ---- the input, at the bottom of the window ---- */
+.inputBar {
+  position: sticky;
+  bottom: 0;
+  z-index: 20;
+  padding: var(--space-5) calc(var(--side-w) + var(--space-5)) var(--space-4) 0;
+  margin-top: var(--space-2);
+  background: linear-gradient(to bottom, rgba(10, 12, 19, 0), var(--color-bg) 38%);
+}
+
+.inputBox {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 6px 6px 6px 18px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 999px;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-float);
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.inputBox:focus-within {
+  border-color: var(--color-primary);
+  box-shadow: var(--shadow-float), 0 0 0 3px var(--color-primary-weak);
+}
+
+/* a question waits: the input is one way to answer it */
+.inputBoxAsking {
+  composes: inputBox;
+  border-color: rgba(34, 211, 238, 0.45);
+}
+
+.input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 0;
+  border: none;
+  background: none;
+  color: var(--color-text);
+  font-size: 14.5px;
+  outline: none;
+}
+
+.input::placeholder {
+  color: var(--color-text-faint);
+}
+
+.input:focus-visible {
+  outline: none;
+}
+
+.send {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 50%;
+  background: var(--gradient-brand);
+  color: #fff;
+  transition: transform 0.12s, filter 0.15s;
+}
+
+.send:not(:disabled):hover {
+  filter: brightness(1.15);
+  transform: scale(1.04);
+}
+
+.send:disabled {
+  background: var(--color-surface-3);
+  opacity: 1;
+  color: var(--color-text-faint);
+}
+
+/* ---- replay of recorded dialogues ---- */
+.note {
+  margin: 0;
+  padding: 10px 14px;
+  background: var(--color-accent-weak);
+  border: 1px solid rgba(34, 211, 238, 0.3);
+  border-radius: var(--radius);
+  color: #a5f3fc;
+  font-size: 13px;
+}
+
+.replayBar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.pick {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: 100%;
+  font-size: 13px;
+  color: var(--color-text-muted);
+}
+
+.pick > span {
+  flex: none;
+}
+
+.pick select {
+  min-width: 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+.stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.stepper button {
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+.stepper .next {
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+  color: #fff;
+  font-weight: 600;
+}
+
+.turnOf {
+  min-width: 96px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.answerNote {
+  font-size: 11px;
+  color: var(--color-text-muted);
+}
+
+.answerShown {
+  padding: 4px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+
+.answerPicked {
+  composes: answerShown;
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+  color: #fff;
+  font-weight: 600;
+}
+
+.replayGap {
+  height: 64px;
+}
+
+/* ---- narrower screens: the conditions fold into a bar above the conversation ---- */
+@media (max-width: 900px) {
+  .layout {
+    grid-template-columns: 1fr;
+    gap: var(--space-3);
+  }
+
+  .side {
+    position: sticky;
+    top: 0;
+    z-index: 15;
+    order: -1;
+    margin: 0 calc(-1 * var(--space-4));
+    padding: var(--space-2) var(--space-4);
+    background: rgba(10, 12, 19, 0.85);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+  }
+
+  .turnAnchor {
+    scroll-margin-top: 72px;
+  }
+
+  .inputBar {
+    padding-right: 0;
+  }
+}
+
+@media (max-width: 520px) {
+  .page {
+    --indent: 0px;
+    padding-top: var(--space-3);
+  }
+
+  .welcome {
+    padding-top: var(--space-4);
+  }
+
+  .welcomeTitle {
+    font-size: 21px;
+  }
+
+  .dockAnswers {
+    width: 100%;
+  }
+
+  .dockAnswers button {
+    flex: 1 1 0;
+    padding: 6px 4px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .answerButton {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 8px 6px;
+  }
+}

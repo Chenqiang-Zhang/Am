@@ -1,10 +1,29 @@
 .page {
   max-width: 880px;
   margin: 0 auto;
-  padding: var(--space-6) var(--space-4) 64px;
+  padding: var(--space-5) var(--space-4) 64px;
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+}
+
+.legacy {
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+.hero {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-3) 0 var(--space-2);
 }
 
 .conversation {
@@ -30,19 +49,20 @@
   align-items: center;
   position: sticky;
   bottom: 0;
-  background: var(--color-bg);
-  padding: var(--space-3) 0;
+  background: linear-gradient(to bottom, rgba(10, 12, 19, 0), var(--color-bg) 38%);
+  padding: var(--space-4) 0;
 }
 
 .input {
   flex: 1 1 280px;
   min-width: 0;
   padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  border: 1px solid var(--color-border-strong);
+  border-radius: 999px;
   background: var(--color-surface);
   color: var(--color-text);
   outline: none;
+  box-shadow: var(--shadow-float);
 }
 
 .input::placeholder {
@@ -57,8 +77,8 @@
 .send {
   padding: var(--space-3) var(--space-5);
   border: none;
-  border-radius: var(--radius);
-  background: var(--color-primary);
+  border-radius: 999px;
+  background: var(--gradient-brand);
   color: #fff;
   font-weight: 600;
   letter-spacing: 0.06em;
@@ -67,13 +87,13 @@
 }
 
 .send:not(:disabled):hover {
-  background: var(--color-primary-hover);
+  filter: brightness(1.15);
 }
 
 .reset {
   padding: var(--space-3) var(--space-4);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  border-radius: 999px;
   background: var(--color-surface);
   color: var(--color-text-muted);
   white-space: nowrap;
