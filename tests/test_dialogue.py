@@ -472,6 +472,19 @@ def test_the_api_answers_503_when_the_parser_cannot_be_loaded(tmp_path, monkeypa
         assert raised.value.status_code == 503
 
 
+def test_the_api_reads_a_first_message_on_the_first_model(monkeypatch):
+    from app.api import chat_nlu, main
+
+    calls = []
+    monkeypatch.setattr(chat_nlu, "ollama_complete", lambda messages, schema, **options: calls.append(options) or {})
+    monkeypatch.setattr(chat_nlu, "load_parser", lambda reader, complete: (reader, complete))
+    monkeypatch.setattr(main, "_parser_box", {})
+    monkeypatch.setattr(main, "get_graph_reader", lambda: "reader")
+    reader, complete = main._load_parser()
+    assert reader == "reader" and complete([], {}) == {}
+    assert calls == [{"model": main.FIRST_MODEL, "max_tokens": main.FIRST_MAX_TOKENS}]
+
+
 def test_the_api_reads_a_later_message_on_the_context_model_with_the_parsers_indexes(tmp_path, monkeypatch):
     from types import SimpleNamespace
 

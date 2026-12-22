@@ -38,8 +38,21 @@ def get_llm_client() -> LlmClient:
     return LlmClient("chat")
 
 
+# A first message is read by the parser alone. On 240 simulated first messages (eval/dialogue_context) qwen3.5:9b read
+# 173 right against 144 for qwen2.5:7b (near-duplicate tags count as the same); the targets were found as often. It is
+# set here and not in chat_nlu.py, whose default the frozen E2 baselines use.
+FIRST_MODEL = os.environ.get("NLU_MODEL", "qwen3.5:9b")
+FIRST_MAX_TOKENS = 1024  # an output takes up to about 150 tokens; the model now and then never ends one
+
 _parser_lock = threading.Lock()
 _parser_box: dict = {}
+
+
+def _first_complete(messages: list[dict], schema: dict) -> dict:
+    """The parser's LLM calls for a first message."""
+    from .chat_nlu import ollama_complete
+
+    return ollama_complete(messages, schema, model=FIRST_MODEL, max_tokens=FIRST_MAX_TOKENS)
 
 
 def _load_parser():
@@ -49,7 +62,7 @@ def _load_parser():
     with _parser_lock:
         if "parser" not in _parser_box:
             try:
-                _parser_box["parser"] = load_parser(get_graph_reader())
+                _parser_box["parser"] = load_parser(get_graph_reader(), _first_complete)
             except (OSError, RuntimeError) as error:  # Ollama is not reachable, or lacks the model
                 raise ParserUnavailable() from error
         return _parser_box["parser"]
