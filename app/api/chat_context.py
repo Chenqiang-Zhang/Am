@@ -1,0 +1,717 @@
+"""Reading a later message of the dialogue in its context: a review of the conditions as a ledger.
+
+A first message (no recent turns and no question on screen) is read by chat_nlu.py's parser alone (dialogue.py).
+From the second message on, a typed message is read with the conversation in view, in at most two LLM calls on
+DIALOGUE_CONTEXT_MODEL:
+
+1. review (one call): the LLM sees the last turns (what the user typed or pressed, what the system read, what it
+   asked), the current conditions as a numbered ledger (c0, c1, ..., each with the turn it came from) and the
+   question on screen (q). The JSON schema is built for the turn: one required closed enum per ledger item (a tag
+   or studio "want" / "avoid" / "drop", its present status first; a game or a price "keep" / "drop"), the words that
+   answer the question copied from the message (q_words, "" for none) and then what they answer (q: "unanswered" /
+   "want" / "avoid" / "either", or "yes" / "no" for the budget question), the prices the message states, and the
+   conditions new in this message as mentions in chat_nlu.py's extraction format (text, kind, polarity, english). The LLM never writes a key, nor which key to drop.
+2. link (only when there are new tag / game / studio mentions): chat_nlu's candidates, link call and the rules
+   after it (Parser.link_mentions, the second half of a first message's parse), on the same model.
+
+The engine turns the review into state changes (reconcile), each through the TurnUpdates of chat_state.py, and each
+needs structural evidence in the message (the guards below): without it the condition stays as it was. Any failure
+(Ollama, a timeout, an output that is not an object) changes nothing: the reading is a fallback, and dialogue.py
+asks the pending question again.
+
+The prompt is Japanese for both languages; an English session gives English labels and the user's own words. On the
+dev set (eval/dialogue_context), copying the answer's words before answering took the harmful misreadings of later
+messages from 16 to 9 of 134; notes on number words, spelled-out options for the question and more polarity rules
+did not help and are not here.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from collections.abc import Callable
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+
+from pydantic import ValidationError
+
+from . import chat_nlu as nlu
+from .chat_state import MAX_RECENT, ChatState, RecentAnswer, RecentRead, TurnUpdate, apply_update
+from .models import Lang
+
+Complete = Callable[[list[dict], dict], dict]  # (messages, JSON schema) -> parsed JSON, as in chat_nlu.py
+
+# each ledger item's status after the message, as the LLM writes it (the present status first), and what it means
+STATUS = {"include": ["want", "avoid", "drop"], "exclude": ["avoid", "want", "drop"],
+          "anchor": ["keep", "drop"], "max_price": ["keep", "drop"], "min_price": ["keep", "drop"]}
+VERDICT_OF = {"include": {"want": "keep", "avoid": "reverse", "drop": "remove"},
+              "exclude": {"avoid": "keep", "want": "reverse", "drop": "remove"},
+              "anchor": {"keep": "keep", "drop": "remove"}, "max_price": {"keep": "keep", "drop": "remove"},
+              "min_price": {"keep": "keep", "drop": "remove"}}
+TAG_ANSWERS = ["unanswered", "want", "avoid", "either"]
+PRICE_ANSWERS = ["unanswered", "yes", "no", "either"]
+ANSWER_OF = {"unanswered": "none", "want": "yes", "avoid": "no", "yes": "yes", "no": "no", "either": "either"}
+ANSWER_TO_BUTTON = {"yes": "yes", "no": "no", "either": "no_preference"}
+
+# The engine's guards: each change needs evidence, and without it nothing changes. Module constants, so that tests
+# and the evaluation can turn one off.
+GROUNDED_MENTIONS = True  # a mention counts only if its words (or its English rendering) are in the message
+ANSWER_NEEDS_QUOTE = True  # an answer needs the words it was given in, copied from the message (_quote_answers)
+QUIET_DROP_ONLY_IF_UNANSWERED = True  # an unnamed drop of the previous reading only when the message answers nothing
+PRICE_CONFLICT_NO_CHANGE = True  # the question's own amount stated against the answer: price unchanged
+MENTION_FLIP_NEEDS_VERDICT = True  # a new mention turns an existing key round only if the item's verdict agrees
+BUDGET_DROP_NEEDS_MONEY = True  # an answer to a tag question drops the budget only if the message is about money
+WITHDRAWAL_IS_NO_OPPOSITE = True  # the words that take a condition back do not also exclude a tag near it
+NUMBER_WORD_NAMES = True  # a 2-letter word with a digit ("2d", "4x") of an item's label names it, as a whole word
+REVIEW_TRIES = 2  # the review call, and one more when its output was no JSON object
+
+
+def _plain(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).lower()
+
+
+def grounded(text: str, english: str, message: str) -> bool:
+    """Whether a mention's words are in the message: its text or its English rendering as written (NFKC,
+    lowercased, spaces ignored), or for Japanese text two letters running in a row (the model writes "グロテスク"
+    for "グロい"); a mention the model made up from the history or the question is not."""
+    plain = re.sub(r"\s+", "", _plain(message))
+    for words in (text, english):
+        w = re.sub(r"\s+", "", _plain(words or ""))
+        if w and w in plain:
+            return True
+    w = re.sub(r"\s+", "", _plain(text or ""))
+    runs = re.findall(r"[\u3040-\u30ff\u4e00-\u9fffー]+", w)
+    return any(run[i:i + 2] in plain for run in runs for i in range(len(run) - 1))
+
+
+# The review's system prompt, as the dev set and the simulation measured it.
+REVIEW_PROMPT = """あなたはゲーム推薦の対話で、ユーザの最新の発言のあと、検索条件がどうなるべきかを判断する係です。
+これまでの会話、いまの条件の一覧（c0, c1, …）、画面で質問中のもの（q）、最新の発言を渡します。最新の発言を会話の流れの中で理解してください。肯定でも否定でも、遠回しでも、反語や言い直しでも、ユーザが本当に言いたいことで判断します。
+
+出力（JSON）:
+meaning: ユーザが最新の発言で言いたいことを、会話を踏まえて短く1文で。
+c0, c1, …: いまの条件それぞれの、最新の発言のあとの状態。
+  タグや会社の条件: "want"（欲しい）/ "avoid"（避ける）/ "drop"（どちらでもない。条件から外す）
+  基準のゲーム・予算の条件: "keep"（そのまま）/ "drop"（外す）
+  ほとんどの発言では、いまの状態のまま（欲しい→"want"、避ける→"avoid"、ゲーム・予算→"keep"）。
+q_words: 最新の発言のうち、質問中のものについて答えている部分を、そのまま書き抜く（質問があるときだけ）。質問中のものに触れていなければ ""。いまの条件や新しい条件だけの話、読み違いの指摘、雑談は ""。
+q: 質問中のものへの答え（質問があるときだけ）。
+  "unanswered" = 最新の発言は、質問中のもの自体については言っていない（別のものの話、読み違いの指摘、雑談）。q_words が "" なら必ずこれ
+  "want" = それが欲しい・それでいい / "avoid" = 要らない・避けたい / "either" = どちらでもいい・こだわらない
+  予算の質問では: "unanswered" / "yes"（その金額以下でいい）/ "no"（その金額より高くてもいい・安すぎるのは嫌）/ "either"（値段は気にしない）
+mentions: 最新の発言で新しく出た条件だけ（いまの条件や質問中のものは書かない）。1つの言葉につき1件。
+  text: 発言の中の言葉（短く）
+  kind: "tag"（ジャンル、遊び方、雰囲気、題材、視点、人数、長さ、難しさなど）/ "game"（ゲームのタイトル）/ "studio"（開発会社）/ "other"（タグで表せない希望）
+  polarity: 欲しいなら "include"、避けたいなら "exclude"
+  english: 必ず書く。tag は Steam のタグ名、game は正式な英語タイトル（続編なら何作目かも）、studio は英語の会社名、other は ""。会話から指しているものがわかるときはそれを書く。
+relation: 新しく出たゲームとの関係。"similar"（似たもの）/ "same_developer"（同じ開発会社の作品）/ "co_played"（そのゲームを遊ぶ人がほかに遊ぶもの）/ null
+max_price / min_price: 最新の発言が言った価格の上限 / 下限の金額。言っていなければ null。「無料」「タダ」は max_price 0。
+currency: "USD"（ドル）/ "JPY"（円）/ null
+
+規則:
+- いまの条件それぞれを、もとになったユーザの言葉と比べる。ユーザが言ったものと別のものになっていたり、逆になっていたりしたら、読み違い。
+- 読み違いの指摘（「？」「え？」「なんで〇〇？」「〇〇って言ったよね」など）: ユーザが避けたいと言ったのに「欲しい」になっている条件は "avoid"。ユーザが言っていない条件は "drop"。
+- "avoid" と "want" の入れ替えは、ユーザがそのもの自体を避けたい・欲しいとはっきり言ったときだけ。そのときは mentions にもその言葉を新しい向き（polarity）で書く。そうでなければ "drop" か、いまの状態のまま。
+- 「〇〇じゃなくて△△」: 〇〇は "drop"（嫌いと言っていなければ "avoid" にしない）。△△は mentions に入れる。
+- 気が変わった・取り消した（「やっぱり〇〇はいい」「〇〇じゃなくてもいい」「〇〇はもういい」）: その条件は "drop"。逆の希望に変えたなら逆の状態。
+- 同じことの言い直しは、いまの状態のまま。mentions にも書かない。
+- 二重否定: 「嫌いじゃない」「苦手じゃない」は避けない（避ける条件なら "drop"、質問なら "either"）。「〇〇じゃないと嫌」は〇〇が欲しい。「〇〇すぎない」は〇〇を避ける。
+- 友達・家族・レビューなど他人の話は、ユーザ自身が欲しい・避けたいと言っている部分だけを条件にする。
+- 表示されたゲームについての質問・感想・雑談は、何も変えない。
+- 不満（「〇〇ばっかり」「もっと△△なのがいい」）は、欲しいもの・避けたいものを mentions に入れる。
+- 予算: 金額を言ったら max_price / min_price に入れる。予算の条件をやめるときは、その条件を "drop"。予算の質問に「その金額以下は安っぽい・安すぎるのは嫌」は "no"、「お金は気にしない」は "either"。
+- 新しい条件は、遠回しな言い方でも、発言の中のものを全部 mentions に書く（「〇〇できるやつ」「〇〇な感じ」も）。
+- 「ゲーム」「やつ」「おすすめ」のような条件にならない言葉や、価格の言葉は mentions に書かない。
+- 「協力プレイ」は english "Co-op"、「ローカル」「ソファで」とあるときだけ "Local Co-Op"、「オンライン」とあるときだけ "Online Co-Op"。
+
+例1:
+これまでの会話:
+[1] ユーザ: 「戦略ゲームで、リアルタイムのは苦手」
+    システムの読み取り: 欲しい: ストラテジー、リアルタイム
+    システムの質問: 「ファンタジー」がいい？
+いまの条件:
+c0: 「ストラテジー」いま: 欲しい（[1]の発言「戦略ゲームで、リアルタイムのは苦手」から）
+c1: 「リアルタイム」いま: 欲しい（[1]の発言「戦略ゲームで、リアルタイムのは苦手」から）
+質問中:
+q: 「ファンタジー」がいい？
+最新の発言: 「え、リアルタイムは苦手って書いたのに。あと歴史ものがいいな」
+出力: {"meaning": "リアルタイムは避けたい（読み違いの指摘）。歴史ものが欲しい", "c0": "want", "c1": "avoid", "q_words": "", "q": "unanswered", "mentions": [{"text": "リアルタイム", "kind": "tag", "polarity": "exclude", "english": "RTS"}, {"text": "歴史もの", "kind": "tag", "polarity": "include", "english": "Historical"}], "relation": null, "max_price": null, "min_price": null, "currency": null}
+
+例2:
+これまでの会話:
+[1] ユーザ: 「レースゲームで10ドルまで」
+    システムの読み取り: 欲しい: レース / 予算: $10 以下
+    システムの質問: 「オンライン対戦」がいい？
+いまの条件:
+c0: 「レース」いま: 欲しい（[1]の発言「レースゲームで10ドルまで」から）
+c1: 予算: $10 以下（[1]の発言「レースゲームで10ドルまで」から）
+質問中:
+q: 「オンライン対戦」がいい？
+最新の発言: 「対戦はしないかな。値段はやっぱ気にしなくていいや」
+出力: {"meaning": "オンライン対戦は要らない。予算の条件はやめる", "c0": "want", "c1": "drop", "q_words": "対戦はしないかな", "q": "avoid", "mentions": [], "relation": null, "max_price": null, "min_price": null, "currency": null}
+
+例3:
+これまでの会話:
+[1] ユーザ: 「パズルゲームがいい」
+    システムの読み取り: 欲しい: パズル
+    システムの質問: 「かわいい」がいい？
+いまの条件:
+c0: 「パズル」いま: 欲しい（[1]の発言「パズルゲームがいい」から）
+質問中:
+q: 「かわいい」がいい？
+最新の発言: 「2番目のやつ前にやったことあるわ」
+出力: {"meaning": "表示されたゲームの感想で、条件は変わらない", "c0": "want", "q_words": "", "q": "unanswered", "mentions": [], "relation": null, "max_price": null, "min_price": null, "currency": null}"""
+
+
+RELATION_WORDS = {
+    "ja": {"similar": "{name} に似たもの", "same_developer": "{name} と同じ開発元", "co_played": "{name} を遊ぶ人が遊ぶもの"},
+    "en": {"similar": "like {name}", "same_developer": "by the developer of {name}",
+           "co_played": "played by players of {name}"},
+}
+
+
+@dataclass
+class Item:
+    id: str
+    kind: str  # include / exclude / anchor / max_price / min_price
+    value: str | float
+    text: str
+    labels: list[str] = field(default_factory=list)  # its names (ja, en), to see whether a message names it
+    latest: bool = False  # put by the reading of the latest typed message
+
+
+MONEY = re.compile(r"値段|価格|金額|安[いくさめ]|高[いくめ]|\b(?:price|budget|cheap|expensive|cost|money|dollar)")
+
+
+def about_money(message: str) -> bool:
+    return nlu.is_price(message) or bool(MONEY.search(_plain(message)))
+
+
+def same_words(text: str, labels: list[str]) -> bool:
+    """Whether a mention is about the item with these names: its words are part of a name or a name is part of them
+    ("マルチプレイ" of "オンラインマルチプレイ", "格闘縛り" and "格闘")."""
+    words = re.sub(r"\s+", "", _plain(text))
+    names = [re.sub(r"\s+", "", _plain(label)) for label in labels]
+    return len(words) >= 2 and any(len(name) >= 2 and (words in name or name in words) for name in names)
+
+
+def names_item(labels: list[str], message: str) -> bool:
+    """Whether the message carries a word of one of the item's names (a word of 3+ letters, or a name of 2+
+    letters in kana / kanji, written as one word): "online" of "Online Co-Op", "SKSE" of "... (SKSE)". With
+    NUMBER_WORD_NAMES also a 2-letter word with a digit, as a word of its own: "2D", "4X" (not the "2d" of
+    "12d")."""
+    text = _plain(message)
+    for label in labels:
+        for word in re.findall(r"[a-z0-9][a-z0-9.+-]*|[\u3040-\u30ff\u4e00-\u9fffー]+", _plain(label)):
+            if (len(word) >= 3 or (len(word) >= 2 and not word.isascii())) and word in text:
+                return True
+            if NUMBER_WORD_NAMES and len(word) == 2 and word.isascii() and re.search(r"\d", word) and \
+                    re.search(r"(?<![a-z0-9])" + re.escape(word) + r"(?![a-z0-9])", text):
+                return True
+    return False
+
+
+@dataclass
+class Review:
+    meaning: str = ""
+    answer: str = "none"
+    quote: str = ""  # the words of the message that answer the question, as the LLM copied them
+    verdicts: dict[str, str] = field(default_factory=dict)
+    mentions: list[nlu.Mention] = field(default_factory=list)
+    relation: str | None = None
+    max_price: float | None = None
+    min_price: float | None = None
+    currency: str | None = None
+
+
+# ---- the context the review sees ----
+
+def _label(names, key: str, lang: str) -> str:
+    return names.attribute(key, lang)["label"]
+
+
+def _price_text(kind: str, amount: float, lang: str) -> str:
+    if lang == "en":
+        return f"budget: at most ${amount:g}" if kind == "max_price" else f"budget: more than ${amount:g}"
+    return f"予算: ${amount:g} 以下" if kind == "max_price" else f"予算: ${amount:g} より上"
+
+
+def question_text(names, key: str | None, lang: str) -> str:
+    """The question on screen, with what each answer means; the part before "（" is the question alone."""
+    if not key:
+        return ""
+    if key.startswith("price:"):
+        amount = float(key.split(":", 1)[1])
+        return f"予算は ${amount:g} 以下がいい？（yes = ${amount:g} 以下にする / no = ${amount:g} より高いものにする）"
+    label = _label(names, key, lang)
+    return f"「{label}」がいい？（yes = 条件に入れる / no = 避ける）"
+
+
+def _read_text(read: dict, names, lang: str) -> str:
+    parts = []
+    if read.get("include"):
+        parts.append("欲しい: " + "、".join(_label(names, k, lang) for k in read["include"]))
+    if read.get("exclude"):
+        parts.append("避ける: " + "、".join(_label(names, k, lang) for k in read["exclude"]))
+    for appid in read.get("anchors") or []:
+        relation = read.get("relation") or "similar"
+        parts.append("基準のゲーム: " + RELATION_WORDS["ja"][relation].format(name=names.game(str(appid))["name"]))
+    for kind in ("max_price", "min_price"):
+        if read.get(kind) is not None:
+            parts.append(_price_text(kind, float(read[kind]), "ja"))
+    return " / ".join(parts) or "（条件なし）"
+
+
+def ledger(state: ChatState, names, lang: str, history: list[dict]) -> list[Item]:
+    """The state's conditions as numbered items, each with where it came from (the latest turn that put it)."""
+
+    def origin(test) -> str:
+        """Where the item came from, as written in the ledger."""
+        for number in range(len(history), 0, -1):
+            turn = history[number - 1]
+            found = test(turn)
+            if found:
+                words = f"「{turn['user']}」" if turn.get("user") else ""
+                return f"（[{number}]の{found.replace('発言', '発言' + words, 1)}）"
+        return ""
+
+    def from_turn(key: str, side: str):
+        def test(turn):
+            button = turn.get("button") or {}
+            if button.get("key") == key:
+                return "ボタンの答え" if not turn.get("user") else "発言を質問への答えとして"
+            if key in ((turn.get("read") or {}).get(side) or []):
+                return "発言から" if turn.get("user") else "ボタンの答え"
+            return None
+        return test
+
+    items: list[Item] = []
+    for key in state.include:
+        where = origin(from_turn(key, "include"))
+        items.append(Item("", "include", key, f"「{_label(names, key, lang)}」いま: 欲しい" + where))
+    for key in state.exclude:
+        where = origin(from_turn(key, "exclude"))
+        items.append(Item("", "exclude", key, f"「{_label(names, key, lang)}」いま: 避ける" + where))
+    for appid in state.anchors:
+        relation = state.relation or "similar"
+        text = "基準のゲーム: " + RELATION_WORDS["ja"][relation].format(name=names.game(appid)["name"])
+        items.append(Item("", "anchor", appid, text + origin(
+            lambda turn, a=appid: "発言から" if a in [str(x) for x in (turn.get("read") or {}).get("anchors") or []]
+            else None)))
+    for kind in ("max_price", "min_price"):
+        amount = getattr(state, kind)
+        if amount is not None:
+            def test(turn, kind=kind, amount=amount):
+                read = turn.get("read") or {}
+                if read.get(kind) is not None and float(read[kind]) == float(amount):
+                    button = turn.get("button") or {}
+                    if str(button.get("key", "")).startswith("price:"):
+                        return "ボタンの答え" if not turn.get("user") else "発言を質問への答えとして"
+                    return "発言から"
+                return None
+            items.append(Item("", kind, float(amount), _price_text(kind, float(amount), "ja") + origin(test)))
+    typed = [turn for turn in history if turn.get("user")]
+    last = typed[-1] if typed else {}
+    last_read = last.get("read") or {}
+    answered = (last.get("button") or {}).get("key")
+    for number, item in enumerate(items):
+        item.id = f"c{number}"
+        if item.kind in ("include", "exclude"):
+            item.labels = [_label(names, item.value, "ja"), _label(names, item.value, "en")]
+            item.latest = item.value in (last_read.get(item.kind) or []) and item.value != answered
+        elif item.kind == "anchor":
+            item.labels = [names.game(item.value)["name"]]
+            item.latest = item.value in [str(a) for a in last_read.get("anchors") or []]
+    return items
+
+
+def render(history: list[dict], items: list[Item], pending: str | None, message: str, names, lang: str) -> str:
+    """The review's user message: the last turns, the ledger, the question on screen and the message."""
+    lines = ["これまでの会話:"]
+    recent = history[-MAX_RECENT:]
+    offset = len(history) - len(recent)
+    if not recent:
+        lines.append("（なし）")
+    for number, turn in enumerate(recent, offset + 1):
+        button = turn.get("button")
+        if turn.get("user"):
+            line = f"[{number}] ユーザ: 「{turn['user']}」"
+            if button:
+                answer = {"yes": "はい", "no": "いいえ", "no_preference": "どちらでも"}[button["answer"]]
+                line += f"（画面はこれを「{question_text(names, button['key'], lang).split('（')[0]}」への「{answer}」として扱った）"
+            lines.append(line)
+        elif button:
+            answer = {"yes": "はい", "no": "いいえ", "no_preference": "どちらでも"}[button["answer"]]
+            lines.append(f"[{number}] ユーザ: （ボタン）「{question_text(names, button['key'], lang).split('（')[0]}」に「{answer}」")
+        lines.append("    システムの読み取り: " + _read_text(turn.get("read") or {}, names, lang))
+        if turn.get("asked"):
+            lines.append("    システムの質問: " + question_text(names, turn["asked"], lang).split("（")[0])
+    lines.append("いまの条件:")
+    lines += [f"{item.id}: {item.text}" for item in items] or ["（なし）"]
+    if pending:
+        lines.append("質問中:")
+        lines.append("q: " + question_text(names, pending, lang))
+    lines.append(f"最新の発言: 「{message}」")
+    return "\n".join(lines)
+
+
+def review_schema(items: list[Item], pending: str | None) -> dict:
+    """The review's output format for the turn: every field required, the ledger and q as closed enums."""
+    props: dict = {"meaning": {"type": "string"}}
+    for item in items:
+        props[item.id] = {"type": "string", "enum": STATUS[item.kind]}
+    if pending:
+        props["q_words"] = {"type": "string"}  # before q: the words first, then what they answer
+        props["q"] = {"type": "string", "enum": PRICE_ANSWERS if pending.startswith("price:") else TAG_ANSWERS}
+    props["mentions"] = {"type": "array", "maxItems": nlu.MAX_MENTIONS, "items": {
+        "type": "object", "required": ["text", "kind", "polarity", "english"], "properties": {
+            "text": {"type": "string"}, "kind": {"type": "string", "enum": ["tag", "game", "studio", "other"]},
+            "polarity": {"type": "string", "enum": ["include", "exclude"]}, "english": {"type": "string"}}}}
+    props["relation"] = {"anyOf": [{"type": "string", "enum": ["similar", "same_developer", "co_played"]},
+                                   {"type": "null"}]}
+    props["max_price"] = {"anyOf": [{"type": "number", "minimum": 0}, {"type": "null"}]}
+    props["min_price"] = {"anyOf": [{"type": "number", "minimum": 0}, {"type": "null"}]}
+    props["currency"] = {"anyOf": [{"type": "string", "enum": ["USD", "JPY"]}, {"type": "null"}]}
+    return {"type": "object", "properties": props, "required": list(props)}
+
+
+def read_review(raw, items: list[Item], pending: str | None) -> Review | None:
+    """The review, field by field; None when the output is not an object (the turn then changes nothing). A field
+    that is missing or not one of its values keeps the item as it is; `meaning` is for the log only."""
+    if not isinstance(raw, dict) or not raw:
+        return None
+    review = Review(meaning=str(raw.get("meaning") or "")[:300])
+    if pending:
+        review.answer = ANSWER_OF.get(raw.get("q"), "none")
+        review.quote = str(raw.get("q_words") or "")[:300]
+    for item in items:
+        review.verdicts[item.id] = VERDICT_OF[item.kind].get(raw.get(item.id), "keep")
+    for entry in raw.get("mentions") or []:
+        try:
+            review.mentions.append(nlu.Mention.model_validate(entry))
+        except ValidationError:
+            continue
+    review.mentions = review.mentions[:nlu.MAX_MENTIONS]
+    if raw.get("relation") in ("similar", "same_developer", "co_played"):
+        review.relation = raw["relation"]
+    for name in ("max_price", "min_price"):
+        value = raw.get(name)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+            setattr(review, name, float(value))
+    if raw.get("currency") in ("USD", "JPY"):
+        review.currency = raw["currency"]
+    return review
+
+
+# ---- turning the review into the state after the turn ----
+
+def _usd(amount: float | None, currency: str | None) -> float | None:
+    if amount is None:
+        return None
+    return round(amount / nlu.JPY_PER_USD, 2) if currency == "JPY" else amount
+
+
+def _quote_answers(quote: str, pending: str, pending_names: list[str], linked: dict, existing: set[str],
+                   message: str) -> bool:
+    """Whether the words the review copied as the answer can be one. They must be in the message, must not be
+    the words of a new condition other than the question's ("local co-op" is no answer about $20; the extra wish in
+    "うん。あとホラーがいい" is not in the quote, so the "うん" stands), and must not be about another number word than
+    the question's label ("3Dはやらない" is no answer about 2D)."""
+    if not grounded(quote, "", message):
+        return False
+    words = re.sub(r"\s+", "", _plain(quote))
+    if not pending.startswith("price:"):
+        if pending in linked["include"] or pending in linked["exclude"] or names_item(pending_names, quote):
+            return True
+        asked = frozenset().union(*(nlu.number_words(name) for name in pending_names))
+        said = nlu.number_words(quote)
+        if asked and said and not asked & said:
+            return False
+    elif nlu.is_price(quote):
+        return True
+    for link in linked.get("links") or []:
+        text = re.sub(r"\s+", "", _plain(link["text"]))
+        if link["ids"] and not set(link["ids"]) & (existing | {pending}) and text and (text in words or words in text):
+            return False
+    return True
+
+
+def reconcile(state: ChatState, pending: str | None, items: list[Item], review: Review, linked: dict,
+              message: str, previous: str = "", pending_names: list[str] | None = None) -> tuple[ChatState, dict]:
+    """The state after the turn (its `turn` as in `state`: DialogueEngine.apply counts the turn), and what changed
+    (for the reply's facts and the log). The order: the ledger verdicts, then the new mentions, then the answer to
+    the pending question, then the prices the message states. `linked` is Parser.link_mentions' result for the
+    review's mentions, `previous` the last typed message before this one, `pending_names` the question's labels."""
+    removed, reversed_, dropped_anchors, cleared, vetoed = [], [], [], [], []
+    ungrounded = []
+    if GROUNDED_MENTIONS:
+        # a mention that restates an item the review turns round is that reversal's second reading (the prompt asks
+        # for it), so it need not be in the message's words; any other mention must be
+        turning = {item.value for item in items if item.kind in ("include", "exclude")
+                   and review.verdicts.get(item.id) == "reverse"}
+        keep_links = []
+        for link in linked.get("links") or []:
+            ok = grounded(link["text"], link.get("english", ""), message) or bool(set(link["ids"]) & turning)
+            (keep_links if ok else ungrounded).append(link)
+        inc, exc, anc = [], [], []
+        for link in keep_links:
+            if not link["ids"]:
+                continue
+            if link["ids"][0].isdigit():
+                if link["polarity"] == "include":
+                    anc += [a for a in link["ids"][:1] if a not in anc]
+            else:
+                target = inc if link["polarity"] == "include" else exc
+                target += [k for k in link["ids"] if k not in target]
+        linked = {**linked, "include": inc, "exclude": [k for k in exc if k not in inc], "anchors": anc,
+                  "links": keep_links, "others": [t for t in linked.get("others") or [] if grounded(t, "", message)]}
+    mentioned = {"include": set(linked["include"]), "exclude": set(linked["exclude"]), "anchors": set(linked["anchors"])}
+    # does the message bring content of its own (a mention not about a condition the state has, linked or not,
+    # and not just the previous message's words said again)?
+    existing = set(state.include + state.exclude + state.anchors)
+    adds_other = any(not (set(link["ids"]) & existing) and not (previous and _plain(link["text"]) in _plain(previous))
+                     for link in linked.get("links") or []) or \
+        any(not (previous and _plain(text) in _plain(previous)) for text in linked.get("others") or [])
+    answers = bool(pending) and review.answer in ("yes", "no", "either")
+    withdrawn: list[Item] = []  # the wanted conditions that the review says the message takes back
+    for item in items:
+        verdict = review.verdicts.get(item.id, "keep")
+        if verdict == "keep":
+            continue
+        taken_back = verdict == "remove" and item.kind == "include"
+        if verdict == "reverse" and item.kind in ("include", "exclude"):
+            # a reversal needs the message itself to state the new side of that key (a mention the linker put
+            # there); otherwise it is only a drop
+            new_side = "exclude" if item.kind == "include" else "include"
+            if item.value not in mentioned[new_side]:
+                verdict = "remove"
+        if verdict == "remove" and item.kind in ("include", "exclude", "anchor"):
+            # a drop needs the message to name the item (a mention of it or with its words, or a word of its label),
+            # or to be about the previous message's reading and nothing else (a pushback that names nothing)
+            named = item.value in mentioned["include"] | mentioned["exclude"] | mentioned["anchors"] \
+                or names_item(item.labels, message) \
+                or any(same_words(link["text"], item.labels) for link in linked.get("links") or [])
+            quiet_ok = item.latest and not adds_other and not (QUIET_DROP_ONLY_IF_UNANSWERED and answers)
+            if not named and not quiet_ok:
+                vetoed.append(item.id)
+                continue
+        if BUDGET_DROP_NEEDS_MONEY and item.kind in ("max_price", "min_price") and answers and \
+                not pending.startswith("price:") and not about_money(message):
+            vetoed.append(item.id)
+            continue
+        if taken_back:
+            withdrawn.append(item)
+        if item.kind in ("include", "exclude"):
+            (reversed_ if verdict == "reverse" else removed).append(item.value)
+        elif item.kind == "anchor":
+            dropped_anchors.append(item.value)
+        else:
+            cleared.append(item.kind)
+
+    base = state
+    if dropped_anchors or cleared:
+        data = base.model_dump()
+        data["anchors"] = [a for a in base.anchors if a not in dropped_anchors]
+        for kind in cleared:
+            data[kind] = None
+        base = ChatState(**data)
+
+    updates: list[TurnUpdate] = []
+    if removed:
+        updates.append(TurnUpdate(no_preference=removed))
+    flip_in = [k for k in reversed_ if k in state.exclude]
+    flip_out = [k for k in reversed_ if k in state.include]
+    if flip_in:  # wanted now, as read from text: tentative, so that the screen offers to confirm or drop it
+        updates.append(TurnUpdate(include=flip_in, tentative=True))
+    if flip_out:
+        updates.append(TurnUpdate(exclude=flip_out))
+
+    # new mentions: a key the message takes back is not put back on the side it was on by the same message, and
+    # (MENTION_FLIP_NEEDS_VERDICT) a mention turns an existing key round only when that item's verdict says so too:
+    # two readings of the same message must agree before a condition flips
+    include = [k for k in linked["include"] if not (k in removed and k in state.include)]
+    exclude = [k for k in linked["exclude"] if not (k in removed and k in state.exclude)]
+    if WITHDRAWAL_IS_NO_OPPOSITE and withdrawn:
+        # "マルチプレイ縛りはなしで" takes "Online Multi-Player" back; linked anew, its "マルチプレイ" would exclude the
+        # tag "Multi-player" (an "avoid" verdict is no withdrawal: there the exclusion stays)
+        others = {key for link in linked.get("links") or [] if link["polarity"] == "exclude"
+                  and not any(same_words(link["text"], item.labels) for item in withdrawn) for key in link["ids"]}
+        exclude = [k for k in exclude if k in others]
+    if MENTION_FLIP_NEEDS_VERDICT:
+        include = [k for k in include if k not in state.exclude or k in reversed_]
+        exclude = [k for k in exclude if k not in state.include or k in reversed_]
+    anchors = [a for a in linked["anchors"] if a not in dropped_anchors]
+    answer = review.answer if pending else "none"
+    answer_vetoed = False
+    if ANSWER_NEEDS_QUOTE and answer != "none" and \
+            not _quote_answers(review.quote, pending, pending_names or [], linked, existing, message):
+        answer, answer_vetoed = "none", True
+    if pending and not pending.startswith("price:"):
+        # a mention of the pending key is the answer to it
+        if pending in include and pending not in exclude and answer in ("none", "yes"):
+            answer = "yes"
+        elif pending in exclude and pending not in include and answer in ("none", "no"):
+            answer = "no"
+        include = [k for k in include if k != pending]
+        exclude = [k for k in exclude if k != pending]
+    relation = review.relation if anchors else None
+    if anchors and relation in (None, "similar"):
+        relation = nlu.stated_relation(message) or relation
+    if include or exclude or anchors:
+        updates.append(TurnUpdate(include=include, exclude=exclude, anchors=anchors, relation=relation,
+                                  tentative=True))
+
+    max_price = _usd(review.max_price, review.currency)
+    min_price = _usd(review.min_price, review.currency)
+    if max_price == 0 and nlu.FREE_TO_PLAY.search(message) and \
+            not nlu.PRICE_WORDS.search(nlu.FREE_TO_PLAY.sub("", message)):
+        max_price = None  # "基本無料" names a kind of game, not a budget (chat_nlu)
+    if max_price is not None and min_price is not None and min_price >= max_price:
+        max_price = min_price = None  # contradictory: change nothing about price
+
+    if PRICE_CONFLICT_NO_CHANGE and pending and pending.startswith("price:"):
+        amount = float(pending.split(":", 1)[1])
+        said = review.answer  # as the review gave it, with or without words to show for it
+        if (said == "no" and max_price == amount) or (said == "yes" and min_price == amount):
+            max_price = min_price = None  # the question's amount stated against the answer: no price change
+            answer = "none"
+    if pending and answer in ("yes", "no", "either"):
+        if pending.startswith("price:"):
+            stated = max_price is not None or min_price is not None
+            if answer == "either":
+                updates.append(TurnUpdate(no_preference=[pending]))
+            elif not stated:  # an amount the message states wins over yes / no
+                updates.append(TurnUpdate(include=[pending]) if answer == "yes" else TurnUpdate(exclude=[pending]))
+        else:  # as the answer's button would: firm
+            updates.append(TurnUpdate(include=[pending]) if answer == "yes"
+                           else TurnUpdate(exclude=[pending]) if answer == "no"
+                           else TurnUpdate(no_preference=[pending]))
+
+    after = base
+    for update in updates:
+        after = apply_update(after, update)
+    if max_price is not None or min_price is not None:
+        data = after.model_dump()
+        if max_price is not None:
+            data["max_price"] = max_price
+            if data.get("min_price") is not None and data["min_price"] >= max_price:
+                data["min_price"] = None
+        if min_price is not None:
+            data["min_price"] = min_price
+            if data.get("max_price") is not None and data["max_price"] <= min_price:
+                data["max_price"] = None
+        after = ChatState(**data)
+    after = after.model_copy(update={"turn": state.turn})
+    changes = {"vetoed": vetoed, "answer_vetoed": answer_vetoed, "ungrounded": [l["text"] for l in ungrounded],
+               "removed": removed, "reversed": reversed_, "dropped_anchors": dropped_anchors, "cleared": cleared,
+               "answer": answer, "added": {"include": include, "exclude": exclude, "anchors": anchors},
+               "relation": relation if anchors else None, "max_price": max_price, "min_price": min_price}
+    return after, changes
+
+
+# ---- the reader ----
+
+# the Ollama calls of the reading in progress: main.py's complete appends each call's timings here (per thread)
+TIMINGS: ContextVar[list | None] = ContextVar("chat_context_timings", default=None)
+
+
+@dataclass
+class ContextReading:
+    """What a message read in context does.
+
+    - state: the state after the message (its `turn` unchanged: DialogueEngine.apply counts it; pending and recent
+      as they were)
+    - read: what the message put into the state, the effect of its answer to the question included
+    - answered: the question the message answered (yes / no / no_preference), or None
+    - changes: reconcile's changes (removed, reversed, dropped_anchors, cleared, answer, added, relation, the
+      stated prices; and for the log vetoed, answer_vetoed, ungrounded)
+    - unmatched: the wishes no tag can hold and the mentions nothing was linked to, to say they were not read
+    - fallback: why the message could not be read (the state is then unchanged), or None
+    - info: for the log (path, meaning, the raw review, the links, the prompt's length, the calls' timings)
+    """
+
+    state: ChatState
+    read: RecentRead = field(default_factory=RecentRead)
+    answered: RecentAnswer | None = None
+    changes: dict = field(default_factory=dict)
+    unmatched: list[str] = field(default_factory=list)
+    fallback: str | None = None
+    info: dict = field(default_factory=dict)
+
+
+class ContextReader:
+    """Reads a later message with the conversation in view. `parser` shares the first message's indexes but links
+    with this reader's model (Parser(base.indexes, complete, embed)); `complete` is the review's call."""
+
+    def __init__(self, parser: nlu.Parser, names, complete: Complete) -> None:
+        self.parser = parser
+        self.names = names
+        self.complete = complete
+
+    def read(self, state: ChatState, pending: str | None, text: str, lang: Lang) -> ContextReading:
+        """The reading of `text` sent with `state`, while the question `pending` is on screen (None when none, or
+        when a button in the same request answered it)."""
+        message = text.strip()
+        history = [turn.model_dump() for turn in state.recent]
+        items = ledger(state, self.names, lang, history)
+        messages = [{"role": "system", "content": REVIEW_PROMPT},
+                    {"role": "user", "content": render(history, items, pending, message, self.names, lang)}]
+        calls: list[dict] = []
+        info: dict = {"path": "review", "prompt_chars": sum(len(m["content"]) for m in messages), "calls": calls}
+        token = TIMINGS.set(calls)
+        try:
+            schema = review_schema(items, pending)
+            review = None
+            for _ in range(REVIEW_TRIES):  # an output cut off at the token cap is no JSON: once more
+                try:
+                    raw = self.complete(messages, schema)
+                except (OSError, ValueError) as error:  # Ollama failed or timed out: change nothing
+                    return _unchanged(state, info, repr(error))
+                info["raw"] = raw
+                review = read_review(raw, items, pending)
+                if review is not None:
+                    break
+            if review is None:
+                return _unchanged(state, info, "invalid review")
+            info["meaning"] = review.meaning
+            try:
+                linked = self.parser.link_mentions(message, review.mentions)
+            except (OSError, ValueError) as error:
+                return _unchanged(state, info, repr(error))
+        finally:
+            TIMINGS.reset(token)
+        info["links"] = linked["links"]
+        typed = [turn for turn in history if turn.get("user")]
+        pending_names = [_label(self.names, pending, "ja"), _label(self.names, pending, "en")] if pending else []
+        after, changes = reconcile(state, pending, items, review, linked, message,
+                                   typed[-1]["user"] if typed else "", pending_names)
+        read, answered = _what_was_read(state, pending, changes)
+        return ContextReading(state=after, read=read, answered=answered, changes=changes,
+                              unmatched=list(linked["unmatched"]), info=info)
+
+
+def _unchanged(state: ChatState, info: dict, reason: str) -> ContextReading:
+    return ContextReading(state=state, fallback=reason, info={**info, "path": "fallback"})
+
+
+def _what_was_read(state: ChatState, pending: str | None, changes: dict) -> tuple[RecentRead, RecentAnswer | None]:
+    """What the message put into the state (the new mentions, the keys turned round on their new side, the answer's
+    effect, the stated prices), and the question it answered."""
+    include = list(dict.fromkeys(changes["added"]["include"] + [k for k in changes["reversed"] if k in state.exclude]))
+    exclude = list(dict.fromkeys(changes["added"]["exclude"] + [k for k in changes["reversed"] if k in state.include]))
+    max_price, min_price = changes["max_price"], changes["min_price"]
+    answer = changes["answer"]
+    answered = None
+    if pending and answer in ANSWER_TO_BUTTON:
+        answered = RecentAnswer(key=pending, answer=ANSWER_TO_BUTTON[answer])
+        if pending.startswith("price:"):
+            if max_price is None and min_price is None and answer in ("yes", "no"):
+                amount = float(pending.split(":", 1)[1])
+                max_price, min_price = (amount, None) if answer == "yes" else (None, amount)
+        elif answer == "yes":
+            include.append(pending)
+        elif answer == "no":
+            exclude.append(pending)
+    read = RecentRead(include=include, exclude=exclude, anchors=changes["added"]["anchors"],
+                      relation=changes["relation"], max_price=max_price, min_price=min_price)
+    return read, answered

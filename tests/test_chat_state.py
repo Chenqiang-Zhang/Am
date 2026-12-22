@@ -1,10 +1,18 @@
 import json
 
+import pytest
+from pydantic import ValidationError
+
 from app.api.chat_state import (
     MAX_ANCHORS,
     MAX_ATTRIBUTES,
+    MAX_RECENT,
+    MAX_TURN_TEXT,
     Candidate,
     ChatState,
+    RecentAnswer,
+    RecentRead,
+    RecentTurn,
     TurnLog,
     TurnUpdate,
     append_turn_log,
@@ -191,3 +199,60 @@ def test_tentative_keys_stay_inside_include_and_the_relation_needs_anchors():
     state = apply_update(ChatState(), TurnUpdate(anchors=["10"], tentative=True))
     assert state.tentative_relation
     assert not apply_update(state, TurnUpdate(anchors=["20"])).tentative_relation
+
+
+def test_a_state_from_before_the_question_and_the_turns_reads_as_none():
+    # what a page opened before them sends back, with the fields of the version before (ignored)
+    state = ChatState.model_validate({"include": ["tag:co_op"], "turn": 2, "last_text": "ホラー以外で",
+                                      "last_read": ["tag:horror"], "last_read_anchors": ["10"]})
+    assert state.pending is None and state.recent == [] and state.include == ["tag:co_op"]
+    assert "last_text" not in state.model_dump()
+    assert ChatState(**state.model_dump()) == state
+
+
+def test_a_turn_from_the_browser_is_cleaned_field_by_field():
+    turn = RecentTurn.model_validate({
+        "user": "  友達とできるのがいい" + "あ" * MAX_TURN_TEXT, "button": {"key": "bad key", "answer": "yes"},
+        "read": {"include": ["tag:co_op", "tag:co_op", "DROP TABLE", 7], "anchors": ["10", "Portal"], "max_price": 15},
+        "asked": "bad key"})
+    assert turn.user.startswith("友達とできるのがいい") and len(turn.user) == MAX_TURN_TEXT
+    assert turn.button is None and turn.asked is None
+    assert turn.read == RecentRead(include=["tag:co_op"], anchors=["10"], max_price=15)
+    assert RecentTurn.model_validate({"user": "   ", "button": None, "read": None, "asked": 3}) == RecentTurn()
+    assert RecentTurn.model_validate({"button": {"key": "price:10", "answer": "no"}}).button == \
+        RecentAnswer(key="price:10", answer="no")
+    for broken in ({"button": {"key": "tag:horror", "answer": "maybe"}}, {"read": {"max_price": -1}},
+                   {"read": {"relation": "friends"}}):
+        with pytest.raises(ValidationError):
+            RecentTurn.model_validate(broken)
+
+
+def test_the_question_and_the_turns_from_the_browser_keep_what_is_valid_and_the_latest_three():
+    turns = [{"user": f"{n}つ目の話", "read": {"include": ["tag:co_op"]}} for n in range(4)]
+    state = ChatState.model_validate({"pending": "tag:horror", "recent": [
+        "not a turn", None, turns[0], {"button": {"key": "tag:horror", "answer": "maybe"}}, turns[1], turns[2],
+        {"read": {"relation": "friends"}}, turns[3]]})
+    assert state.pending == "tag:horror" and len(state.recent) == MAX_RECENT
+    assert [turn.user for turn in state.recent] == ["1つ目の話", "2つ目の話", "3つ目の話"]
+    assert ChatState.model_validate({"pending": "DROP TABLE", "recent": "x"}) == ChatState()
+
+
+def test_updates_and_searches_carry_the_question_and_the_turns():
+    state = ChatState(exclude=["tag:2d"], pending="price:10", recent=[{"user": "平面のは苦手", "read": {"exclude": ["tag:2d"]}}])
+    after = record_question(record_shown(apply_update(state, TurnUpdate(include=["tag:co_op"])), ["1"]), "price:10")
+    assert after.pending == "price:10" and after.recent == state.recent
+
+
+def test_restricted_to_also_filters_the_question_and_the_turns():
+    state = ChatState(pending="tag:made_up", recent=[
+        {"user": "協力できるの", "button": {"key": "tag:made_up", "answer": "yes"},
+         "read": {"include": ["tag:co_op", "tag:made_up"], "exclude": ["tag:gone"], "anchors": ["400", "999"],
+                  "max_price": 10}, "asked": "tag:made_up"},
+        {"button": {"key": "price:10", "answer": "no"}, "read": {"min_price": 10}, "asked": "tag:co_op"}])
+    restricted = state.restricted_to({"tag:co_op"}, {"400"})
+    assert restricted.pending is None
+    first, second = restricted.recent
+    assert first.button is None and first.asked is None and first.user == "協力できるの"
+    assert first.read == RecentRead(include=["tag:co_op"], anchors=["400"], max_price=10)
+    assert second.button == RecentAnswer(key="price:10", answer="no") and second.asked == "tag:co_op"
+    assert ChatState(pending="price:10").restricted_to(set(), set()).pending == "price:10"

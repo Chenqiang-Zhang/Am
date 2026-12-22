@@ -42,7 +42,7 @@ _parser_lock = threading.Lock()
 _parser_box: dict = {}
 
 
-def _parse(text: str):
+def _load_parser():
     """The Japanese parser (chat_nlu.py), loaded on the first free text: it embeds the graph's names via Ollama."""
     from .chat_nlu import load_parser
 
@@ -52,10 +52,46 @@ def _parse(text: str):
                 _parser_box["parser"] = load_parser(get_graph_reader())
             except (OSError, RuntimeError) as error:  # Ollama is not reachable, or lacks the model
                 raise ParserUnavailable() from error
+        return _parser_box["parser"]
+
+
+def _parse(text: str):
+    """A first message, read by the parser alone."""
+    parser = _load_parser()
     try:
-        return _parser_box["parser"].parse(text)
+        return parser.parse(text)
     except OSError as error:
         raise ParserUnavailable() from error
+
+
+# A later message is read in the context of the conversation (chat_context.py) by qwen3.5:9b: on the dev set of
+# eval/dialogue_context it did far better than qwen2.5:7b. Past the timeout the message is not read (nothing changes).
+CONTEXT_MODEL = os.environ.get("DIALOGUE_CONTEXT_MODEL", "qwen3.5:9b")
+CONTEXT_TIMEOUT = float(os.environ.get("DIALOGUE_CONTEXT_TIMEOUT", "60"))
+CONTEXT_MAX_TOKENS = 512  # a review takes 60-180 tokens; one in 200 never ended before the timeout
+
+
+def _context_complete(messages: list[dict], schema: dict) -> dict:
+    """The review's and its link's LLM call, with each call's timings kept for the turn's log."""
+    from .chat_context import TIMINGS
+    from .chat_nlu import ollama_complete
+
+    return ollama_complete(messages, schema, model=CONTEXT_MODEL, timeout=CONTEXT_TIMEOUT, timings=TIMINGS.get(),
+                           max_tokens=CONTEXT_MAX_TOKENS)
+
+
+def _read_in_context(state, pending, text, lang):
+    """A later message, read with the conversation in view; the reader shares the parser's name indexes (nothing is
+    embedded again) and the engine's names."""
+    from .chat_context import ContextReader
+    from .chat_nlu import Parser, ollama_embed
+
+    parser = _load_parser()
+    with _parser_lock:
+        if "context" not in _parser_box:
+            _parser_box["context"] = ContextReader(Parser(parser.indexes, _context_complete, ollama_embed),
+                                                   get_dialogue_engine().names, _context_complete)
+    return _parser_box["context"].read(state, pending, text, lang)
 
 
 # qwen3.5:9b wrote faithful reasons far more often than qwen2.5:7b in E4 (0.97 against 0.59)
@@ -77,7 +113,7 @@ def get_dialogue_engine() -> DialogueEngine:
     return DialogueEngine(retriever, load_catalog(reader), Names(reader), lambda appids: game_info(reader, appids),
                           _parse, mode="tier" if tier else "hard",
                           explainer=Explainer(_explain_complete) if os.environ.get("DIALOGUE_EXPLAIN", "1") != "0"
-                          else None)
+                          else None, context=_read_in_context)
 
 
 @asynccontextmanager

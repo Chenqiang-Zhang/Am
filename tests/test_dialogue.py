@@ -58,9 +58,9 @@ class FakeRetriever:
         return sorted(out, key=lambda c: (-c.score, int(c.appid)))[:k]
 
 
-def engine(parse=None, tmp_path=None):
+def engine(parse=None, tmp_path=None, context=None):
     return DialogueEngine(FakeRetriever(), CATALOG, Names(NamesReader(), tag_names_ja=tmp_path / "none.json"),
-                          lambda appids: {}, parse, mode="tier", log_root=tmp_path)
+                          lambda appids: {}, parse, mode="tier", log_root=tmp_path, context=context)
 
 
 def test_free_text_is_tentative_and_the_list_shows_unmet_checks(tmp_path):
@@ -189,3 +189,308 @@ def test_clear_budget_and_anchor(tmp_path):
     assert after.max_price is None and after.min_price is None and after.anchors == ["3"]
     after = ChatState(**e.turn(DialogueRequest(state=state, clear_anchor=True))["state"])
     assert after.anchors == [] and after.relation is None and after.max_price == 5
+
+
+# ---- a later message, read in the context of the conversation (chat_context.py) ----
+
+from pydantic import Field  # noqa: E402
+
+from app.api.chat_context import ContextReader, ContextReading  # noqa: E402
+from app.api.chat_state import RecentAnswer, RecentRead, RecentTurn, apply_update  # noqa: E402
+
+
+class FakeParse(TurnUpdate):
+    unmatched: list[str] = Field(default_factory=list)
+
+
+class FakeParser:
+    """The parser's readings by text; any other text reads as nothing."""
+
+    def __init__(self, readings=None):
+        self.readings = readings or {}
+        self.texts = []
+
+    def __call__(self, text):
+        self.texts.append(text)
+        return self.readings.get(text, FakeParse())
+
+
+def changes(**given):
+    """reconcile's changes: nothing, but what is given."""
+    added = {"include": [], "exclude": [], "anchors": [], **given.pop("added", {})}
+    return {"vetoed": [], "answer_vetoed": False, "ungrounded": [], "removed": [], "reversed": [], "dropped_anchors": [],
+            "cleared": [], "answer": "none", "added": added, "relation": None, "max_price": None, "min_price": None,
+            **given}
+
+
+class FakeContext:
+    """chat_context.ContextReader.read: records its calls; `reading(state, pending, text)` is what it reads."""
+
+    def __init__(self, reading=None):
+        self.reading = reading or (lambda state, pending, text: ContextReading(state=state, changes=changes()))
+        self.calls = []
+
+    def __call__(self, state, pending, text, lang):
+        self.calls.append({"state": state, "pending": pending, "text": text, "lang": lang})
+        return self.reading(state, pending, text)
+
+
+class Questions:
+    """A questioner that asks the given keys in turn."""
+
+    def __init__(self, *keys):
+        self.keys = list(keys)
+
+    def choose(self, state, candidates):
+        return self.keys.pop(0) if self.keys else None
+
+
+class AllGames:
+    """Every game not shown or rejected yet, whatever the conditions."""
+
+    def retrieve(self, state, k):
+        return [Candidate(appid=str(i), score=1.0) for i in range(30) if str(i) not in state.unavailable_appids()][:k]
+
+
+FIRST = "夜に友達と遊べるやつ"
+
+
+def test_a_first_message_goes_to_the_parser_and_a_later_one_to_the_context_reader(tmp_path):
+    parser = FakeParser({FIRST: FakeParse(include=["tag:co_op", "tag:horror"], unmatched=["夜に"])})
+    context = FakeContext()
+    e = engine(parser, tmp_path, context)
+    first = e.turn(DialogueRequest(text=FIRST))
+    question = first["turn"]["question"]["key"]
+    assert parser.texts == [FIRST] and context.calls == []
+    assert first["state"]["pending"] == question
+    assert first["state"]["recent"] == [{"user": FIRST, "button": None, "asked": question, "read": {
+        "include": ["tag:co_op", "tag:horror"], "exclude": [], "anchors": [], "relation": None, "max_price": None,
+        "min_price": None}}]
+    e.turn(DialogueRequest(state=first["state"], text="  一人でやるのもいい  ", lang="en"))
+    assert parser.texts == [FIRST]
+    call = context.calls[0]
+    assert (call["pending"], call["text"], call["lang"]) == (question, "一人でやるのもいい", "en")
+    assert call["state"] == ChatState(**first["state"])
+    # a question on screen, or a turn, is enough for a message to be read in context
+    for state in (ChatState(pending="tag:action"), ChatState(recent=[{"user": FIRST}])):
+        e.turn(DialogueRequest(state=state, text="それで"))
+    assert parser.texts == [FIRST] and len(context.calls) == 3
+
+
+def test_a_later_message_without_a_context_reader_raises(tmp_path):
+    with pytest.raises(ParserUnavailable):
+        engine(FakeParser(), tmp_path).turn(DialogueRequest(state=ChatState(pending="tag:action"), text="それで"))
+
+
+def test_the_buttons_of_the_same_request_come_after_the_text(tmp_path):
+    def reading(state, pending, text):
+        after = apply_update(state, TurnUpdate(include=["tag:horror", "tag:action"], tentative=True))
+        return ContextReading(state=after.model_copy(update={"turn": state.turn}),
+                              read=RecentRead(include=["tag:horror", "tag:action"]),
+                              changes=changes(added={"include": ["tag:horror", "tag:action"]}))
+
+    context = FakeContext(reading)
+    state = ChatState(pending="tag:co_op", recent=[{"user": FIRST, "read": {"include": ["tag:co_op"]}}])
+    response = engine(FakeParser(), tmp_path, context).turn(DialogueRequest(
+        state=state, text="ホラーでアクションのやつ", remove=["tag:horror"], answer={"key": "tag:action", "answer": "no"}))
+    after = ChatState(**response["state"])
+    assert after.include == [] and after.exclude == ["tag:action"] and "tag:horror" in after.asked
+    assert after.turn == 1 and context.calls[0]["pending"] == "tag:co_op"  # the button answered another question
+    last = response["state"]["recent"][-1]
+    assert last["button"] == {"key": "tag:action", "answer": "no"}
+    assert last["read"]["include"] == ["tag:horror"] and last["read"]["exclude"] == ["tag:action"]
+
+
+def test_an_older_screens_answer_sent_with_its_text_is_the_answer_and_the_text_does_not_answer_again(tmp_path):
+    context = FakeContext()
+    state = ChatState(pending="tag:horror",
+                      recent=[{"user": FIRST, "read": {"include": ["tag:co_op"]}, "asked": "tag:horror"}])
+    response = engine(FakeParser(), tmp_path, context).turn(DialogueRequest(
+        state=state, text="怖いのは夜眠れなくなる", answer={"key": "tag:horror", "answer": "no"}))
+    assert context.calls[0]["pending"] is None
+    user = response["turn"]["user"]
+    assert user["answer"] == {"question": {"key": "tag:horror", "kind": "tag", "label": "Horror"}, "answer": "no",
+                              "typed": False}
+    assert user["unanswered"] is None
+    last = response["state"]["recent"][-1]
+    assert last["user"] == "怖いのは夜眠れなくなる" and last["button"] == {"key": "tag:horror", "answer": "no"}
+    assert last["read"]["exclude"] == ["tag:horror"] and response["state"]["exclude"] == ["tag:horror"]
+
+
+def test_a_message_that_cannot_be_read_changes_nothing_and_asks_the_question_again(tmp_path):
+    def reading(state, pending, text):
+        return ContextReading(state=state, fallback="TimeoutError('timed out')", info={"path": "fallback"})
+
+    state = ChatState(include=["tag:action"], asked=["tag:co_op"], pending="tag:co_op", turn=1,
+                      recent=[{"user": "アクション多めで頼む", "read": {"include": ["tag:action"]}, "asked": "tag:co_op"}])
+    response = engine(FakeParser(), tmp_path, FakeContext(reading)).turn(DialogueRequest(state=state, text="うーん"))
+    after = ChatState(**response["state"])
+    assert after.include == ["tag:action"] and after.turn == 2
+    # the questioner never asks a key twice: this is the question on screen, asked again
+    assert response["turn"]["question"]["key"] == "tag:co_op" and after.pending == "tag:co_op"
+    user = response["turn"]["user"]
+    assert user["fallback"] and user["unanswered"] is None and user["include"] == [] and user["answer"] is None
+    assert after.recent[-1] == RecentTurn(user="うーん", asked="tag:co_op")
+    log = [json.loads(line) for line in next(tmp_path.glob("*.jsonl")).open()]
+    assert log[-1]["context"]["path"] == "fallback" and log[-1]["context"]["fallback"] == "TimeoutError('timed out')"
+
+
+def test_the_turns_kept_for_the_next_message(tmp_path):
+    def reading(state, pending, text):  # "それもいいね" answers the question on screen: yes
+        if text != "それもいいね":
+            return ContextReading(state=state, changes=changes())
+        after = apply_update(state, TurnUpdate(include=[pending])).model_copy(update={"turn": state.turn})
+        return ContextReading(state=after, read=RecentRead(include=[pending]),
+                              answered=RecentAnswer(key=pending, answer="yes"), changes=changes(answer="yes"))
+
+    e = DialogueEngine(AllGames(), CATALOG, Names(NamesReader(), tag_names_ja=tmp_path / "none.json"),
+                       lambda appids: {}, FakeParser({FIRST: FakeParse(include=["tag:co_op"])}), log_root=tmp_path,
+                       context=FakeContext(reading))
+    e.questioner = Questions("tag:action", "price:10", "tag:horror", "studio:valve", "price:5")
+
+    def turn(state=None, **fields):  # every game stays on offer
+        return e.turn(DialogueRequest(state={**state, "shown": []} if state else None, **fields))["state"]
+
+    first = turn(text=FIRST)
+    assert first["pending"] == "tag:action"
+    assert first["recent"] == [RecentTurn(user=FIRST, read={"include": ["tag:co_op"]}, asked="tag:action").model_dump()]
+    third = turn(turn(first, answer={"key": "tag:action", "answer": "yes"}), answer={"key": "price:10", "answer": "no"})
+    fourth = turn(third, text="それもいいね")
+    assert fourth["recent"] == [RecentTurn(button={"key": "tag:action", "answer": "yes"},
+                                           read={"include": ["tag:action"]}, asked="price:10").model_dump(),
+                                RecentTurn(button={"key": "price:10", "answer": "no"}, read={"min_price": 10},
+                                           asked="tag:horror").model_dump(),
+                                RecentTurn(user="それもいいね", button={"key": "tag:horror", "answer": "yes"},
+                                           read={"include": ["tag:horror"]}, asked="studio:valve").model_dump()]
+    assert fourth["pending"] == "studio:valve"
+    # a turn of other buttons adds no turn, but the question on screen is the new one
+    fifth = turn(fourth, confirm=["tag:co_op"])
+    assert fifth["recent"] == fourth["recent"] and fifth["pending"] == "price:5"
+
+
+def test_the_response_says_what_a_later_message_took_back_turned_round_and_answered(tmp_path):
+    before = ChatState(include=["tag:horror"], exclude=["tag:action"], anchors=["4"], max_price=20,
+                       pending="studio:valve", recent=[{"user": "Game 4みたいなホラーでアクション以外、20ドルまで",
+                                                        "read": {"include": ["tag:horror"], "exclude": ["tag:action"],
+                                                                 "anchors": ["4"], "max_price": 20},
+                                                        "asked": "studio:valve"}])
+
+    def reading(state, pending, text):
+        after = ChatState(include=["tag:co_op", "tag:action"], tentative=["tag:co_op", "tag:action"], min_price=5,
+                          asked=["tag:horror"], turn=state.turn, pending=state.pending, recent=state.recent)
+        return ContextReading(state=after, read=RecentRead(include=["tag:co_op", "tag:action"], min_price=5),
+                              changes=changes(removed=["tag:horror"], reversed=["tag:action"], dropped_anchors=["4"],
+                                              cleared=["max_price"], added={"include": ["tag:co_op", "tag:action"]},
+                                              min_price=5.0))
+
+    user = engine(FakeParser(), tmp_path, FakeContext(reading)).turn(
+        DialogueRequest(state=before, text="..."))["turn"]["user"]
+    labels = lambda items: [item["label"] for item in items]  # noqa: E731
+    assert labels(user["include"]) == ["Co-op", "Action"] and user["exclude"] == []  # Action once
+    assert labels(user["removed"]) == ["Horror"]
+    assert user["reversed"] == [{"key": "tag:action", "kind": "tag", "label": "Action", "now": "include"}]
+    assert user["dropped_anchors"] == [{"appid": "4", "name": "Game 4"}]
+    assert user["cleared_budget"] and user["min_price"] == 5.0 and user["max_price"] is None
+    assert user["unanswered"] == {"key": "studio:valve", "kind": "studio", "label": "Valve"}
+    assert user["answer"] is None and not user["fallback"]
+
+    def answered(state, pending, text):
+        return ContextReading(state=state, answered=RecentAnswer(key=pending, answer="no_preference"),
+                              changes=changes(answer="either"))
+
+    user = engine(FakeParser(), tmp_path, FakeContext(answered)).turn(
+        DialogueRequest(state=before, text="どこの会社でもいい"))["turn"]["user"]
+    assert user["answer"] == {"question": {"key": "studio:valve", "kind": "studio", "label": "Valve"},
+                              "answer": "no_preference", "typed": True}
+    assert user["unanswered"] is None and user["removed"] == []
+
+
+def test_the_log_says_how_the_text_was_read(tmp_path):
+    info = {"path": "review", "meaning": "m", "raw": {"q": "unanswered"}, "links": [], "prompt_chars": 1234,
+            "calls": [{"model": "x", "seconds": 1.0}]}
+
+    def reading(state, pending, text):
+        return ContextReading(state=state, changes=changes(), unmatched=["夜中"], info=info)
+
+    e = engine(FakeParser({FIRST: FakeParse(include=["tag:co_op"], unmatched=["夜に"])}), tmp_path,
+               FakeContext(reading))
+    first = e.turn(DialogueRequest(text=FIRST))
+    e.turn(DialogueRequest(state=first["state"], text="夜中にやる"))
+    e.turn(DialogueRequest(state=first["state"], confirm=["tag:co_op"]))
+    log = [json.loads(line) for line in next(tmp_path.glob("*.jsonl")).open()]
+    assert log[0]["context"] == {"path": "first", "unmatched": ["夜に"]}
+    assert log[1]["context"] == {"path": "review", "meaning": "m", "raw": {"q": "unanswered"}, "links": [],
+                                 "changes": changes(), "unmatched": ["夜中"], "fallback": None, "prompt_chars": 1234,
+                                 "calls": [{"model": "x", "seconds": 1.0}]}
+    assert log[2]["context"] is None and "correction" not in log[2]
+
+
+def test_a_pushback_on_the_first_reading_takes_it_back_through_the_review(tmp_path):
+    seen = []
+
+    def complete(messages, schema):
+        seen.append(messages)
+        return {"meaning": "怖いものとは言っていない", "c0": "drop", "q": "unanswered", "mentions": [], "relation": None,
+                "max_price": None, "min_price": None, "currency": None}
+
+    class NoLinks:
+        def link_mentions(self, text, mentions):
+            return {"include": [], "exclude": [], "anchors": [], "unmatched": [], "links": [], "others": []}
+
+    names = Names(NamesReader(), tag_names_ja=tmp_path / "none.json")
+    e = DialogueEngine(FakeRetriever(), CATALOG, names, lambda appids: {},
+                       FakeParser({FIRST: FakeParse(include=["tag:horror"])}), mode="tier", log_root=tmp_path,
+                       context=ContextReader(NoLinks(), names, complete).read)
+    first = e.turn(DialogueRequest(text=FIRST))
+    second = e.turn(DialogueRequest(state=first["state"], text="え、怖いのとは言ってないよ"))
+    assert f"c0: 「Horror」いま: 欲しい（[1]の発言「{FIRST}」から）" in seen[0][1]["content"]
+    after = ChatState(**second["state"])
+    assert after.include == [] and "tag:horror" in after.asked and after.turn == 2
+    user = second["turn"]["user"]
+    assert [item["label"] for item in user["removed"]] == ["Horror"]
+    assert user["unanswered"]["key"] == first["state"]["pending"]
+    assert after.recent[-1].user == "え、怖いのとは言ってないよ" and after.recent[-1].read == RecentRead()
+
+
+def test_the_api_answers_503_when_the_parser_cannot_be_loaded(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+
+    from app.api import main
+
+    def unavailable():
+        raise ParserUnavailable()
+
+    monkeypatch.setattr(main, "_load_parser", unavailable)
+    e = engine(main._parse, tmp_path, main._read_in_context)
+    for request in (DialogueRequest(text="協力プレイ"),
+                    DialogueRequest(state=ChatState(pending="tag:co_op"), text="協力プレイ")):
+        with pytest.raises(HTTPException) as raised:
+            main.post_dialogue_turn(request, e)
+        assert raised.value.status_code == 503
+
+
+def test_the_api_reads_a_later_message_on_the_context_model_with_the_parsers_indexes(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.api import chat_nlu, main
+
+    calls = []
+
+    def complete(messages, schema, **options):
+        calls.append(options)
+        options["timings"].append({"model": options["model"]})
+        return {}  # not a review: nothing changes
+
+    monkeypatch.setattr(chat_nlu, "ollama_complete", complete)
+    monkeypatch.setattr(main, "_parser_box", {})
+    monkeypatch.setattr(main, "_load_parser", lambda: SimpleNamespace(indexes={}))
+    names = Names(NamesReader(), tag_names_ja=tmp_path / "none.json")
+    monkeypatch.setattr(main, "get_dialogue_engine", lambda: SimpleNamespace(names=names))
+    state = ChatState(pending="tag:co_op")
+    reading = main._read_in_context(state, "tag:co_op", "二人で協力するのを探してる", "ja")
+    assert reading.fallback == "invalid review" and reading.state is state
+    assert calls == [{"model": main.CONTEXT_MODEL, "timeout": main.CONTEXT_TIMEOUT, "timings": reading.info["calls"],
+                      "max_tokens": main.CONTEXT_MAX_TOKENS}] * 2  # once more when the output is no review
+    assert reading.info["calls"] == [{"model": main.CONTEXT_MODEL}] * 2
+    reader = main._parser_box["context"]
+    assert reader.names is names and reader.parser.indexes == {} and reader.parser.complete is main._context_complete

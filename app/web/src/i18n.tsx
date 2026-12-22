@@ -27,6 +27,7 @@ interface DialogueDict {
     anchorCleared: string;
   };
   readNothing: string;
+  readFailed: string; // the server could not read the message (turn.user.fallback): the conditions are unchanged
   unmatched: (words: string[]) => string;
   cardSaid: Record<"similar" | "same_developer" | "reject", (name: string) => string>;
   confirmSaid: (labels: string[]) => string;
@@ -222,6 +223,7 @@ const ja: Dict = {
     },
     examples: ["協力プレイできるホラーゲーム", "Portalみたいなパズルゲーム", "1000円以下で遊べる短いゲーム"],
     readNothing: "条件を読み取れませんでした。ジャンルやゲーム名を入れて言い直してください。",
+    readFailed: "うまく読み取れませんでした。条件はそのままです。",
     unmatched: (words) => `${words.map((w) => `「${w}」`).join("")}はグラフの言葉に結びつけられませんでした。`,
     cardSaid: {
       similar: (name) => `${name}に近いものがいい`,
@@ -400,6 +402,7 @@ const en: Dict = {
     },
     examples: ["A co-op horror game", "A puzzle game like Portal", "A short game under $5"],
     readNothing: "No condition could be read. Try again with a genre or a game's name.",
+    readFailed: "Sorry, I couldn't read that. Your conditions are unchanged.",
     unmatched: (words) => `Could not link ${words.map((w) => `"${w}"`).join(", ")} to the graph.`,
     cardSaid: {
       similar: (name) => `Something like ${name}`,

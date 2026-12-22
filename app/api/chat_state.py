@@ -1,9 +1,12 @@
 """Dialogue state and the interfaces between the parts of the conversational recommender.
 
-The state holds graph node IDs only, never names or free text, so every turn's search is a pure function of
-it. Names are linked to IDs before they reach the state (chat_nlu.py), and the state comes back from the
-browser on every turn (ChatRequest.state), so it is validated as untrusted input: malformed keys are dropped,
-lists are capped, and `restricted_to` drops IDs the graph does not know.
+The state's conditions are graph node IDs only, never names or free text, so every turn's search is a pure
+function of them. Names are linked to IDs before they reach the state (chat_nlu.py), and the state comes back from
+the browser on every turn (ChatRequest.state), so it is validated as untrusted input: malformed keys are dropped,
+lists are capped, and `restricted_to` drops IDs the graph does not know. The one piece of free text is in `recent`,
+the last MAX_RECENT turns (what the user typed, cut to MAX_TURN_TEXT, or answered with a button, what was read from
+it and what was asked next), kept with `pending`, the question on screen, only to read the next message in their
+context (chat_context.py); no search reads them.
 
 Attributes share one key space, "<kind>:<value>":
 
@@ -19,15 +22,18 @@ import re
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 MAX_ATTRIBUTES = 12
 MAX_ANCHORS = 3
 MAX_SEEN_GAMES = 300
 MAX_ASKED = 30
+MAX_RECENT = 3  # the turns the next typed message is read with (chat_context.py)
+MAX_TURN_TEXT = 300  # dialogue.MAX_TEXT, the longest message a turn takes
 
 Relation = Literal["similar", "same_developer", "co_played"]
 AttributeKind = Literal["tag", "studio", "price"]
+Answer = Literal["yes", "no", "no_preference"]
 
 ATTRIBUTE_KEY = re.compile(r"^(tag|studio):[a-z0-9_]+$|^price:\d+(\.\d+)?$")
 APPID = re.compile(r"^\d+$")
@@ -55,6 +61,75 @@ def _clean(values: list[Any], pattern: re.Pattern[str], cap: int) -> list[str]:
     return list(seen)[-cap:]
 
 
+def _key_or_none(value: Any) -> str | None:
+    return value if isinstance(value, str) and ATTRIBUTE_KEY.match(value) else None
+
+
+class RecentRead(BaseModel):
+    """What one turn put into the state: the keys, anchors and prices its text was read as, with the effect of its
+    answer to the question (yes: the key in include, or max_price for a price band; no: exclude, or min_price)."""
+
+    include: list[str] = Field(default_factory=list)
+    exclude: list[str] = Field(default_factory=list)
+    anchors: list[str] = Field(default_factory=list)
+    relation: Relation | None = None
+    max_price: float | None = Field(default=None, ge=0)
+    min_price: float | None = Field(default=None, ge=0)
+
+    @field_validator("include", "exclude", mode="before")
+    @classmethod
+    def _clean_attributes(cls, values: Any) -> list[str]:
+        return _clean(values if isinstance(values, list) else [], ATTRIBUTE_KEY, MAX_ATTRIBUTES)
+
+    @field_validator("anchors", mode="before")
+    @classmethod
+    def _clean_anchors(cls, values: Any) -> list[str]:
+        return _clean(values if isinstance(values, list) else [], APPID, MAX_ANCHORS)
+
+
+class RecentAnswer(BaseModel):
+    """An answer to a question: an attribute key (a price band "price:<amount>" for the budget question)."""
+
+    key: str
+    answer: Answer
+
+
+class RecentTurn(BaseModel):
+    """One turn of the conversation as the next message is read with it (chat_context.py).
+
+    - user: what the user typed (stripped, cut to MAX_TURN_TEXT); None for a turn of buttons only
+    - button: the question the turn answered, with a button or with its text read as the answer
+    - read: what the turn put into the state (RecentRead)
+    - asked: the question the system asked after the turn, None when it asked none
+    """
+
+    user: str | None = None
+    button: RecentAnswer | None = None
+    read: RecentRead = Field(default_factory=RecentRead)
+    asked: str | None = None
+
+    @field_validator("user", mode="before")
+    @classmethod
+    def _clean_user(cls, value: Any) -> str | None:
+        return (value.strip()[:MAX_TURN_TEXT] or None) if isinstance(value, str) else None
+
+    @field_validator("button", mode="before")
+    @classmethod
+    def _clean_button(cls, value: Any) -> Any:
+        key = value.get("key") if isinstance(value, dict) else getattr(value, "key", None)
+        return value if _key_or_none(key) else None
+
+    @field_validator("read", mode="before")
+    @classmethod
+    def _clean_read(cls, value: Any) -> Any:
+        return value if isinstance(value, (dict, RecentRead)) else {}
+
+    @field_validator("asked", mode="before")
+    @classmethod
+    def _clean_asked(cls, value: Any) -> str | None:
+        return _key_or_none(value)
+
+
 class ChatState(BaseModel):
     """What the user has said so far, as graph IDs.
 
@@ -66,6 +141,9 @@ class ChatState(BaseModel):
     `tentative` are the keys of include that came from free text the parser read, not from an answer the user
     gave with a button, and `tentative_relation` says the same of the anchors' relation. A retriever may treat
     them as preferences instead of conditions (GraphRetriever with soft_weight); the others treat them as hard.
+    `pending` is the question on screen after the last response (an attribute key, None when none), and `recent` the
+    last MAX_RECENT turns with text or an answer, oldest first: the next typed message is read in their context
+    (chat_context.py). A state without them (an older client's) has its next message read as a first one.
     """
 
     include: list[str] = Field(default_factory=list)
@@ -80,6 +158,8 @@ class ChatState(BaseModel):
     turn: int = Field(default=0, ge=0)
     tentative: list[str] = Field(default_factory=list)
     tentative_relation: bool = False
+    pending: str | None = None
+    recent: list[RecentTurn] = Field(default_factory=list)
 
     @field_validator("include", "exclude", "tentative", mode="before")
     @classmethod
@@ -95,6 +175,23 @@ class ChatState(BaseModel):
     @classmethod
     def _clean_anchors(cls, values: Any) -> list[str]:
         return _clean(values if isinstance(values, list) else [], APPID, MAX_ANCHORS)
+
+    @field_validator("pending", mode="before")
+    @classmethod
+    def _clean_pending(cls, value: Any) -> str | None:
+        return _key_or_none(value)
+
+    @field_validator("recent", mode="before")
+    @classmethod
+    def _clean_recent(cls, values: Any) -> list[RecentTurn]:
+        """Each turn validated on its own: a malformed one is dropped, not the request."""
+        turns = []
+        for value in values if isinstance(values, list) else []:
+            try:
+                turns.append(RecentTurn.model_validate(value))
+            except ValidationError:
+                continue
+        return turns[-MAX_RECENT:]
 
     @field_validator("shown", "rejected", mode="before")
     @classmethod
@@ -125,6 +222,13 @@ class ChatState(BaseModel):
         def known(key: str) -> bool:
             return attribute_kind(key) == "price" or key in known_attributes
 
+        recent = [turn.model_copy(update={
+            "button": turn.button if turn.button is not None and known(turn.button.key) else None,
+            "read": turn.read.model_copy(update={"include": [key for key in turn.read.include if known(key)],
+                                                 "exclude": [key for key in turn.read.exclude if known(key)],
+                                                 "anchors": [a for a in turn.read.anchors if a in known_appids]}),
+            "asked": turn.asked if turn.asked is not None and known(turn.asked) else None,
+        }) for turn in self.recent]
         return ChatState(
             include=[key for key in self.include if known(key)],
             exclude=[key for key in self.exclude if known(key)],
@@ -138,6 +242,8 @@ class ChatState(BaseModel):
             turn=self.turn,
             tentative=[key for key in self.tentative if known(key)],
             tentative_relation=self.tentative_relation,
+            pending=self.pending if self.pending is not None and known(self.pending) else None,
+            recent=recent,
         )
 
     @property
@@ -212,6 +318,8 @@ def apply_update(state: ChatState, update: TurnUpdate) -> ChatState:
         turn=state.turn + 1,
         tentative=tentative,
         tentative_relation=tentative_relation,
+        pending=state.pending,
+        recent=state.recent,
     )
 
 

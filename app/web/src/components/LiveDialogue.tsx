@@ -9,13 +9,14 @@ import type {
   DialogueTurn,
   DialogueTurnRequest,
   Relaxation,
+  ServerState,
 } from "../types/dialogue";
 import { useI18n } from "../i18n";
 import ChatBubble, { ThinkingBubble } from "./ChatBubble";
 import DialogueStatePanel from "./DialogueStatePanel";
 import GameCard from "./GameCard";
 import { cardFromCandidate } from "./cardData";
-import { priceOverrides, readAnswer } from "./freeAnswer";
+import { bareAnswer } from "./freeAnswer";
 import Mascot from "./Mascot";
 import QuestionWhy from "./QuestionWhy";
 import { stateChanges, type StateChange } from "./stateChanges";
@@ -50,7 +51,7 @@ export default function LiveDialogue({ devMode, heroEntrance = false, modes }: P
   const { t, lang } = useI18n();
   const d = t.dialogue;
   const [turns, setTurns] = useState<LiveTurn[]>([]);
-  const [serverState, setServerState] = useState<unknown>(undefined);
+  const [serverState, setServerState] = useState<ServerState | undefined>(undefined);
   const [dialogueId, setDialogueId] = useState<string | undefined>(undefined);
   const [pending, setPending] = useState<Pending | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -114,19 +115,15 @@ export default function LiveDialogue({ devMode, heroEntrance = false, modes }: P
     }
   }
 
+  // A message that is exactly an answer word ("はい", "どっちでも", "no") answers the question on screen, as its
+  // button does. Anything else goes whole, as text: the server reads it with the question and the last turns in view.
   function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     const text = input.trim();
     if (!text) return;
-    // a typed reply to the question goes as the button's answer, and the words after it as free text
-    const read = question ? readAnswer(text, question.label) : null;
-    if (question && read && question.kind === "price" && priceOverrides(read)) {
-      send({ text: read.rest! }, text, true);
-    } else if (question && read) {
-      send({ answer: { key: question.key, answer: read.answer }, ...(read.rest ? { text: read.rest } : {}) }, text, true);
-    } else {
-      send({ text }, text, true);
-    }
+    const answer = question ? bareAnswer(text) : null;
+    if (question && answer) send({ answer: { key: question.key, answer } }, text, true);
+    else send({ text }, text, true);
   }
 
   function reset() {
@@ -282,16 +279,22 @@ function LiveTurnView({ item, latest, devMode, onAnswer, onCard, onRelax, questi
   const cards = allCards ? turn.candidates : turn.candidates.slice(0, FIRST_CARDS);
   const hidden = turn.candidates.length - cards.length;
   const user = turn.user;
-  const readSomething = user.include.length + user.exclude.length + user.anchors.length > 0 || user.max_price != null;
+  // a condition added, dropped or turned round, a budget named or dropped, or the message read as the answer
+  const readSomething =
+    user.include.length + user.exclude.length + user.anchors.length + (user.removed?.length ?? 0)
+      + (user.reversed?.length ?? 0) + (user.dropped_anchors?.length ?? 0) > 0
+    || user.max_price != null || user.min_price != null || !!user.cleared_budget || !!user.answer;
   const reply = turn.reply;
-  const unmatched = !reply && user.text && (user.unmatched?.length ?? 0) > 0;
-  const readNothing = !reply && user.text && !readSomething && (user.unmatched?.length ?? 0) === 0;
-  const introAvatar = !unmatched && !readNothing;
+  const fallback = !reply && !!user.fallback; // the server could not read the message: nothing changed
+  const unmatched = !reply && !fallback && user.text && (user.unmatched?.length ?? 0) > 0;
+  const readNothing = !reply && !fallback && user.text && !readSomething && (user.unmatched?.length ?? 0) === 0;
+  const introAvatar = !fallback && !unmatched && !readNothing;
 
   return (
     <div className={styles.turn}>
       <ChatBubble role="user" content={said} />
       <ChangeChips changes={changes} />
+      {fallback && <ChatBubble role="assistant" avatar content={d.readFailed} />}
       {unmatched && <ChatBubble role="assistant" avatar content={d.unmatched(user.unmatched ?? [])} />}
       {readNothing && <ChatBubble role="assistant" avatar content={d.readNothing} />}
 

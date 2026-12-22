@@ -1,10 +1,13 @@
 """The dialogue recommender's turn (POST /dialogue/turn).
 
-The browser keeps the state (ChatState, graph IDs only) and sends it back with each turn, so the server holds no
-session; the state is validated as untrusted input. One turn:
+The browser keeps the state (ChatState: graph IDs, the question on screen and the last turns) and sends it back with
+each turn, so the server holds no session; the state is validated as untrusted input. One turn:
 
-1. The user's input becomes state updates. Free text goes through the parser (chat_nlu.py) and its include keys
-   and relation are tentative. Buttons are firm: an answer to the question, confirming or removing a tentative
+1. The user's input becomes state updates. A first message (no recent turns and no question on screen) goes through
+   the parser (chat_nlu.py), and its include keys and relation are tentative. A later typed message is read with the
+   conversation in view (chat_context.py): it may add conditions, answer the question on screen, or take back or
+   turn round a condition it names; when it cannot be read, nothing changes and the question is asked again.
+   Buttons are firm and come after the text: an answer to the question, confirming or removing a tentative
    condition, a card's "something like this" / "same developer" (a new anchor) or "not this" (rejected).
 2. The retriever returns the list (LIST_SIZE games), which is recorded as shown, then the pool for the next
    question (POOL_SIZE), as in the evaluation (eval/crs/simulator.py).
@@ -25,7 +28,7 @@ import uuid
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, Field
 
@@ -35,19 +38,29 @@ from .chat_state import (
     ATTRIBUTE_KEY,
     APPID,
     MAX_ANCHORS,
+    MAX_RECENT,
     MAX_SEEN_GAMES,
+    Answer,
     Candidate,
     ChatState,
+    RecentAnswer,
+    RecentRead,
+    RecentTurn,
     Relation,
     Retriever,
     TurnUpdate,
     _clean,
     apply_update,
+    attribute_kind,
+    attribute_value,
     record_question,
     record_shown,
 )
 from .dialogue_view import Names, candidate_view, question_why, state_view
 from .models import Lang
+
+if TYPE_CHECKING:  # chat_context.py loads chat_nlu.py (numpy, the prompts): main.py imports it on first use
+    from .chat_context import ContextReading
 
 LIST_SIZE = 10
 RELAX_COUNT_CAP = 100  # "100 or more" is enough to choose what to drop
@@ -55,8 +68,6 @@ MAX_TEXT = 300
 TIER_WEIGHT = 100.0  # eval/crs/run_e1.py TIER_WEIGHT; with soft_tier it only picks the tier, never the order
 RETRIEVER_MODE = os.environ.get("DIALOGUE_RETRIEVER", "tier")
 LOG_ROOT = Path(os.environ.get("DIALOGUE_LOG_ROOT", "data/logs/dialogue"))
-
-Answer = Literal["yes", "no", "no_preference"]
 
 ACTION_WORDS = {
     "ja": {"similar": "「{name}」に似たゲームを求めた", "same_developer": "「{name}」と同じ開発元のゲームを求めた",
@@ -68,6 +79,25 @@ ACTION_WORDS = {
            "confirm_relation": "confirmed the relation to the base game", "clear_budget": "dropped the budget",
            "clear_anchor": "dropped the base game"},
 }
+
+def _update(parsed: TurnUpdate) -> TurnUpdate:
+    """The parser's result (a Parse, which adds `unmatched`) as a plain TurnUpdate."""
+    return TurnUpdate(**parsed.model_dump(include=set(TurnUpdate.model_fields)))
+
+
+def _with_answer(read: RecentRead, answer: "AnswerInput | None") -> RecentRead:
+    """`read` with the effect of a button's answer, which comes after the text: yes puts its key in include (a price
+    band: max_price), no in exclude (min_price), and the key leaves the other side; no preference takes it out."""
+    if answer is None:
+        return read
+    if attribute_kind(answer.key) == "price":
+        if answer.answer == "no_preference":
+            return read
+        price = "max_price" if answer.answer == "yes" else "min_price"
+        return RecentRead(**{**read.model_dump(), price: float(attribute_value(answer.key))})
+    include = [key for key in read.include if key != answer.key] + ([answer.key] if answer.answer == "yes" else [])
+    exclude = [key for key in read.exclude if key != answer.key] + ([answer.key] if answer.answer == "no" else [])
+    return RecentRead(**{**read.model_dump(), "include": include, "exclude": exclude})
 
 
 class AnswerInput(BaseModel):
@@ -95,6 +125,8 @@ class DialogueRequest(BaseModel):
 
 
 Parse = Callable[[str], TurnUpdate]
+# a later message read in context (chat_context.ContextReader.read): (state, question on screen, text, lang)
+Context = Callable[[ChatState, "str | None", str, Lang], "ContextReading"]
 
 
 class DialogueEngine:
@@ -103,7 +135,7 @@ class DialogueEngine:
     def __init__(self, retriever: Retriever, catalog: QuestionCatalog, names: Names,
                  game_info: Callable[[list[str]], dict[str, dict]], parse: Parse | None,
                  mode: str = RETRIEVER_MODE, log_root: Path | None = LOG_ROOT,
-                 explainer: Explainer | None = None) -> None:
+                 explainer: Explainer | None = None, context: Context | None = None) -> None:
         self.retriever = retriever
         self.catalog = catalog
         self.questioner = EntropyQuestioner(catalog)
@@ -113,20 +145,12 @@ class DialogueEngine:
         self.mode = mode
         self.log_root = log_root
         self.explainer = explainer
+        self.context = context
 
-    def updates(self, request: DialogueRequest, state: ChatState) -> tuple[list[TurnUpdate], dict]:
-        """The request's state updates, free text first so that a button in the same request wins, and what the
-        parser understood (for the screen)."""
+    def button_updates(self, request: DialogueRequest, state: ChatState) -> list[TurnUpdate]:
+        """The request's button updates, which come after its text so that a button wins: the answer to the
+        question, then the tentative keys the user confirmed and the keys the user took off."""
         updates: list[TurnUpdate] = []
-        understood: dict = {"text": None, "unmatched": []}
-        text = (request.text or "").strip()
-        if text:
-            if self.parse is None:
-                raise ParserUnavailable()
-            parsed = self.parse(text)
-            understood = {"text": text, "unmatched": list(getattr(parsed, "unmatched", []) or []),
-                          "update": TurnUpdate(**parsed.model_dump(include=set(TurnUpdate.model_fields)))}
-            updates.append(understood["update"].model_copy(update={"tentative": True}))
         if request.answer is not None and ATTRIBUTE_KEY.match(request.answer.key):
             key, answer = request.answer.key, request.answer.answer
             updates.append(TurnUpdate(include=[key]) if answer == "yes"
@@ -138,7 +162,7 @@ class DialogueEngine:
         remove = _clean(request.remove, ATTRIBUTE_KEY, 30)
         if remove:
             updates.append(TurnUpdate(no_preference=remove))
-        return updates, understood
+        return updates
 
     def apply(self, state: ChatState, request: DialogueRequest, updates: list[TurnUpdate]) -> ChatState:
         turn = state.turn + 1
@@ -189,39 +213,67 @@ class DialogueEngine:
         start = time.perf_counter()
         dialogue_id = request.dialogue_id or uuid.uuid4().hex
         before = request.state or ChatState()
-        updates, understood = self.updates(request, before)
-        state = self.apply(before, request, updates)
+        text = (request.text or "").strip()
+        lang = request.lang
+        button = request.answer if request.answer is not None and ATTRIBUTE_KEY.match(request.answer.key) else None
+        # an older screen sends a button with the text it split it from: the button is the answer, and the text does
+        # not answer the same question again
+        pending = before.pending if button is None or button.key != before.pending else None
+        parsed: TurnUpdate | None = None
+        reading: ContextReading | None = None
+        unmatched: list[str] = []
+        base = before
+        if text and (before.recent or before.pending):  # a later message: read with the conversation in view
+            if self.context is None:
+                raise ParserUnavailable()
+            reading = self.context(before, pending, text, lang)
+            base, unmatched = reading.state, list(reading.unmatched)
+            updates = self.button_updates(request, before)
+        elif text:  # a first message (or an older client's state): the parser alone
+            if self.parse is None:
+                raise ParserUnavailable()
+            result = self.parse(text)
+            unmatched = list(getattr(result, "unmatched", []) or [])
+            parsed = _update(result)
+            updates = [parsed.model_copy(update={"tentative": True})] + self.button_updates(request, before)
+        else:
+            updates = self.button_updates(request, before)
+        state = self.apply(base, request, updates)
         shown = self.retriever.retrieve(state, LIST_SIZE)
         after = record_shown(state, [candidate.appid for candidate in shown])
         pool: list[Candidate] = self.retriever.retrieve(after, POOL_SIZE) if shown else []
-        question = self.questioner.choose(after, pool) if pool else None
+        if reading is not None and reading.fallback is not None and pending:
+            question = pending  # the message could not be read: the question on screen is asked again
+        else:
+            question = self.questioner.choose(after, pool) if pool else None
         entropy = entropy_table(after, pool, self.catalog) if question else {}
         if question is not None:
             after = record_question(after, question)
+        after = after.model_copy(update={"pending": question})
+        if text or button is not None:  # the turns the next message is read with (not those of other buttons)
+            if reading is not None:
+                read = reading.read
+            elif parsed is not None:
+                read = RecentRead(include=parsed.include, exclude=parsed.exclude, anchors=parsed.anchors,
+                                  relation=parsed.relation, max_price=parsed.max_price)
+            else:
+                read = RecentRead()
+            answered = RecentAnswer(key=button.key, answer=button.answer) if button is not None \
+                else reading.answered if reading is not None else None
+            entry = RecentTurn(user=text or None, button=answered, read=_with_answer(read, button), asked=question)
+            after = after.model_copy(update={"recent": (list(before.recent) + [entry])[-MAX_RECENT:]})
         relax = self.relaxations(state) if not shown else []
         seconds = time.perf_counter() - start
 
-        lang = request.lang
         info = self.game_info([candidate.appid for candidate in shown])
         views = [candidate_view(c, state, self.catalog, self.names, info, lang) for c in shown]
-        parsed_update: TurnUpdate | None = understood.get("update")
         response = {
             "dialogue_id": dialogue_id,
             "retriever": self.mode,
             "state": after.model_dump(),
             "turn": {
                 "turn": state.turn,
-                "user": {
-                    "text": understood["text"],
-                    "include": [self.names.attribute(k, lang) for k in (parsed_update.include if parsed_update else [])],
-                    "exclude": [self.names.attribute(k, lang) for k in (parsed_update.exclude if parsed_update else [])],
-                    "anchors": [self.names.game(a) for a in (parsed_update.anchors if parsed_update else [])],
-                    "relation": parsed_update.relation if parsed_update else None,
-                    "max_price": parsed_update.max_price if parsed_update else None,
-                    "unmatched": understood["unmatched"],
-                    "answer": ({"question": self.names.attribute(request.answer.key, lang),
-                                "answer": request.answer.answer} if request.answer else None),
-                },
+                "user": self.user_view(before, text, parsed, reading, button, pending, unmatched, lang),
                 "state": state_view(state, self.names, lang),
                 "candidates": views,
                 "question": self.names.attribute(question, lang) if question else None,
@@ -241,15 +293,64 @@ class DialogueEngine:
             capped = len(pool) >= POOL_SIZE
             lines = turn_facts(response["turn"], self.action_lines(request, lang), lang,
                                POOL_SIZE if capped else len(appids), fully_met if state.tentative else None, capped)
-            written = self.explainer.respond(views, lines, lang)
+            written = self.explainer.respond(views, lines, lang, unmatched,
+                                             [item["label"] for item in response["turn"]["state"]["exclude"]])
             explanations = written["explanations"]
             response["turn"]["reply"] = written["reply"]
         explain_seconds = time.perf_counter() - explain_start
         for view in views:
             view["explanation"] = explanations.get(view["appid"])
+        context = None
+        if reading is not None:
+            context = {"path": reading.info.get("path", "review"), "meaning": reading.info.get("meaning"),
+                       "raw": reading.info.get("raw"), "links": reading.info.get("links"), "changes": reading.changes,
+                       "unmatched": reading.unmatched, "fallback": reading.fallback,
+                       "prompt_chars": reading.info.get("prompt_chars"), "calls": reading.info.get("calls", [])}
+        elif text:
+            context = {"path": "first", "unmatched": unmatched}
         self.log(dialogue_id, request, before, state, shown, len(pool), question, seconds, relax,
-                 explanations, explain_seconds, response["turn"]["reply"])
+                 explanations, explain_seconds, response["turn"]["reply"], context)
         return response
+
+    def user_view(self, before: ChatState, text: str, parsed: TurnUpdate | None, reading: "ContextReading | None",
+                  button: "AnswerInput | None", pending: str | None, unmatched: list[str], lang: Lang) -> dict:
+        """The response's turn.user: what the turn read from the text and did with it (app/web/src/types/dialogue.ts
+        UserTurn, and turn_facts for the reply). A first message gives what the parser read. A later one gives in
+        include / exclude / anchors and the prices what it added (new conditions, the keys it turned round, the
+        amounts it stated), its answer to the question in `answer` (typed), and what it took back apart: removed,
+        reversed (with the side each is on now), dropped_anchors, cleared_budget. `unanswered` is the question on
+        screen when the message did not answer it, `fallback` whether it could not be read (nothing changed)."""
+        attribute = lambda key: self.names.attribute(key, lang)  # noqa: E731
+        user = {"text": text or None, "include": [], "exclude": [], "anchors": [], "relation": None, "max_price": None,
+                "min_price": None, "unmatched": unmatched, "removed": [], "reversed": [], "dropped_anchors": [],
+                "cleared_budget": False, "answer": None, "unanswered": None, "fallback": False}
+        if parsed is not None:
+            user.update(include=[attribute(k) for k in parsed.include], exclude=[attribute(k) for k in parsed.exclude],
+                        anchors=[self.names.game(a) for a in parsed.anchors], relation=parsed.relation,
+                        max_price=parsed.max_price)
+        elif reading is not None and reading.fallback is not None:
+            user["fallback"] = True
+        elif reading is not None:
+            changes = reading.changes
+            added, turned = changes["added"], changes["reversed"]
+            # a key turned round is usually also a new mention (the review restates it on its new side): once
+            include = dict.fromkeys(added["include"] + [k for k in turned if k in before.exclude])
+            exclude = dict.fromkeys(added["exclude"] + [k for k in turned if k in before.include])
+            user.update(
+                include=[attribute(k) for k in include], exclude=[attribute(k) for k in exclude],
+                anchors=[self.names.game(a) for a in added["anchors"]], relation=changes.get("relation"),
+                max_price=changes["max_price"], min_price=changes["min_price"],
+                removed=[attribute(k) for k in changes["removed"]],
+                reversed=[{**attribute(k), "now": "include" if k in before.exclude else "exclude"} for k in turned],
+                dropped_anchors=[self.names.game(a) for a in changes["dropped_anchors"]],
+                cleared_budget=bool(changes["cleared"]),
+                unanswered=attribute(pending) if pending and reading.answered is None else None)
+        if button is not None:
+            user["answer"] = {"question": attribute(button.key), "answer": button.answer, "typed": False}
+        elif reading is not None and reading.answered is not None:
+            user["answer"] = {"question": attribute(reading.answered.key), "answer": reading.answered.answer,
+                              "typed": True}
+        return user
 
     def action_lines(self, request: DialogueRequest, lang: Lang) -> list[str]:
         """The user's button actions of this request in words, for the reply (the response does not carry them)."""
@@ -267,9 +368,12 @@ class DialogueEngine:
     def log(self, dialogue_id: str, request: DialogueRequest, before: ChatState, state: ChatState,
             shown: list[Candidate], pool_size: int, question: str | None, seconds: float,
             relax: list[dict] | None = None, explanations: dict | None = None,
-            explain_seconds: float = 0.0, reply: dict | None = None) -> None:
+            explain_seconds: float = 0.0, reply: dict | None = None, context: dict | None = None) -> None:
         """One JSON line per turn, to see later how often G-tier falls back to a lower tier on real input, and
-        what the LLM wrote as reasons from which facts (for E4)."""
+        what the LLM wrote as reasons from which facts (for E4). `context` is how the text was read (None without
+        text): path "first" (the parser), "review" or "fallback" (chat_context.py), and for those two the review's
+        meaning, its raw output, the links, the changes, the unread words, why it fell back, the prompt's length
+        and each LLM call's timings, enough to replay the reading without the LLM."""
         if self.log_root is None:
             return
         now = datetime.now(timezone.utc)
@@ -290,6 +394,7 @@ class DialogueEngine:
             "explanations": explanations or {},
             "reply": reply,
             "explain_seconds": round(explain_seconds, 3),
+            "context": context,
         }
         path = self.log_root / f"{now:%Y-%m-%d}.jsonl"
         try:
@@ -301,4 +406,4 @@ class DialogueEngine:
 
 
 class ParserUnavailable(Exception):
-    """Free text came in, but the parser (Ollama) could not be loaded."""
+    """Free text came in, but the parser (Ollama) could not be loaded, or no reader of later messages was given."""

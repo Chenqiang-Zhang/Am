@@ -88,15 +88,31 @@ export interface DialogueCandidate {
   explanation?: Explanation | null;
 }
 
+// What the server read from the user's message, or did with it. From the second message on, the server reads the
+// text with the question on screen and the last turns in view. include, exclude, anchors and the prices are then
+// what the message added; an answer to the question is in `answer` (typed: true), and what the message took back
+// in removed, reversed, dropped_anchors and cleared_budget.
 export interface UserTurn {
-  text?: string | null; // live dialogues: what the user typed (include etc. are what the parser read from it)
+  text?: string | null; // live dialogues: what the user typed (include etc. are what was read from it)
   max_price?: number | null;
+  min_price?: number | null; // a lower bound the message named
   unmatched?: string[]; // words the parser could not link to the graph
   include: Attribute[];
   exclude: Attribute[];
   anchors: GameRef[];
   relation: Relation | null;
-  answer?: { question: Attribute; answer: Answer | null }; // the reply to the previous turn's question
+  removed?: Attribute[]; // conditions dropped as the message said
+  reversed?: ReversedAttribute[]; // conditions the message turned from wanted to avoided, or back
+  dropped_anchors?: GameRef[]; // reference games dropped as the message said
+  cleared_budget?: boolean; // the message dropped the budget
+  // the reply to the previous turn's question: its button, or the message read as one (typed)
+  answer?: { question: Attribute; answer: Answer | null; typed?: boolean } | null;
+  unanswered?: Attribute | null; // a question was pending and the message did not answer it
+  fallback?: boolean; // the server could not read the message; the conditions are unchanged
+}
+
+export interface ReversedAttribute extends Attribute {
+  now: "include" | "exclude"; // the side it is on after the turn
 }
 
 // Why the questioner picked this attribute: it splits the candidate pool most evenly (highest entropy,
@@ -149,9 +165,17 @@ export interface RecordedDialogue {
 // POST /dialogue/turn. The browser keeps `state` (graph IDs, opaque to the screen) and sends it back each turn.
 export type CardActionKind = "similar" | "same_developer" | "reject";
 
+// The server's state (app/api/chat_state.py, ChatState), sent back as it came: the screen reads none of it (it shows
+// the turn's `state` view). Named here are the fields the server reads the next message with.
+export interface ServerState {
+  pending?: string | null; // the question on screen after this response (an attribute key); null when none
+  recent?: unknown[]; // the last few turns: what the user said, what was read from it and what was asked
+  [field: string]: unknown;
+}
+
 export interface DialogueTurnRequest {
   dialogue_id?: string;
-  state?: unknown;
+  state?: ServerState;
   text?: string;
   answer?: { key: string; answer: Answer };
   confirm?: string[];
@@ -166,6 +190,6 @@ export interface DialogueTurnRequest {
 export interface DialogueTurnResponse {
   dialogue_id: string;
   retriever: "tier" | "hard";
-  state: unknown;
+  state: ServerState;
   turn: DialogueTurn;
 }

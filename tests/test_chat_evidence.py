@@ -1,6 +1,8 @@
 import json
 
-from app.api.chat_evidence import MAX_ANCHOR_TAGS, Explainer, facts
+import pytest
+
+from app.api.chat_evidence import MAX_ANCHOR_TAGS, Explainer, facts, misstates, says_none_fit
 from app.api.chat_state import ChatState
 from app.api.dialogue import DialogueEngine, DialogueRequest
 from app.api.dialogue_view import Names
@@ -169,3 +171,148 @@ def test_respond_writes_the_reply_and_the_reasons_with_the_prompt_e4_measured():
     assert Explainer(FakeComplete({"intro": "x", "ask": ""})).respond([], ["合うゲーム：0件"])["reply"] == \
         {"intro": "x", "ask": None}
     assert Explainer(FakeComplete(OSError())).respond([], []) == {"reply": None, "explanations": {}}
+
+
+def test_turn_facts_say_what_a_later_message_took_back_turned_round_and_answered():
+    from app.api.chat_evidence import REPLY_PROMPT, turn_facts
+
+    tag = lambda key, label: {"key": key, "kind": "tag", "label": label}  # noqa: E731
+    user = {**TURN["user"], "text": "ゾンビはやっぱり平気、協力はなしで", "include": [tag("tag:zombies", "ゾンビ")],
+            "unmatched": [], "removed": [tag("tag:horror", "ホラー")],
+            "reversed": [{**tag("tag:zombies", "ゾンビ"), "now": "include"}, {**tag("tag:co_op", "協力プレイ"), "now": "exclude"}],
+            "dropped_anchors": [{"appid": "400", "name": "Portal"}], "cleared_budget": True, "min_price": 5.0,
+            "answer": {"question": tag("tag:multiplayer", "マルチプレイ"), "answer": "no", "typed": True}}
+    turn = {**TURN, "user": user, "state": {**TURN["state"], "max_price": None, "min_price": 5.0}}
+    lines = turn_facts(turn, [], "ja", total=53)
+    assert lines[:9] == [
+        "ユーザの発言：「ゾンビはやっぱり平気、協力はなしで」", "ユーザの言葉に合わせて条件から外した：ホラー（いまは条件にしていない）",
+        "避ける条件から欲しい条件に変えた：ゾンビ", "欲しい条件から避ける条件に変えた：協力プレイ", "基準のゲームから外した：Portal",
+        "予算の条件を外した", "読み取った欲しい条件：ゾンビ", "読み取った予算：$5 より上",
+        "ユーザの答え（文章から読んだ）：「マルチプレイ」→ いいえ"]
+    assert "いまの予算：$5 より上" in lines and not any("まで" in line for line in lines if "予算" in line)
+    lines = turn_facts(turn, [], "en", total=53)
+    assert lines[1:9] == [
+        "Dropped from the conditions as the user said: ホラー (no longer conditions)",
+        "Changed from avoided to wanted: ゾンビ", "Changed from wanted to avoided: 協力プレイ",
+        "No longer searching from: Portal", "Dropped the budget", "Wanted conditions read: ゾンビ",
+        "Budget read: more than $5", 'The user\'s answer (read from text): "マルチプレイ" -> no']
+    assert "Budget now: more than $5" in lines
+    # no answer read to the question on screen; a message that could not be read
+    unanswered = {**TURN["user"], "unanswered": tag("tag:multiplayer", "マルチプレイ")}
+    assert "質問「マルチプレイ」への答えは読み取らなかった" in turn_facts({**TURN, "user": unanswered}, [], "ja")
+    unread = {**TURN["user"], "include": [], "unmatched": [], "fallback": True}
+    assert turn_facts({**TURN, "user": unread}, [], "en")[:2] == [
+        'The user said: "協力プレイのホラー、猫"', "Could not read this message; the conditions are unchanged"]
+    for words in ("「条件から外した」", "「答えは読み取らなかった」", "「うまく読み取れなかった」"):
+        assert words in REPLY_PROMPT["ja"]
+    for words in ("dropped or changed", "no answer to the question was read", "could not be read"):
+        assert words in REPLY_PROMPT["en"]
+    assert "読み違え" not in REPLY_PROMPT["ja"] and "misread" not in REPLY_PROMPT["en"]
+
+
+@pytest.mark.parametrize("intro", [
+    "承知いたしました。避けるべき条件は 2D です。今回は合うゲームが見つかりませんでした。", "条件に合うゲームはありませんでした。",
+    "合うゲームは０件です。", "該当するゲームはございません。", "条件に合うものはありません。", "I couldn't find any games.",
+    "No games fit these conditions.", "Sorry, none of them match.",
+])
+def test_says_none_fit(intro):
+    assert says_none_fit(intro)
+
+
+@pytest.mark.parametrize("intro", [
+    "2D は条件から外しました。上位10件をご覧ください。", "申し訳ございません、2D は条件から外しました。", "候補は1,000件以上あります。",
+    "「猫」に合うタグは見つかりませんでした。協力プレイのゲームを100件見つけました。", "避けたい条件はありません。候補は50件です。",
+    "I couldn't find a tag for cat. Here are 10 games.", "I've dropped 2D. There are 1000 or more games.",
+    # what the facts say when no game meets every tentative condition (turn_facts "full"), which the prompt asks for
+    "すべての条件に合うゲームは0件でしたが、一部だけ合うゲームを10件見つけました。", "合うゲームは 1000 件以上、一部だけ合うゲームはありません。",
+    "No game meets every condition read from your text, but 10 meet some of them.",
+    # about conditions, or an apology (qwen3.5:9b, on a correction)
+    "新しく読み取れた条件はありませんでした。候補は1000件以上です。", "避けたい条件はありませんでした。",
+    "ご指摘ありがとうございます。申し訳ありませんでした、2D を外しました。",
+])
+def test_says_none_fit_leaves_other_sentences(intro):
+    assert not says_none_fit(intro)
+
+
+def test_a_reply_saying_no_game_fits_is_dropped_while_games_are_shown():
+    complete = FakeComplete({"intro": "承知いたしました。今回は合うゲームが見つかりませんでした。", "ask": "アドベンチャーは欲しいですか？"})
+    # games shown: the screen's template says how many; none shown: the reply is right
+    assert Explainer(complete).respond([candidate()], ["候補のゲーム：1000件以上"])["reply"] is None
+    assert Explainer(complete).respond([], ["合うゲーム：0件"])["reply"] == \
+        {"intro": "承知いたしました。今回は合うゲームが見つかりませんでした。", "ask": "アドベンチャーは欲しいですか？"}
+    assert Explainer(complete).reply(["候補のゲーム：1000件以上"], "ja", shown=10) is None
+
+
+def test_engine_tells_the_reply_what_a_later_message_dropped_and_drops_a_contradicting_reply(tmp_path):
+    from app.api.chat_context import ContextReading
+    from tests.test_dialogue import FakeParse, changes
+
+    def complete(messages, schema):
+        complete.facts = messages[1]["content"]
+        return {"intro": "Action を避けます。合うゲームは見つかりませんでした。", "ask": "協力プレイは欲しいですか？"}
+
+    def context(state, pending, text, lang):
+        after = state.model_copy(update={"exclude": [], "asked": state.asked + ["tag:action"]})
+        return ContextReading(state=after, changes=changes(removed=["tag:action"]))
+
+    engine = DialogueEngine(FakeRetriever(), CATALOG, Names(NamesReader(), tag_names_ja=tmp_path / "none.json"),
+                            lambda appids: {}, lambda text: FakeParse(), mode="tier", log_root=None,
+                            explainer=Explainer(complete, top=0), context=context)
+    state = ChatState(exclude=["tag:action"], turn=1, pending="tag:co_op",
+                      recent=[{"user": "動きの速いのは苦手", "read": {"exclude": ["tag:action"]}, "asked": "tag:co_op"}])
+    response = engine.turn(DialogueRequest(state=state, text="苦手とは言ってないけど？"))
+    assert "- ユーザの言葉に合わせて条件から外した：Action（いまは条件にしていない）" in complete.facts
+    assert "- 質問「Co-op」への答えは読み取らなかった" in complete.facts and "いまの避けたい条件" not in complete.facts
+    assert response["turn"]["candidates"] and response["turn"]["reply"] is None
+
+
+@pytest.mark.parametrize("intro, unread, avoided", [
+    # qwen3.5:9b's replies, with the turn's unread words and avoided conditions
+    ("3D ゲームが苦手なことを承知いたしました。条件に合うゲームは 1000 件以上あります。", ["3Dゲーム"], []),
+    ("3D ゲームが苦手という点をお伝えいただき、ありがとうございます。", ["3Dゲーム"], []),
+    ("苦手なジャンルは承知しました。条件に合うゲームは 1000 件以上あります。", ["苦手"], []),
+    ("3D が苦手な点と、読み取れなかった言葉を受け取りました。条件に合うゲームは 1000 件以上あります。", ["3D"], ["2D"]),
+    ("猫が出てくるパズルをお探しですね。", ["猫"], []),
+    ("3D が苦手というお話を伺いました。", ["3D"], ["2D"]),
+    ("I understand you dislike 3D games. There are over 1000 games.", ["3D games"], []),
+    # an avoided condition as one sought
+    ("2D のゲームで 1000 件以上見つかりました。", [], ["2D"]), ("2D の条件で絞り込みました。", [], ["2D"]),
+])
+def test_misstates(intro, unread, avoided):
+    assert misstates(intro, unread, avoided)
+
+
+@pytest.mark.parametrize("intro, unread, avoided", [
+    ("苦手なジャンルや 3D ゲームは読み取れませんでした。条件に合うゲームは 1000 件以上あります。", ["苦手", "3Dゲーム"], []),
+    ("2D の条件を外しました。読み取れなかった言葉は、3D や 3D ゲームです。合うゲームは 1000 件以上あります。", ["3D", "3Dゲーム"], []),
+    ("「3Dゲーム」は条件にできませんでした。合うゲームは1000件以上あります。", ["3Dゲーム"], []),
+    ("「猫」に合うタグはありませんでしたが、パズルは承知しました。", ["猫"], []),
+    ("3D は条件として読み取れませんでしたので、2D のみを避ける設定で探します。", ["3D"], ["2D"]),
+    ("I noted that you can't play 3D games, though I couldn't read '3D' or '3Dゲーム' so those words aren't used as "
+     "conditions.", ["3D", "3Dゲーム"], []),
+    ("2D を避けたゲームが 1000 件見つかりました。", [], ["2D"]), ("2D 以外のゲームを探します。", [], ["2D"]),
+    ("協力プレイできるホラーゲームを 63 件見つけました。", [], ["アクション"]),
+    ("3D ゲームが苦手なことを承知いたしました。", [], []),  # read, so not in unread
+])
+def test_misstates_leaves_other_replies(intro, unread, avoided):
+    assert not misstates(intro, unread, avoided)
+
+
+def test_engine_drops_a_reply_that_takes_in_a_word_it_could_not_read(tmp_path):
+    from tests.test_dialogue import FakeParse
+
+    def complete(messages, schema):
+        complete.facts = messages[1]["content"]
+        return {"intro": "3D ゲームが苦手なことを承知いたしました。", "ask": "予算は 10 ドル以内でよろしいでしょうか？"}
+
+    engine = DialogueEngine(FakeRetriever(), CATALOG, Names(NamesReader(), tag_names_ja=tmp_path / "none.json"),
+                            lambda appids: {}, lambda text: FakeParse(unmatched=["3Dゲーム"]), mode="tier", log_root=None,
+                            explainer=Explainer(complete, top=0))
+    response = engine.turn(DialogueRequest(text="3Dゲームはどうも苦手でね"))
+    assert "- 読み取れなかった言葉：3Dゲーム" in complete.facts
+    assert response["turn"]["candidates"] and response["turn"]["reply"] is None
+    assert response["turn"]["user"]["unmatched"] == ["3Dゲーム"]  # the screen says it could not read it
+    complete_ok = lambda messages, schema: {"intro": "「3Dゲーム」は条件にできませんでした。", "ask": ""}
+    engine.explainer = Explainer(complete_ok, top=0)
+    assert engine.turn(DialogueRequest(text="3Dゲームはどうも苦手でね"))["turn"]["reply"] == \
+        {"intro": "「3Dゲーム」は条件にできませんでした。", "ask": None}
