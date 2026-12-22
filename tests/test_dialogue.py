@@ -407,6 +407,7 @@ def test_the_response_says_what_a_later_message_took_back_turned_round_and_answe
 
 def test_the_log_says_how_the_text_was_read(tmp_path):
     info = {"path": "review", "meaning": "m", "raw": {"q": "unanswered"}, "links": [], "prompt_chars": 1234,
+            "confirm": {"c0": {"wants": "no"}},
             "calls": [{"model": "x", "seconds": 1.0}]}
 
     def reading(state, pending, text):
@@ -420,7 +421,7 @@ def test_the_log_says_how_the_text_was_read(tmp_path):
     log = [json.loads(line) for line in next(tmp_path.glob("*.jsonl")).open()]
     assert log[0]["context"] == {"path": "first", "unmatched": ["夜に"]}
     assert log[1]["context"] == {"path": "review", "meaning": "m", "raw": {"q": "unanswered"}, "links": [],
-                                 "changes": changes(), "unmatched": ["夜中"], "fallback": None, "prompt_chars": 1234,
+                                 "confirm": {"c0": {"wants": "no"}}, "confirm_failed": None, "changes": changes(), "unmatched": ["夜中"], "fallback": None, "prompt_chars": 1234,
                                  "calls": [{"model": "x", "seconds": 1.0}]}
     assert log[2]["context"] is None and "correction" not in log[2]
 
@@ -430,6 +431,8 @@ def test_a_pushback_on_the_first_reading_takes_it_back_through_the_review(tmp_pa
 
     def complete(messages, schema):
         seen.append(messages)
+        if "meaning" not in schema["properties"]:  # the second look at c0
+            return {"c0": {"dislike_words": "", "dislikes": "no", "withdraw_words": "怖いのとは言ってないよ", "wants": "no"}}
         return {"meaning": "怖いものとは言っていない", "c0": "drop", "q": "unanswered", "mentions": [], "relation": None,
                 "max_price": None, "min_price": None, "currency": None}
 

@@ -66,12 +66,19 @@ class Linker:
                 "links": self.links, "others": self.others}
 
 
-def read(state, message, pending=None, links=(), others=(), lang="ja", **raw):
-    """The reading of `message` when the review writes `raw` (a ledger item it leaves out stays as it is)."""
+def looks(dislike="", withdraw="", wants="no"):
+    """The second look's answer about one tag."""
+    return {"dislike_words": dislike, "dislikes": "yes" if dislike else "no", "withdraw_words": withdraw, "wants": wants}
+
+
+def read(state, message, pending=None, links=(), others=(), lang="ja", confirm=None, **raw):
+    """The reading of `message` when the review writes `raw` (a ledger item it leaves out stays as it is) and the
+    second look `confirm` (without it, the second look fails)."""
     review = {"meaning": "", "mentions": [], "relation": None, "max_price": None, "min_price": None, "currency": None,
               **({"q": "unanswered"} if pending else {}), **raw}
-    return cc.ContextReader(Linker(links, others), NAMES, lambda messages, schema: review).read(state, pending, message,
-                                                                                               lang)
+    return cc.ContextReader(Linker(links, others), NAMES,
+                            lambda messages, schema: review if "meaning" in schema["properties"] else confirm or {}
+                            ).read(state, pending, message, lang)
 
 
 # ---- the words of a message ----
@@ -118,21 +125,17 @@ def test_the_ledger_numbers_the_conditions_in_order_with_the_turn_each_came_from
         ("c4", "max_price", 10.0, "予算: $10 以下（[3]の発言「それで大丈夫」を質問への答えとして）"),
         ("c5", "min_price", 2.0, "予算: $2 より上")]
     assert items[0].labels == ["パズル", "Puzzle"] and items[3].labels == ["Portal"]
-    assert not any(item.latest for item in items)  # the last typed message only answered the question
     english = cc.ledger(state, NAMES, "en", history(state))
     assert english[0].text == "「Puzzle」いま: 欲しい" + said  # the prompt stays Japanese
 
 
-def test_the_ledger_marks_the_last_messages_reading_but_not_its_answer():
+def test_the_ledger_tells_a_reading_from_an_answer():
     state = ChatState(include=["tag:co_op", "tag:horror"], recent=[
         turn("友達と一緒にできるやつ", {"include": ["tag:co_op"]}, asked="tag:horror"),
         turn("怖いのもいける", {"include": ["tag:horror"]}, {"key": "tag:horror", "answer": "yes"}, asked="tag:puzzle")])
     items = cc.ledger(state, NAMES, "ja", history(state))
     assert items[0].text == "「協力プレイ」いま: 欲しい（[1]の発言「友達と一緒にできるやつ」から）"
     assert items[1].text == "「ホラー」いま: 欲しい（[2]の発言「怖いのもいける」を質問への答えとして）"
-    assert not items[0].latest and not items[1].latest
-    state = ChatState(include=["tag:co_op"], recent=[turn("友達と一緒にできるやつ", {"include": ["tag:co_op"]})])
-    assert cc.ledger(state, NAMES, "ja", history(state))[0].latest
 
 
 def test_the_context_shows_the_turns_the_ledger_the_question_and_the_message():
@@ -181,6 +184,24 @@ def test_the_prompt_is_the_measured_one():
     assert hashlib.sha256(cc.REVIEW_PROMPT.encode()).hexdigest() == \
         "2a59fc23300b3e7c752d52b2b76f61549f46ddfaceea66deb433bf866253f1b7"
     assert cc.REVIEW_PROMPT.index("\nq_words: ") < cc.REVIEW_PROMPT.index("\nq: ")  # the words before the answer
+    assert len(cc.CONFIRM_PROMPT) == 1291
+    assert hashlib.sha256(cc.CONFIRM_PROMPT.encode()).hexdigest() == \
+        "49b4e3b5b668d78be95be4df1f6256663bdcca9b8f179137efd9beda30fc9fbe"
+
+
+def test_the_second_look_shows_what_the_user_said_and_only_the_doubtful_conditions():
+    state = ChatState(include=["tag:puzzle", "tag:horror"], max_price=5, recent=[
+        turn("パズルっぽいの", {"include": ["tag:puzzle"]}, asked="tag:horror"),
+        turn(None, {"include": ["tag:horror"]}, {"key": "tag:horror", "answer": "yes"}, asked="price:5"),
+        turn("それで", {"max_price": 5}, {"key": "price:5", "answer": "yes"}, asked="tag:cute")])
+    items = cc.ledger(state, NAMES, "ja", history(state))
+    text = cc.confirm_text(history(state), items[1:], "ホラーじゃなくていいかな", NAMES, "ja")
+    assert "ユーザ: 「パズルっぽいの」" in text and "ユーザ（最新の発言）: 「ホラーじゃなくていいかな」" in text
+    assert "c0" not in text and "\nc1: 「ホラー」\nc2: " in text and "いま:" not in text
+    schema = cc.confirm_schema(items[1:])
+    assert schema["required"] == ["c1", "c2"]
+    assert schema["properties"]["c1"]["required"] == ["dislike_words", "dislikes", "withdraw_words", "wants"]
+    assert schema["properties"]["c2"]["required"] == ["withdraw_words", "wants"]
 
 
 def test_the_schema_has_a_closed_choice_for_each_condition_with_its_present_status_first():
@@ -231,48 +252,103 @@ TWO_MESSAGES = ChatState(include=["tag:puzzle"], exclude=["tag:horror"], recent=
     turn("怖いのはだめ", {"exclude": ["tag:horror"]}, {"key": "tag:horror", "answer": "no"}, asked="tag:cute")])
 
 
-def test_a_condition_the_message_names_is_dropped_and_not_asked_again():
-    reading = read(TWO_MESSAGES, "パズルじゃなくてもいいかも", pending="tag:cute", c0="drop")
+def test_a_condition_the_user_takes_back_is_dropped_and_not_asked_again():
+    reading = read(TWO_MESSAGES, "パズルじゃなくてもいいかも", pending="tag:cute", c0="drop",
+                   confirm={"c0": looks(withdraw="パズルじゃなくてもいいかも")})
     assert reading.state.include == [] and "tag:puzzle" in reading.state.asked
     assert reading.changes["removed"] == ["tag:puzzle"] and reading.changes["vetoed"] == []
     assert reading.state.turn == TWO_MESSAGES.turn  # DialogueEngine.apply counts the turn
 
 
-def test_a_drop_of_an_older_condition_the_message_does_not_name_is_vetoed():
-    reading = read(TWO_MESSAGES, "うーん、どうしようかな", pending="tag:cute", c0="drop")
-    assert reading.state == TWO_MESSAGES and reading.changes["vetoed"] == ["c0"]
+def test_a_change_of_mind_need_not_name_the_condition_it_rules_out():
+    reading = read(TWO_MESSAGES, "やっぱり思いっきり走り回りたい", pending="tag:cute", c0="drop",
+                   confirm={"c0": looks(withdraw="思いっきり走り回りたい")})
+    assert reading.state.include == [] and reading.changes["removed"] == ["tag:puzzle"]
 
 
-MISREAD = ChatState(include=["tag:puzzle", "tag:2d"], tentative=["tag:2d"], recent=[
-    turn("パズルっぽいの", {"include": ["tag:puzzle"]}, asked="tag:horror"),
-    turn("立体的なのがいい", {"include": ["tag:2d"]}, asked="tag:cute")])
+def test_a_drop_the_second_look_does_not_confirm_is_vetoed():
+    for confirm in ({"c0": looks(wants="yes")}, {"c0": looks()},  # still wanted; no words for it
+                    {"c0": looks(withdraw="アクションがいい")}):  # words that nobody said
+        reading = read(TWO_MESSAGES, "うーん、どうしようかな", pending="tag:cute", c0="drop", confirm=confirm)
+        assert reading.state == TWO_MESSAGES and reading.changes["vetoed"] == ["c0"]
 
 
-def test_a_pushback_that_names_nothing_drops_only_what_the_last_message_was_read_as():
-    reading = read(MISREAD, "え、なんで？", pending="tag:cute", c0="drop", c1="drop")
-    assert reading.changes["removed"] == ["tag:2d"] and reading.changes["vetoed"] == ["c0"]
-    assert reading.state.include == ["tag:puzzle"]
+def test_an_earlier_message_shows_a_withdrawal_only_when_this_one_answers_nothing():
+    earlier = {"c0": looks(withdraw="怖いのはだめ")}
+    reading = read(TWO_MESSAGES, "え、それ関係ある？", pending="tag:cute", c0="drop", confirm=earlier)
+    assert reading.changes["removed"] == ["tag:puzzle"]
+    reading = read(TWO_MESSAGES, "結構好きかも", pending="tag:cute", c0="drop", q="want", q_words="結構好きかも", confirm=earlier)
+    assert reading.changes["vetoed"] == ["c0"] and reading.state.include == ["tag:puzzle", "tag:cute"]
+    reading = read(TWO_MESSAGES, "結構好きかも", pending="tag:cute", c1="drop", q="want", q_words="結構好きかも",
+                   confirm={"c1": looks(wants="yes")})  # nor does an exclusion go
+    assert reading.changes["vetoed"] == ["c1"] and reading.state.exclude == ["tag:horror"]
 
 
-def test_a_pushback_drops_nothing_unnamed_when_it_answers_or_brings_something_of_its_own():
-    reading = read(MISREAD, "え、なんで？かわいいのは好きだけど", pending="tag:cute", c1="drop", q="want")
-    assert reading.changes["vetoed"] == ["c1"] and "tag:2d" in reading.state.include
-    reading = read(MISREAD, "え、なんで？レースがいいのに", pending="tag:cute", c1="drop", links=[link("レース", ["tag:racing"])])
-    assert reading.changes["vetoed"] == ["c1"] and reading.state.include == ["tag:puzzle", "tag:2d", "tag:racing"]
+def test_a_quote_is_the_text_as_written_or_nearly():
+    assert cc.quoted("10 ドルだと、安い", "うーん10ドルだと安いかな") and not cc.quoted("", "うーん")
+    assert cc.quoted("金に糸目を付けない", "ボーナス出たし、金に糸目はつけない")
+    assert not cc.quoted("マルチプレイ縛りはなしで", "こだわりはないかな、それと乗り物が動くのが楽しい")
+
+
+def test_the_words_that_answer_the_question_take_nothing_else_back():
+    reading = read(TWO_MESSAGES, "かわいさはどうでもいいよ", pending="tag:cute", c0="drop", q="either",
+                   q_words="かわいさはどうでもいいよ", confirm={"c0": looks(withdraw="かわいさはどうでもいいよ")})
+    assert reading.changes["vetoed"] == ["c0"] and reading.state.include == ["tag:puzzle"]
+    state = TWO_MESSAGES
+    reading = read(state, "お金は気にしない", pending="price:10", c0="drop", q="either", q_words="",
+                   confirm={"c0": looks(withdraw="お金は気にしない")})  # the review gave the answer without its words
+    assert reading.changes["vetoed"] == ["c0"] and reading.state.include == ["tag:puzzle"]
+
+
+def test_when_the_second_look_fails_only_what_the_message_names_goes():
+    reading = read(TWO_MESSAGES, "パズルはもういいや", pending="tag:cute", c0="drop", c1="want")
+    assert reading.changes["removed"] == ["tag:puzzle"] and reading.changes["vetoed"] == ["c1"]
+    assert reading.info["confirm_failed"] == "invalid output" and reading.fallback is None
+
+    def complete(messages, schema):
+        if "meaning" in schema["properties"]:
+            return {"meaning": "", "c0": "avoid", "q": "unanswered", "mentions": []}
+        raise TimeoutError("timed out")
+
+    reading = cc.ContextReader(Linker(), NAMES, complete).read(TWO_MESSAGES, "tag:cute", "うーん", "ja")
+    assert reading.state == TWO_MESSAGES and reading.info["confirm_failed"] == repr(TimeoutError("timed out"))
+    assert cc.TIMINGS.get() is None
 
 
 ONE_WANTED = ChatState(include=["tag:horror"], recent=[turn("ホラーで", {"include": ["tag:horror"]}, asked="tag:cute")])
 
 
-def test_turning_a_condition_round_needs_the_message_to_state_its_new_side():
-    reading = read(ONE_WANTED, "ホラーはやめとく", pending="tag:cute", c0="avoid")
-    assert reading.changes["reversed"] == [] and reading.changes["removed"] == ["tag:horror"]
-    assert reading.state.include == [] and reading.state.exclude == []
-    reading = read(ONE_WANTED, "ホラーはやめとく", pending="tag:cute", c0="avoid",
-                   links=[link("ホラー", ["tag:horror"], "exclude")])
+def test_not_having_asked_for_it_is_no_dislike():
+    message = "ホラーなんて頼んだっけ"  # the review takes it for a dislike
+    for confirm in ({"c0": looks(withdraw=message)}, {"c0": looks("ホラー", message)}):  # its name alone shows none
+        reading = read(ONE_WANTED, message, pending="tag:cute", c0="avoid", confirm=confirm)
+        assert reading.changes["removed"] == ["tag:horror"] and reading.changes["reversed"] == []
+        assert reading.state.include == [] and reading.state.exclude == []
+
+
+def test_a_dislike_in_the_users_own_words_turns_a_wish_round():
+    reading = read(ONE_WANTED, "ホラーは苦手なんだって", pending="tag:cute", c0="avoid",
+                   confirm={"c0": looks("ホラーは苦手")})
     assert reading.changes["reversed"] == ["tag:horror"] and reading.changes["removed"] == []
     assert reading.state.include == [] and reading.state.exclude == ["tag:horror"]
     assert reading.read == RecentRead(exclude=["tag:horror"])
+    misread = ChatState(include=["tag:horror"], recent=[
+        turn("怖いのは夜眠れなくなる", {"include": ["tag:horror"]}, asked="tag:cute")])
+    reading = read(misread, "さっき言ったよね？", pending="tag:cute", c0="avoid",
+                   confirm={"c0": looks("夜眠れなくなる")})  # said in an earlier message
+    assert reading.state.exclude == ["tag:horror"]
+    reading = read(misread, "さっき言ったよね？", pending="tag:cute", c0="avoid",
+                   confirm={"c0": looks("心臓に悪い")})  # said in none
+    assert reading.state == misread
+
+
+def test_a_new_exclusion_goes_only_when_the_second_look_reads_a_wish():
+    links = [link("レース", ["tag:racing"], "exclude")]
+    for answers, exclude in ((looks(withdraw="レースはパス", wants="yes"), []), (looks(wants="yes"), ["tag:racing"]),
+                             (looks("レースはパス"), ["tag:racing"]), (looks(), ["tag:racing"])):
+        reading = read(ONE_WANTED, "レースはパス", pending="tag:cute", links=links, confirm={"n0": answers})
+        assert reading.state.exclude == exclude and reading.state.include == ["tag:horror"]
+    assert read(ONE_WANTED, "レースはパス", pending="tag:cute", links=links).state.exclude == ["tag:racing"]  # it failed
 
 
 def test_a_new_mention_turns_a_condition_round_only_if_the_review_does_too():
@@ -286,7 +362,8 @@ def test_a_condition_turned_to_wanted_is_tentative_and_one_turned_to_avoided_is_
     state = ChatState(include=["tag:co_op"], exclude=["tag:horror"], recent=[
         turn("協力できるのでホラー以外", {"include": ["tag:co_op"], "exclude": ["tag:horror"]}, asked="tag:cute")])
     reading = read(state, "やっぱりホラーがいい、協力はなしで", pending="tag:cute", c0="avoid", c1="want",
-                   links=[link("ホラー", ["tag:horror"]), link("協力", ["tag:co_op"], "exclude")])
+                   links=[link("ホラー", ["tag:horror"]), link("協力", ["tag:co_op"], "exclude")],
+                   confirm={"c0": looks("協力はなしで"), "c1": looks(wants="yes")})
     assert reading.state.include == ["tag:horror"] and reading.state.tentative == ["tag:horror"]
     assert reading.state.exclude == ["tag:co_op"]
     assert reading.changes["reversed"] == ["tag:co_op", "tag:horror"]
@@ -296,8 +373,10 @@ def test_a_condition_turned_to_wanted_is_tentative_and_one_turned_to_avoided_is_
 def test_a_mention_the_review_turns_round_need_not_be_in_the_messages_words():
     state = ChatState(exclude=["tag:horror"], recent=[turn("怖いのは勘弁", {"exclude": ["tag:horror"]}, asked="tag:puzzle")])
     reading = read(state, "やっぱり平気かも、ああいうの", pending="tag:puzzle", c0="want",
-                   links=[link("ホラー", ["tag:horror"])])
+                   links=[link("ホラー", ["tag:horror"])], confirm={"c0": looks(wants="yes")})
     assert reading.changes["reversed"] == ["tag:horror"] and reading.state.include == ["tag:horror"]
+    reading = read(state, "怖くても面白ければ", pending="tag:puzzle", c0="drop", confirm={"c0": looks(wants="yes")})
+    assert reading.changes["removed"] == ["tag:horror"] and reading.state.include == []  # a wish needs both readings
 
 
 def test_a_mention_whose_words_are_not_in_the_message_is_dropped():
@@ -349,22 +428,25 @@ def test_the_words_that_take_a_condition_back_do_not_exclude_a_tag_near_it():
     state = ChatState(include=["tag:online_co_op", "tag:cute"], recent=[
         turn("ネットで協力できるの", {"include": ["tag:online_co_op"]}, asked="tag:cute")])
     links = [link("協力", ["tag:co_op"], "exclude"), link("レース", ["tag:racing"], "exclude")]
-    reading = read(state, "協力縛りはなしで、レースは嫌", c0="drop", links=links)
+    reading = read(state, "協力縛りはなしで、レースは嫌", c0="drop", links=links,
+                   confirm={"c0": looks(withdraw="協力縛りはなしで"), "n0": looks("協力縛り"), "n1": looks("レースは嫌")})
     assert reading.changes["removed"] == ["tag:online_co_op"]
     assert reading.state.exclude == ["tag:racing"]  # another condition's words still exclude
-    reading = read(state, "協力は嫌", c0="avoid", links=links[:1])  # not taken back but turned round
-    assert reading.state.exclude == ["tag:co_op"] and reading.state.include == ["tag:cute"]
+    reading = read(state, "協力は嫌", c0="avoid", links=links[:1],  # not taken back but turned round
+                   confirm={"c0": looks("協力は嫌"), "n0": looks("協力は嫌")})
+    assert reading.state.exclude == ["tag:online_co_op", "tag:co_op"] and reading.state.include == ["tag:cute"]
     assert cc.same_words("協力縛り", ["協力", "Co-op"]) and not cc.same_words("レース", ["協力", "Co-op"])
 
 
-def test_an_answer_to_a_tag_question_drops_the_budget_only_when_it_speaks_of_money():
+def test_the_budget_goes_only_with_words_of_this_message_that_take_it_back():
     state = ChatState(max_price=5, recent=[turn("5ドルまで", {"max_price": 5}, asked="tag:cute")])
-    reading = read(state, "かわいいのは無しで", pending="tag:cute", c0="drop", q="avoid", q_words="かわいいのは無しで")
-    assert reading.state.max_price == 5 and reading.changes["vetoed"] == ["c0"] and reading.answered.answer == "no"
-    for message in ("かわいいのは無しで、値段は気にしない", "かわいいのは無しで、高くてもいい", "かわいいのは無しで、予算はなし"):
-        reading = read(state, message, pending="tag:cute", c0="drop", q="avoid", q_words="かわいいのは無しで")
-        assert reading.state.max_price is None and reading.answered.answer == "no"
-    assert read(state, "やっぱりさっきのはなしで", pending="tag:cute", c0="drop").state.max_price is None
+    raw = {"pending": "tag:cute", "c0": "drop", "q": "avoid", "q_words": "かわいいのは無しで"}
+    for gone, wants in (("", "yes"), ("", "no"), ("5ドルまで", "no"), ("かわいいのは無しで", "no")):
+        reading = read(state, "かわいいのは無しで", confirm={"c0": {"withdraw_words": gone, "wants": wants}}, **raw)
+        assert reading.state.max_price == 5 and reading.changes["vetoed"] == ["c0"] and reading.answered.answer == "no"
+    reading = read(state, "かわいいのは無しで、いいやつなら奮発する", **raw,
+                   confirm={"c0": {"withdraw_words": "いいやつなら奮発する", "wants": "no"}})
+    assert reading.state.max_price is None and reading.answered.answer == "no"
 
 
 def test_a_mention_of_the_question_is_the_answer_to_it():
@@ -428,6 +510,15 @@ def test_dropping_the_base_game_drops_its_relation():
     reading = read(state, "Portalはもう関係なく探して", pending="tag:puzzle", c0="drop")
     assert reading.state.anchors == [] and reading.state.relation is None
     assert reading.changes["dropped_anchors"] == ["400"]
+    reading = read(state, "別のゲームにする", pending="tag:puzzle", c0="drop",
+                   confirm={"c0": {"withdraw_words": "別のゲームにする", "wants": "no"}})
+    assert reading.changes["dropped_anchors"] == ["400"]
+    # an answer to the question on screen says nothing about the game, whatever the second look makes of it
+    for gone in ("", "うーん、パスで", "パスで"):
+        reading = read(state, "うーん、パスで", pending="tag:puzzle", c0="drop", q="avoid", q_words="パスで",
+                       confirm={"c0": {"withdraw_words": gone, "wants": "no"}})
+        assert reading.state.anchors == ["400"] and reading.changes["vetoed"] == ["c0"]
+        assert reading.answered == RecentAnswer(key="tag:puzzle", answer="no")
 
 
 def test_a_new_base_game_takes_the_relation_the_message_states():
@@ -502,4 +593,4 @@ def test_an_output_cut_off_at_the_token_cap_is_asked_for_once_more():
     calls = []
     reading = cc.ContextReader(Linker(), NAMES, lambda messages, schema: calls.append(1) or {}).read(
         ONE_WANTED, "tag:cute", "うん", "ja")
-    assert len(calls) == cc.REVIEW_TRIES and reading.fallback and reading.state is ONE_WANTED
+    assert len(calls) == cc.TRIES and reading.fallback and reading.state is ONE_WANTED

@@ -303,7 +303,9 @@ class DialogueEngine:
         context = None
         if reading is not None:
             context = {"path": reading.info.get("path", "review"), "meaning": reading.info.get("meaning"),
-                       "raw": reading.info.get("raw"), "links": reading.info.get("links"), "changes": reading.changes,
+                       "raw": reading.info.get("raw"), "links": reading.info.get("links"),
+                       "confirm": reading.info.get("confirm"), "confirm_failed": reading.info.get("confirm_failed"),
+                       "changes": reading.changes,
                        "unmatched": reading.unmatched, "fallback": reading.fallback,
                        "prompt_chars": reading.info.get("prompt_chars"), "calls": reading.info.get("calls", [])}
         elif text:
