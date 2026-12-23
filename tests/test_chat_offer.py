@@ -84,6 +84,22 @@ def test_the_llm_sees_the_message_the_conditions_and_numbered_tags():
     assert len(found.offers) == 1 and found.offers[0].words == "怖い"
 
 
+def test_the_budget_is_a_candidate_so_that_cheap_is_not_called_unread():
+    seen = {}
+
+    def complete(messages, fmt):
+        seen.update(text=messages[1]["content"], enum=fmt["properties"]["w0"]["properties"]["tag"]["enum"])
+        return {"w0": answer(3, "same", "want")}
+
+    user = {"text": "安いのがいい、1000円以下"}
+    found = suggester(complete)(ChatState(max_price=6.67), user, ["安い"], "ja")
+    assert "  3: Price（値段。いまの条件: $6.67 以下）" in seen["text"].splitlines() and seen["enum"] == [-1, 0, 1, 2, 3]
+    assert found.idle == ["安い"] and found.offers == []
+    # without a budget there is no such number
+    suggester(complete)(ChatState(), user, ["安い"], "ja")
+    assert "Price" not in seen["text"] and seen["enum"] == [-1, 0, 1, 2]
+
+
 def test_no_words_no_call_and_a_failed_call_offers_nothing():
     def broken(messages, fmt):
         raise OSError("no Ollama")

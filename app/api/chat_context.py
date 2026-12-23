@@ -21,8 +21,8 @@ DIALOGUE_CONTEXT_MODEL, and one more when it replies to an offer:
 
 Whether a message takes an offer (chat_offer.py: "only the games with 2D?") is asked on its own, without the
 conversation (OFFER_REPLY_PROMPT). In the review "いいえ" to "leave out the difficult games?" came back as a yes, right
-after a message that disliked difficulty: over 19 replies the prompt was not written on, 17 (only the games with a tag)
-and 18 (without them) are read right this way.
+after a message that disliked difficulty. Asked this way 128 of 130 replies are read right, some of which the prompt
+was improved on; the other two are restated wishes that are not taken for a yes.
 
 The engine turns the readings into state changes (reconcile), each through the TurnUpdates of chat_state.py, and each
 needs evidence in the user's words (the guards below): without it the condition stays as it was. When the review or
@@ -181,7 +181,7 @@ q: 「かわいい」がいい？
 OFFER_REPLY_PROMPT = """システムがユーザに提案をしました。ユーザの返事が、その提案を受け入れたのか、断ったのかを判断します。
 
 reply:
-- "accept": 提案どおりにしてほしい（「うん」「それでお願い」「いいね」）
+- "accept": 提案どおりにしてほしい（「うん」「それでお願い」「いいね」）。提案の中身と同じ希望を、自分の言葉で言うのもこれ（「昼のゲームだけに絞る？」に「明るい時間のがいい」）
 - "decline": 提案どおりにしなくていい、いまのままでいい（「いいえ」「ううん」「やめとく」「遠慮します」「大丈夫です」「いや、いいです」「いらない」）
 - "other": 提案への返事ではない（別の希望、質問、感想）
 
@@ -881,7 +881,9 @@ class ContextReader:
         question = question_text(self.names, offer.key, lang, offer).split("（")[0]
         try:
             raw = self.complete([{"role": "system", "content": OFFER_REPLY_PROMPT},
-                                 {"role": "user", "content": f"システムの提案: 「{question}」\nユーザの返事: 「{message}」"}],
+                                 {"role": "user", "content": f"ユーザの前の発言にあった言葉: 「{offer.words}」\n"
+                                                             f"システムの提案（その言葉の代わり）: 「{question}」\n"
+                                                             f"ユーザの返事: 「{message}」"}],
                                 OFFER_REPLY_SCHEMA)
         except (OSError, ValueError) as error:
             info["offer_reply"] = repr(error)

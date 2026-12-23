@@ -668,7 +668,7 @@ def test_a_reply_that_takes_the_offer_may_add_a_wish_and_withdraws_nothing():
     assert declined.state.include == ["tag:puzzle"] and declined.state.exclude == []
 
 
-def test_the_question_apart_shows_only_the_offer_and_the_reply():
+def test_the_question_apart_shows_only_the_words_the_offer_and_the_reply():
     seen = []
 
     def complete(messages, schema):
@@ -678,7 +678,8 @@ def test_the_question_apart_shows_only_the_offer_and_the_reply():
     state = offered()
     cc.ContextReader(Linker(), NAMES, complete).read(state, "tag:2d", "うん", "ja")
     (apart,) = [messages for messages, schema in seen if "reply" in schema["properties"]]
-    assert apart[1]["content"] == "システムの提案: 「「2D」のゲームだけに絞る？」\nユーザの返事: 「うん」"
+    assert apart[1]["content"].splitlines() == [
+        "ユーザの前の発言にあった言葉: 「3Dゲーム」", "システムの提案（その言葉の代わり）: 「「2D」のゲームだけに絞る？」", "ユーザの返事: 「うん」"]
     seen.clear()  # an ordinary question has no such call
     cc.ContextReader(Linker(), NAMES, complete).read(state.model_copy(update={"offer": None}), "tag:2d", "うん", "ja")
     assert not [1 for _, schema in seen if "reply" in schema["properties"]]

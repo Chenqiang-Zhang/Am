@@ -398,6 +398,8 @@ class DialogueEngine:
         elif reading is not None and reading.answered is not None:
             user["answer"] = {"question": attribute(reading.answered.key), "answer": reading.answered.answer,
                               "typed": True}
+        if user["answer"] and before.offer is not None and before.offer.key == user["answer"]["question"]["key"]:
+            user["answer"]["offer"] = True  # it took the offer, or declined it ("no_preference")
         return user
 
     def action_lines(self, request: DialogueRequest, lang: Lang) -> list[str]:

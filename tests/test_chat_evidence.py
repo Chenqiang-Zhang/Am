@@ -304,3 +304,29 @@ def test_the_reply_is_written_without_the_words_the_screen_reports(tmp_path):
     assert "3D" not in complete.facts and "候補のゲーム" in complete.facts
     assert response["turn"]["reply"]["intro"] == "候補を 30 件見つけました。"
     assert response["turn"]["user"]["unmatched"] == ["3Dゲーム"]  # the screen says so
+
+
+def test_a_declined_offer_is_told_without_its_tag():
+    """With "「2D」→ どちらでもいい" the reply to "いや、いいです" began "2D のパズルゲームですね"."""
+    from app.api.chat_evidence import turn_facts
+
+    answer = {"question": {"key": "tag:2d", "kind": "tag", "label": "2D"}, "answer": "no_preference", "typed": True}
+    user = {**TURN["user"], "text": "いや、いいです", "unmatched": []}
+    lines = turn_facts({**TURN, "user": {**user, "answer": {**answer, "offer": True}}}, [], "ja")
+    assert "ユーザは、いまの条件のままでいいと言った" in lines and not any("2D" in line for line in lines)
+    assert any("「2D」→" in line for line in turn_facts({**TURN, "user": {**user, "answer": answer}}, [], "ja"))
+    taken = {**answer, "answer": "yes", "offer": True}
+    assert any("「2D」→" in line for line in turn_facts({**TURN, "user": {**user, "answer": taken}}, [], "ja"))
+
+
+@pytest.mark.parametrize("written, kept", [
+    ("条件を確認しました。まずは、お好みのジャンルについて教えていただけますか？", "条件を確認しました。"),
+    ("There are 80 games under $6.67 now. Do you like puzzles?", "There are 80 games under $6.67 now."),
+    ("予算は $5.5 以下ですね！80 件あります。", "予算は $5.5 以下ですね！80 件あります。"),
+])
+def test_the_intro_asks_nothing(written, kept):
+    assert Explainer(FakeComplete({"intro": written, "ask": ""})).reply(["候補のゲーム：80件"], shown=10)["intro"] == kept
+
+
+def test_an_intro_that_only_asks_is_no_reply():
+    assert Explainer(FakeComplete({"intro": "どんなジャンルが好きですか？", "ask": ""})).reply([], shown=10) is None

@@ -106,12 +106,14 @@ class Suggester:
             return Suggestion()
         try:
             found = self.candidates(words)
-            raw = self.complete(self.messages(state, user, words, found), schema(found))
+            budget = _budget(state)
+            raw = self.complete(self.messages(state, user, words, found, budget), schema(found, bool(budget)))
         except (OSError, ValueError) as error:
             return Suggestion(info={"failed": repr(error)})
-        return read(raw, words, found)
+        return read(raw, words, found, bool(budget))
 
-    def messages(self, state: ChatState, user: dict, words: list[str], found: list[list[nlu.Entry]]) -> list[dict]:
+    def messages(self, state: ChatState, user: dict, words: list[str], found: list[list[nlu.Entry]],
+                 budget: str = "") -> list[dict]:
         def label(key: str) -> str:
             return self.names.attribute(key, "ja")["label"]
 
@@ -130,11 +132,20 @@ class Suggester:
             for j, entry in enumerate(entries):
                 name = label(entry.id)
                 lines.append(f"  {j}: {entry.name}" + (f"（{name}）" if name != entry.name else ""))
+            if budget:
+                lines.append(f"  {len(entries)}: Price（値段。いまの条件: {budget}）")
         return [{"role": "system", "content": OFFER_PROMPT}, {"role": "user", "content": "\n".join(lines)}]
 
 
-def read(raw, words: list[str], found: list[list[nlu.Entry]]) -> Suggestion:
-    """The LLM's output, word by word; a word without a valid pick gets no offer."""
+def _budget(state: ChatState) -> str:
+    """The budget in words, "" without one."""
+    return "、".join(f"${amount:g} {side}" for amount, side in ((state.min_price, "より上"), (state.max_price, "以下"))
+                    if amount is not None)
+
+
+def read(raw, words: list[str], found: list[list[nlu.Entry]], budget: bool = False) -> Suggestion:
+    """The LLM's output, word by word; a word without a valid pick gets no offer. The number after the last tag is the
+    budget, when there is one: "安いの、1000円以下" asks for nothing more with "安い"."""
     result = Suggestion(info={"raw": raw})
     for i, (word, entries) in enumerate(zip(words, found)):
         answer = raw.get(f"w{i}") if isinstance(raw, dict) else None
@@ -145,6 +156,9 @@ def read(raw, words: list[str], found: list[list[nlu.Entry]]) -> Suggestion:
             continue
         side = USE.get((answer.get("wish"), answer.get("relation")))
         tag = answer.get("tag")
+        if budget and tag == len(entries) and answer.get("relation") != "loose":
+            result.idle.append(word)
+            continue
         if side is None or not isinstance(tag, int) or isinstance(tag, bool) or not 0 <= tag < len(entries):
             continue
         key = entries[tag].id
@@ -153,12 +167,12 @@ def read(raw, words: list[str], found: list[list[nlu.Entry]]) -> Suggestion:
     return result
 
 
-def schema(found: list[list[nlu.Entry]]) -> dict:
-    """The output format: every word's answer, its tag one of the word's candidates or -1."""
+def schema(found: list[list[nlu.Entry]], budget: bool = False) -> dict:
+    """The output format: every word's answer, its tag one of the word's candidates, the budget's number or -1."""
     props = {}
     for i, entries in enumerate(found):
         fields = {"thing": {"type": "string"},  # what the tag is compared with, before the user's feelings about it
-                  "tag": {"type": "integer", "enum": list(range(-1, len(entries)))},
+                  "tag": {"type": "integer", "enum": list(range(-1, len(entries) + budget))},
                   "relation": {"type": "string", "enum": ["same", "opposite", "loose"]},
                   "meaning": {"type": "string"},
                   "wish": {"type": "string", "enum": ["want", "avoid", "base", "none"]}}

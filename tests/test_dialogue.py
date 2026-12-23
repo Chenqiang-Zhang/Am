@@ -564,6 +564,7 @@ def test_the_answer_to_an_offer(tmp_path, side, answer, include, exclude):
     second = e.turn(DialogueRequest(state=first["state"], answer={"key": "tag:horror", "answer": answer}))
     assert (second["state"]["include"], second["state"]["exclude"]) == (include, exclude)
     assert second["state"]["offer"] is None and second["turn"]["offer"] is None
+    assert second["turn"]["user"]["answer"]["offer"] is True
     assert (second["turn"]["question"] or {}).get("key") != "tag:horror"
     assert len(e.suggest.calls) == 1  # a button has no unread words
 
@@ -573,6 +574,7 @@ def test_the_same_answer_to_an_ordinary_question_keeps_its_meaning(tmp_path):
     second = e.turn(DialogueRequest(state=ChatState(pending="tag:horror", turn=1),
                                     answer={"key": "tag:horror", "answer": "no"}))
     assert second["state"]["exclude"] == ["tag:horror"]
+    assert "offer" not in second["turn"]["user"]["answer"]
 
 
 @pytest.mark.parametrize("offers, idle, unread", [

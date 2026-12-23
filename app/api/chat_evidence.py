@@ -155,6 +155,7 @@ ABOUT_GAMES = re.compile(r"ゲーム|作品|候補|タイトル|\bgames?\b|\btit
 # facts say when the tentative conditions split the list (turn_facts "full"), and the prompt asks for that number
 PARTIAL = re.compile(r"すべて|全て|全部|一部|\bevery condition|\ball (of )?(the |your )?conditions"
                      r"|\bsome of (the |your )?conditions|\bpart(ly|ially)\b", re.IGNORECASE)
+SENTENCES = re.compile(r".+?(?:[。!?！？\n]+|\.(?=\s)|$)\s*", re.DOTALL)  # each with its end mark
 SENTENCE_END = re.compile(r"(?<=[。!?\n])|(?<=\.)\s+")
 
 
@@ -199,6 +200,7 @@ TURN_WORDS = {
            "reversed_in": "避ける条件から欲しい条件に変えた：{items}", "reversed_out": "欲しい条件から避ける条件に変えた：{items}",
            "dropped_anchor": "基準のゲームから外した：{items}", "cleared_budget": "予算の条件を外した",
            "answer": "ユーザの答え：「{label}」→ {answer}", "typed_answer": "ユーザの答え（文章から読んだ）：「{label}」→ {answer}",
+           "declined": "ユーザは、いまの条件のままでいいと言った",
            "unanswered": "質問「{label}」への答えは読み取らなかった", "action": "ユーザの操作：{text}",
            "now_include": "いまの欲しい条件：{items}", "now_exclude": "いまの避けたい条件：{items}",
            "now_anchor": "いま基準にしているゲーム：{items}（{relation}）", "now_budget": "いまの予算：${price:g} まで{yen}",
@@ -221,6 +223,7 @@ TURN_WORDS = {
            "dropped_anchor": "No longer searching from: {items}", "cleared_budget": "Dropped the budget",
            "answer": 'The user\'s answer: "{label}" -> {answer}',
            "typed_answer": 'The user\'s answer (read from text): "{label}" -> {answer}',
+           "declined": "The user said the conditions are fine as they are",
            "unanswered": 'Did not read an answer to the question about "{label}"', "action": "The user's action: {text}",
            "now_include": "Wanted now: {items}", "now_exclude": "Avoided now: {items}",
            "now_anchor": "Games the search starts from: {items} ({relation})", "now_budget": "Budget now: up to ${price:g}{yen}",
@@ -289,8 +292,11 @@ def turn_facts(turn: dict, actions: list[str], lang: Lang = "ja", total: int | N
             lines.append(w["read_min_budget"].format(price=user["min_price"]))
     if user.get("answer"):
         answer = user["answer"]
-        lines.append(w["typed_answer" if answer.get("typed") else "answer"].format(
-            label=answer["question"]["label"], answer=w[answer["answer"]]))
+        if answer.get("offer") and answer["answer"] == "no_preference":  # its tag named, the reply took it for wanted
+            lines.append(w["declined"])
+        else:
+            lines.append(w["typed_answer" if answer.get("typed") else "answer"].format(
+                label=answer["question"]["label"], answer=w[answer["answer"]]))
     elif user.get("unanswered") and not user.get("unmatched"):  # else the reply takes the one for the other
         lines.append(w["unanswered"].format(label=user["unanswered"]["label"]))
     lines += [w["action"].format(text=text) for text in actions]
@@ -433,7 +439,9 @@ class Explainer:
             return None
         if not isinstance(raw, dict):
             return None
-        intro = str(raw.get("intro") or "").strip()[:MAX_TEXT]
+        # a question belongs in ask: with nothing read yet, the intro asked for a genre besides the question on screen
+        intro = "".join(part for part in SENTENCES.findall(str(raw.get("intro") or ""))
+                        if not part.rstrip().endswith(("?", "？"))).strip()[:MAX_TEXT]
         ask = str(raw.get("ask") or "").strip()[:MAX_TEXT]
         if not intro or (shown and says_none_fit(intro)) or misstates(intro, avoided or []):
             return None
