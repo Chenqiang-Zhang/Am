@@ -276,8 +276,7 @@ const ja: Dict = {
       return `「${attribute.label}」のゲームがいいですか？`;
     },
     offer: (offer, label) =>
-      `「${offer.words}」というタグはありません。代わりに「${label}」のゲーム` +
-      (offer.side === "include" ? "だけに絞りますか？" : "を外しますか？"),
+      `「${label}」のゲーム${offer.side === "include" ? "だけに絞り" : "を外し"}ますか？（「${offer.words}」に合うタグがないので、代わりに）`,
     offerYes: (offer, label) => (offer.side === "include" ? `「${label}」に絞る` : `「${label}」を外す`),
     offerNo: "このままでいい",
     listIntro: (count) => `条件に合いそうなゲームを ${count} 本選びました。`,
@@ -465,8 +464,7 @@ const en: Dict = {
       return `Do you want it to be "${attribute.label}"?`;
     },
     offer: (offer, label) =>
-      `There is no tag for "${offer.words}". ` +
-      (offer.side === "include" ? `Show only games tagged "${label}" instead?` : `Leave out games tagged "${label}" instead?`),
+      `${offer.side === "include" ? "Show only" : "Leave out"} games tagged "${label}"? (There is no tag for "${offer.words}".)`,
     offerYes: (offer, label) => (offer.side === "include" ? `Only "${label}"` : `Leave out "${label}"`),
     offerNo: "Keep it as it is",
     listIntro: (count) => `Here are ${count} games that may fit.`,
