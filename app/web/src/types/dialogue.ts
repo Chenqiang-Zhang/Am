@@ -96,7 +96,7 @@ export interface UserTurn {
   text?: string | null; // live dialogues: what the user typed (include etc. are what was read from it)
   max_price?: number | null;
   min_price?: number | null; // a lower bound the message named
-  unmatched?: string[]; // words the parser could not link to the graph
+  unmatched?: string[]; // words no tag was found for: not used as conditions, which the screen says
   include: Attribute[];
   exclude: Attribute[];
   anchors: GameRef[];
@@ -132,11 +132,19 @@ export interface DialogueTurn {
   state: DialogueState; // the state the games were retrieved for
   candidates: DialogueCandidate[];
   question: Attribute | null; // asked after the list; null when the system stopped asking or it hit
+  offer?: Offer | null; // the question offers its tag in place of words no tag was found for (user.unmatched)
   answer: Answer | null;
   why: QuestionWhy | null;
   hit_rank: number | null;
   relax?: Relaxation[]; // live dialogues, when nothing fits: conditions to drop and the games there would then be
   reply?: Reply | null; // live dialogues: the system's words, written by the LLM from the turn's facts
+}
+
+// "3Dは苦手", and the graph has no 3D tag: would only the games with the tag 2D do (include), or the games without some
+// tag (exclude)? A no leaves the conditions as they are. app/api/chat_offer.py.
+export interface Offer {
+  side: "include" | "exclude";
+  words: string; // the user's
 }
 
 // What the system says in a live turn (app/api/chat_evidence.py): before the cards, and the next question.

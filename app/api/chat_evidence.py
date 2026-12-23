@@ -14,8 +14,13 @@ was read, how many games fit) and the next question in plain words ("ask"), from
 (`turn_facts`: what the user said or pressed, the conditions, the counts, the question). The reply is a second call
 run alongside `explain`, whose prompt stays the one E4 measured (tag e4-frozen): asking for both in one call let the
 reasons drift ("深い物語を楽しめます"). A reply whose intro says that no game fits while games are shown
-(`says_none_fit`), that it took in a word the parser could not read, or that it looks for what the user avoids
-(`misstates`) is dropped, so the screen shows its template sentences, as when the call fails.
+(`says_none_fit`), or that it looks for what the user avoids (`misstates`) is dropped, so the screen shows its
+template sentences, as when the call fails.
+
+Words that no tag was found for are not the LLM's to tell: qwen3.5:9b passed over them ("条件に合う作品が含まれているか
+確認してみましょう") or claimed to have understood. The screen says so itself, in a fixed sentence before the reply
+(LiveDialogue.tsx), as it words an offer to use another tag (chat_offer.py); the facts of such a turn leave out the
+user's message and the offer.
 """
 
 import os
@@ -101,7 +106,6 @@ REPLY_PROMPT = {
 使ってよいのは「会話の事実」に書かれたことだけです。
 
 - intro：ユーザへの返事を1〜2文。今回わかったこと（読み取った条件、ユーザの答えや操作）を受け止め、合うゲームの数を伝える。ゲームの中身や名前の一覧は書かない（カードに出る）。
-- 「読み取れなかった言葉」があれば、それは条件にできなかったと伝える。
 - 「条件から外した」「欲しい条件に変えた」「避ける条件に変えた」「基準のゲームから外した」「予算の条件を外した」があれば、それを短く伝える。名前は事実のとおりに書き、外した条件を、いまの条件として書かない。
 - 「答えは読み取らなかった」とあれば、ユーザが質問に答えたことにしない。
 - 「うまく読み取れなかった」とあれば、そう伝え、条件は変えていないと言う。
@@ -117,7 +121,6 @@ conversation facts say.
 
 - intro: one or two sentences to the user. Acknowledge what was learned this turn (the conditions read, the user's
   answer or action) and say how many games fit. Do not describe the games or list their names (the cards show them).
-- If there are words that could not be read, say they could not be used as conditions.
 - If conditions were dropped or changed (dropped from the conditions, changed from avoided to wanted or from
   wanted to avoided, no longer searched from, the budget dropped), say so briefly, naming them as the facts do. Do
   not present a dropped condition as a current one.
@@ -165,20 +168,8 @@ def says_none_fit(intro: str) -> bool:
     return False
 
 
-# The intro takes in a word the parser could not read ("3D ゲームが苦手なことを承知いたしました" with "3Dゲーム" unread),
-# or looks for what the user avoids ("2D のゲームを探します" with 2D avoided). qwen3.5:9b wrote both against the facts
-# and the prompt, and rewording them did not stop it. Matched on the sentence without spaces, lowercased.
-TAKEN = re.compile(r"承知|承り|受け止|受け取|理解|把握|かしこまり|了解|わかりました|分かりました|伺い|うかが|お伝えいただ"
-                   r"|探し|探す|understand|noted|gotit|acknowledg|lookingfor")
-# ... unless the sentence says next to the word that it could not use it: "3D ゲームは読み取れませんでした", "「猫」に
-# 合うタグはありません", "I couldn't read '3D'"
-NOT_TAKEN = re.compile(
-    r"(?:ゲーム|げーむ|もの|やつ|系|作品|games?)?[」』\"'“”]*(?:という(?:言葉|単語|条件))?(?:は|が|も|を|に|について|では|の|,|、)?"
-    r"(?:条件として|条件には|検索には)?(?:読み取れ|条件にでき|条件にし(?:てい)?(?:ない|ません|なかった)|でき(?:ませ|な|ず)|結びつけ"
-    r"|使え(?:ませ|な|ず)|検索に(?:は)?使|(?:該当する|対応する|合う)タグ(?:は|が)?(?:な|あり)|見つかりませ|見つからな|couldn'?t"
-    r"|couldnot|cannot|can'?t|unable|not|wasn'?t|isn'?t)")
-NOT_TAKEN_BEFORE = re.compile(r"(?:読み取れ(?:ない|なかった|ません)|条件にでき(?:ない|なかった)|使え(?:ない|なかった)|couldn'?t"
-                              r"|couldnot|unable)[^。]{0,16}$")
+# The intro looks for what the user avoids ("2D のゲームを探します" with 2D avoided). qwen3.5:9b wrote that against the
+# facts and the prompt, and rewording them did not stop it. Matched on the sentence without spaces, lowercased.
 SOUGHT = re.compile(r"探し|探す|絞り込|で絞|見つけ|見つか|のゲームで|lookingfor|found|search")
 AVOIDING = re.compile(r"避け|除|外|苦手|含ま|以外|なし|無し|ない|ません|出さ|嫌|抜き|not|without|no(?![a-z])|avoid|exclud|except")
 
@@ -187,24 +178,12 @@ def _compact(text: str) -> str:
     return re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).lower()
 
 
-def _taken(word: str, sentence: str) -> bool:
-    """Whether `sentence` (compact) has `word`, and never says next to it that it could not be used."""
-    spans = [match.span() for match in re.finditer(re.escape(word), sentence)]
-    return bool(spans) and not any(NOT_TAKEN.match(sentence, end) or NOT_TAKEN_BEFORE.search(sentence[:start])
-                                   for start, end in spans)
-
-
-def misstates(intro: str, unread: list[str], avoided: list[str]) -> bool:
-    """Whether the reply's intro says that it took in a word that could not be read (`unread`): a sentence with the
-    word, or the word without "ゲーム" ("3D" of "3Dゲーム"), and "承知" / "受け止め" / "お探し", that never says next
-    to the word that it could not use it; or that it looks for a condition the user avoids (`avoided`, labels): a
-    sentence with it and "探します" / "見つかりました" / "のゲームで", without a word of avoiding."""
-    words = {form for word in unread for form in (_compact(word), re.sub(r"(?:ゲーム|games?)$", "", _compact(word)))}
+def misstates(intro: str, avoided: list[str]) -> bool:
+    """Whether the reply's intro says that it looks for a condition the user avoids (`avoided`, labels): a sentence
+    with it and "探します" / "見つかりました" / "のゲームで", without a word of avoiding."""
     labels = {_compact(label) for label in avoided} - {""}
     for sentence in SENTENCE_END.split(unicodedata.normalize("NFKC", intro)):
         compact = _compact(sentence)
-        if TAKEN.search(compact) and any(_taken(word, compact) for word in words - {""}):
-            return True
         if SOUGHT.search(compact) and not AVOIDING.search(compact) and any(label in compact for label in labels):
             return True
     return False
@@ -214,7 +193,6 @@ TURN_WORDS = {
     "ja": {"said": "ユーザの発言：「{text}」", "read_include": "読み取った欲しい条件：{items}",
            "read_exclude": "読み取った避けたい条件：{items}", "read_anchor": "読み取ったゲーム：{items}（{relation}）",
            "read_budget": "読み取った予算：${price:g} まで{yen}", "read_min_budget": "読み取った予算：${price:g} より上",
-           "unmatched": "読み取れなかった言葉：{items}",
            "fallback": "この発言はうまく読み取れなかった。条件は変えていない",
            # "取り消した条件：2D" alone read to qwen3.5:9b as if the user's "3D" were dropped and 2D kept
            "removed": "ユーザの言葉に合わせて条件から外した：{items}（いまは条件にしていない）",
@@ -237,7 +215,6 @@ TURN_WORDS = {
     "en": {"said": 'The user said: "{text}"', "read_include": "Wanted conditions read: {items}",
            "read_exclude": "Conditions to avoid read: {items}", "read_anchor": "Games read: {items} ({relation})",
            "read_budget": "Budget read: up to ${price:g}{yen}", "read_min_budget": "Budget read: more than ${price:g}",
-           "unmatched": "Words that could not be read: {items}",
            "fallback": "Could not read this message; the conditions are unchanged",
            "removed": "Dropped from the conditions as the user said: {items} (no longer conditions)",
            "reversed_in": "Changed from avoided to wanted: {items}", "reversed_out": "Changed from wanted to avoided: {items}",
@@ -270,7 +247,9 @@ def turn_facts(turn: dict, actions: list[str], lang: Lang = "ja", total: int | N
     the response does not carry. `total` is how many candidates there are (shown plus the question's pool, a lower
     bound when `capped`); `fully_met` how many of them meet every tentative condition, when some do not. A message
     read in context (chat_context.py) also says what it took back or turned round, whether it answered the question
-    on screen, and whether it could be read at all.
+    on screen, and whether it could be read at all. What the screen says itself is left out: that some words could not
+    be used (with them the user's message, which holds them, and that it did not answer the question), and a question
+    that offers another tag for them.
     """
     w = TURN_WORDS[lang]
     sep = "、" if lang == "ja" else ", "
@@ -283,7 +262,8 @@ def turn_facts(turn: dict, actions: list[str], lang: Lang = "ja", total: int | N
 
     lines = []
     if user.get("text"):
-        lines.append(w["said"].format(text=user["text"]))
+        if not user.get("unmatched"):
+            lines.append(w["said"].format(text=user["text"]))
         if user.get("fallback"):
             lines.append(w["fallback"])
         if user.get("removed"):
@@ -307,13 +287,11 @@ def turn_facts(turn: dict, actions: list[str], lang: Lang = "ja", total: int | N
             lines.append(w["read_budget"].format(price=user["max_price"], yen=yen(user["max_price"])))
         if user.get("min_price") is not None:
             lines.append(w["read_min_budget"].format(price=user["min_price"]))
-        if user.get("unmatched"):
-            lines.append(w["unmatched"].format(items=sep.join(user["unmatched"])))
     if user.get("answer"):
         answer = user["answer"]
         lines.append(w["typed_answer" if answer.get("typed") else "answer"].format(
             label=answer["question"]["label"], answer=w[answer["answer"]]))
-    elif user.get("unanswered"):
+    elif user.get("unanswered") and not user.get("unmatched"):  # else the reply takes the one for the other
         lines.append(w["unanswered"].format(label=user["unanswered"]["label"]))
     lines += [w["action"].format(text=text) for text in actions]
     if state["include"]:
@@ -342,7 +320,9 @@ def turn_facts(turn: dict, actions: list[str], lang: Lang = "ja", total: int | N
             label = (option.get("attribute") or {}).get("label") or w[option["kind"]]
             lines.append(w["relax"].format(label=label, count=option["count"], more=w["more"] if option["capped"] else ""))
     question = turn.get("question")
-    if question:
+    if turn.get("offer"):
+        pass
+    elif question:
         lines.append(w["ask_" + question["kind"]].format(label=question["label"]))
     elif candidates:
         lines.append(w["no_ask"])
@@ -439,12 +419,11 @@ class Explainer:
             return {}
         return _read_games(raw, games)
 
-    def reply(self, lines: list[str], lang: Lang = "ja", shown: int = 0, unread: list[str] | None = None,
+    def reply(self, lines: list[str], lang: Lang = "ja", shown: int = 0,
               avoided: list[str] | None = None) -> dict | None:
         """The system's reply {"intro", "ask"} from the turn's facts, or None if the call fails, if the intro says
-        that no game fits while `shown` games are on the screen, or if it takes in a word of `unread` or looks for
-        a condition of `avoided` (labels) (misstates). The screen then keeps its template sentences, which give the
-        count and the words it could not read."""
+        that no game fits while `shown` games are on the screen, or if it looks for a condition of `avoided`
+        (labels) (misstates). The screen then keeps its template sentences, which give the count."""
         head = "会話の事実:" if lang == "ja" else "Conversation facts:"
         messages = [{"role": "system", "content": REPLY_PROMPT[lang]},
                     {"role": "user", "content": head + "\n" + "\n".join(f"- {line}" for line in lines)}]
@@ -456,17 +435,17 @@ class Explainer:
             return None
         intro = str(raw.get("intro") or "").strip()[:MAX_TEXT]
         ask = str(raw.get("ask") or "").strip()[:MAX_TEXT]
-        if not intro or (shown and says_none_fit(intro)) or misstates(intro, unread or [], avoided or []):
+        if not intro or (shown and says_none_fit(intro)) or misstates(intro, avoided or []):
             return None
         return {"intro": intro, "ask": ask or None}
 
-    def respond(self, candidates: list[dict], lines: list[str], lang: Lang = "ja", unread: list[str] | None = None,
+    def respond(self, candidates: list[dict], lines: list[str], lang: Lang = "ja",
                 avoided: list[str] | None = None) -> dict:
         """The reply and the top games' reasons, as two calls run side by side. `candidates` are the games shown;
-        `unread` and `avoided` are for `reply`."""
+        `avoided` is for `reply`."""
         with ThreadPoolExecutor(max_workers=2) as pool:
             reasons = pool.submit(self.explain, candidates, lang)
-            reply = pool.submit(self.reply, lines, lang, len(candidates), unread, avoided)
+            reply = pool.submit(self.reply, lines, lang, len(candidates), avoided)
             return {"reply": reply.result(), "explanations": reasons.result()}
 
 

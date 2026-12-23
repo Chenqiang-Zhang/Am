@@ -135,13 +135,18 @@ def test_turn_facts_say_what_was_read_the_count_and_the_next_question():
 
     lines = turn_facts(TURN, ["「Portal」に似たゲームを求めた"], "ja", total=53, fully_met=20)
     assert lines == [
-        "ユーザの発言：「協力プレイのホラー、猫」", "読み取った欲しい条件：協力プレイ", "読み取れなかった言葉：猫",
+        "読み取った欲しい条件：協力プレイ",  # the screen says that "猫" was not used: neither it nor the message is here
         "ユーザの操作：「Portal」に似たゲームを求めた", "いまの欲しい条件：協力プレイ", "いまの避けたい条件：ゾンビ",
         "いま基準にしているゲーム：Portal（似ているゲーム）", "いまの予算：$20 まで（約3,000円）",
         "文章から読んだ条件は、まだ確定していない（画面で確定や取り消しができる）",
         "候補のゲーム：53件。上位1件をカードで見せる",
         "そのうち、文章から読んだ条件にすべて合うゲーム：20件（ほかは一部だけ合う）",
         "次に聞くこと：「マルチプレイ」のタグが欲しいか"]
+    read = {**TURN, "user": {**TURN["user"], "unmatched": []}}
+    assert turn_facts(read, [], "ja")[0] == "ユーザの発言：「協力プレイのホラー、猫」"
+    # an offer is worded by the screen too
+    offered = turn_facts({**TURN, "offer": {"side": "include", "words": "猫"}}, [], "ja")
+    assert not [line for line in offered if line.startswith("次に聞くこと")]
 
 
 def test_turn_facts_with_no_game_list_what_could_be_dropped():
@@ -198,8 +203,11 @@ def test_turn_facts_say_what_a_later_message_took_back_turned_round_and_answered
         "Budget read: more than $5", 'The user\'s answer (read from text): "マルチプレイ" -> no']
     assert "Budget now: more than $5" in lines
     # no answer read to the question on screen; a message that could not be read
-    unanswered = {**TURN["user"], "unanswered": tag("tag:multiplayer", "マルチプレイ")}
+    unanswered = {**TURN["user"], "unmatched": [], "unanswered": tag("tag:multiplayer", "マルチプレイ")}
     assert "質問「マルチプレイ」への答えは読み取らなかった" in turn_facts({**TURN, "user": unanswered}, [], "ja")
+    # with words the screen says it could not use, that is left out: the reply took the question for them
+    both = {**unanswered, "unmatched": ["猫"]}
+    assert not any("読み取らなかった" in line for line in turn_facts({**TURN, "user": both}, [], "ja"))
     unread = {**TURN["user"], "include": [], "unmatched": [], "fallback": True}
     assert turn_facts({**TURN, "user": unread}, [], "en")[:2] == [
         'The user said: "協力プレイのホラー、猫"', "Could not read this message; the conditions are unchanged"]
@@ -266,53 +274,33 @@ def test_engine_tells_the_reply_what_a_later_message_dropped_and_drops_a_contrad
     assert response["turn"]["candidates"] and response["turn"]["reply"] is None
 
 
-@pytest.mark.parametrize("intro, unread, avoided", [
-    # qwen3.5:9b's replies, with the turn's unread words and avoided conditions
-    ("3D ゲームが苦手なことを承知いたしました。条件に合うゲームは 1000 件以上あります。", ["3Dゲーム"], []),
-    ("3D ゲームが苦手という点をお伝えいただき、ありがとうございます。", ["3Dゲーム"], []),
-    ("苦手なジャンルは承知しました。条件に合うゲームは 1000 件以上あります。", ["苦手"], []),
-    ("3D が苦手な点と、読み取れなかった言葉を受け取りました。条件に合うゲームは 1000 件以上あります。", ["3D"], ["2D"]),
-    ("猫が出てくるパズルをお探しですね。", ["猫"], []),
-    ("3D が苦手というお話を伺いました。", ["3D"], ["2D"]),
-    ("I understand you dislike 3D games. There are over 1000 games.", ["3D games"], []),
-    # an avoided condition as one sought
-    ("2D のゲームで 1000 件以上見つかりました。", [], ["2D"]), ("2D の条件で絞り込みました。", [], ["2D"]),
+@pytest.mark.parametrize("intro, avoided", [
+    ("2D のゲームで 1000 件以上見つかりました。", ["2D"]), ("2D の条件で絞り込みました。", ["2D"]),
 ])
-def test_misstates(intro, unread, avoided):
-    assert misstates(intro, unread, avoided)
+def test_misstates(intro, avoided):
+    assert misstates(intro, avoided)
 
 
-@pytest.mark.parametrize("intro, unread, avoided", [
-    ("苦手なジャンルや 3D ゲームは読み取れませんでした。条件に合うゲームは 1000 件以上あります。", ["苦手", "3Dゲーム"], []),
-    ("2D の条件を外しました。読み取れなかった言葉は、3D や 3D ゲームです。合うゲームは 1000 件以上あります。", ["3D", "3Dゲーム"], []),
-    ("「3Dゲーム」は条件にできませんでした。合うゲームは1000件以上あります。", ["3Dゲーム"], []),
-    ("「猫」に合うタグはありませんでしたが、パズルは承知しました。", ["猫"], []),
-    ("3D は条件として読み取れませんでしたので、2D のみを避ける設定で探します。", ["3D"], ["2D"]),
-    ("I noted that you can't play 3D games, though I couldn't read '3D' or '3Dゲーム' so those words aren't used as "
-     "conditions.", ["3D", "3Dゲーム"], []),
-    ("2D を避けたゲームが 1000 件見つかりました。", [], ["2D"]), ("2D 以外のゲームを探します。", [], ["2D"]),
-    ("協力プレイできるホラーゲームを 63 件見つけました。", [], ["アクション"]),
-    ("3D ゲームが苦手なことを承知いたしました。", [], []),  # read, so not in unread
+@pytest.mark.parametrize("intro, avoided", [
+    ("2D を避けたゲームが 1000 件見つかりました。", ["2D"]), ("2D 以外のゲームを探します。", ["2D"]),
+    ("協力プレイできるホラーゲームを 63 件見つけました。", ["アクション"]),
 ])
-def test_misstates_leaves_other_replies(intro, unread, avoided):
-    assert not misstates(intro, unread, avoided)
+def test_misstates_leaves_other_replies(intro, avoided):
+    assert not misstates(intro, avoided)
 
 
-def test_engine_drops_a_reply_that_takes_in_a_word_it_could_not_read(tmp_path):
+def test_the_reply_is_written_without_the_words_the_screen_reports(tmp_path):
+    """The screen says that no tag was found for "3Dゲーム": the LLM, which claimed to have understood, does not see it."""
     from tests.test_dialogue import FakeParse
 
     def complete(messages, schema):
         complete.facts = messages[1]["content"]
-        return {"intro": "3D ゲームが苦手なことを承知いたしました。", "ask": "予算は 10 ドル以内でよろしいでしょうか？"}
+        return {"intro": "候補を 30 件見つけました。", "ask": "Action は欲しいですか？"}
 
     engine = DialogueEngine(FakeRetriever(), CATALOG, Names(NamesReader(), tag_names_ja=tmp_path / "none.json"),
                             lambda appids: {}, lambda text: FakeParse(unmatched=["3Dゲーム"]), mode="tier", log_root=None,
                             explainer=Explainer(complete, top=0))
     response = engine.turn(DialogueRequest(text="3Dゲームはどうも苦手でね"))
-    assert "- 読み取れなかった言葉：3Dゲーム" in complete.facts
-    assert response["turn"]["candidates"] and response["turn"]["reply"] is None
-    assert response["turn"]["user"]["unmatched"] == ["3Dゲーム"]  # the screen says it could not read it
-    complete_ok = lambda messages, schema: {"intro": "「3Dゲーム」は条件にできませんでした。", "ask": ""}
-    engine.explainer = Explainer(complete_ok, top=0)
-    assert engine.turn(DialogueRequest(text="3Dゲームはどうも苦手でね"))["turn"]["reply"] == \
-        {"intro": "「3Dゲーム」は条件にできませんでした。", "ask": None}
+    assert "3D" not in complete.facts and "候補のゲーム" in complete.facts
+    assert response["turn"]["reply"]["intro"] == "候補を 30 件見つけました。"
+    assert response["turn"]["user"]["unmatched"] == ["3Dゲーム"]  # the screen says so

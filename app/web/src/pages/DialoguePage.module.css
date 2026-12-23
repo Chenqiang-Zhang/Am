@@ -303,6 +303,26 @@
   gap: 10px;
 }
 
+/* the list's two parts: the games that meet every condition, and those that meet only some */
+.part {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--color-text);
+}
+
+.partSome {
+  composes: part;
+  margin-top: var(--space-2);
+  color: var(--color-text-muted);
+}
+
+.partNote {
+  margin: 0;
+  font-size: 13px;
+  color: var(--color-text-muted);
+}
+
 .more {
   display: flex;
   flex-direction: column;

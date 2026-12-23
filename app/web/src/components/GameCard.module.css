@@ -164,6 +164,9 @@
 
 .ng {
   composes: check;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--color-danger-bg);
   color: var(--color-danger-text);
 }
 

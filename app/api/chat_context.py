@@ -2,7 +2,7 @@
 
 A first message (no recent turns and no question on screen) is read by chat_nlu.py's parser alone (dialogue.py).
 From the second message on, a typed message is read with the conversation in view, in at most three LLM calls on
-DIALOGUE_CONTEXT_MODEL:
+DIALOGUE_CONTEXT_MODEL, and one more when it replies to an offer:
 
 1. review (one call): the LLM sees the last turns (what the user typed or pressed, what the system read, what it
    asked), the current conditions as a numbered ledger (c0, c1, ..., each with the turn it came from) and the
@@ -18,6 +18,11 @@ DIALOGUE_CONTEXT_MODEL:
    for just those conditions, whether the user dislikes it and whether the user still wants it, each with the user's
    own words that show it. The review finds what changes; asked for all in one choice, it takes "I never asked for
    that" for "I dislike that", and a new wish that rules an old one out names no condition.
+
+Whether a message takes an offer (chat_offer.py: "only the games with 2D?") is asked on its own, without the
+conversation (OFFER_REPLY_PROMPT). In the review "いいえ" to "leave out the difficult games?" came back as a yes, right
+after a message that disliked difficulty: over 19 replies the prompt was not written on, 17 (only the games with a tag)
+and 18 (without them) are read right this way.
 
 The engine turns the readings into state changes (reconcile), each through the TurnUpdates of chat_state.py, and each
 needs evidence in the user's words (the guards below): without it the condition stays as it was. When the review or
@@ -44,7 +49,7 @@ from dataclasses import dataclass, field
 from pydantic import ValidationError
 
 from . import chat_nlu as nlu
-from .chat_state import MAX_RECENT, ChatState, RecentAnswer, RecentRead, TurnUpdate, apply_update
+from .chat_state import MAX_RECENT, ChatState, Offer, RecentAnswer, RecentRead, TurnUpdate, apply_update
 from .models import Lang
 
 Complete = Callable[[list[dict], dict], dict]  # (messages, JSON schema) -> parsed JSON, as in chat_nlu.py
@@ -60,6 +65,7 @@ TAG_ANSWERS = ["unanswered", "want", "avoid", "either"]
 PRICE_ANSWERS = ["unanswered", "yes", "no", "either"]
 ANSWER_OF = {"unanswered": "none", "want": "yes", "avoid": "no", "yes": "yes", "no": "no", "either": "either"}
 ANSWER_TO_BUTTON = {"yes": "yes", "no": "no", "either": "no_preference"}
+BUTTON_TO_ANSWER = {button: answer for answer, button in ANSWER_TO_BUTTON.items()}
 
 # The engine's guards: each change needs evidence, and without it nothing changes. Module constants, so that tests
 # and the evaluation can turn one off.
@@ -172,6 +178,20 @@ q: 「かわいい」がいい？
 
 # The second look's system prompt: two yes / no questions about each condition the review would change, with the words
 # that show it. (Asked as one choice of three, the model takes "I never asked for it" for "I dislike it".)
+OFFER_REPLY_PROMPT = """システムがユーザに提案をしました。ユーザの返事が、その提案を受け入れたのか、断ったのかを判断します。
+
+reply:
+- "accept": 提案どおりにしてほしい（「うん」「それでお願い」「いいね」）
+- "decline": 提案どおりにしなくていい、いまのままでいい（「いいえ」「ううん」「やめとく」「遠慮します」「大丈夫です」「いや、いいです」「いらない」）
+- "other": 提案への返事ではない（別の希望、質問、感想）
+
+返事に別の希望が続いていても、提案への返事の部分で判断します。
+
+出力: {"reply": "..."}"""
+OFFER_REPLIES = ["accept", "decline", "other"]
+OFFER_REPLY_SCHEMA = {"type": "object", "properties": {"reply": {"type": "string", "enum": OFFER_REPLIES}},
+                      "required": ["reply"]}
+
 CONFIRM_PROMPT = """ゲームを探しているユーザとシステムの会話です。システムはユーザの言葉から条件を読み取って覚えますが、読み違えることがあります。
 条件ごとに、ユーザ本人の気持ちについての質問に答えてください。根拠はユーザ自身の言葉だけです。システムの読み取りや質問は根拠になりません。
 
@@ -262,10 +282,18 @@ def _price_text(kind: str, amount: float, lang: str) -> str:
     return f"予算: ${amount:g} 以下" if kind == "max_price" else f"予算: ${amount:g} より上"
 
 
-def question_text(names, key: str | None, lang: str) -> str:
-    """The question on screen, with what each answer means; the part before "（" is the question alone."""
+def question_text(names, key: str | None, lang: str, offer: Offer | dict | None = None) -> str:
+    """The question on screen, with what each answer means; the part before "（" is the question alone. `offer` when it
+    offers `key` in place of words the graph has no tag for: a no then leaves the conditions as they are."""
     if not key:
         return ""
+    if offer is not None:
+        offer = Offer.model_validate(offer)
+        label, words = _label(names, key, lang), offer.words.replace("（", "(")
+        ask, yes = (f"「{label}」のゲームだけに絞る", "絞る") if offer.side == "include" else \
+            (f"「{label}」のゲームを外す", "外す")
+        # the reason comes last: put first, qwen3.5:9b read "いや、いいです" as a yes
+        return f"{ask}？（yes = {yes} / no = 断る。「{words}」に合うタグがないので、その代わり）"
     if key.startswith("price:"):
         amount = float(key.split(":", 1)[1])
         return f"予算は ${amount:g} 以下がいい？（yes = ${amount:g} 以下にする / no = ${amount:g} より高いものにする）"
@@ -345,7 +373,8 @@ def ledger(state: ChatState, names, lang: str, history: list[dict]) -> list[Item
     return items
 
 
-def render(history: list[dict], items: list[Item], pending: str | None, message: str, names, lang: str) -> str:
+def render(history: list[dict], items: list[Item], pending: str | None, message: str, names, lang: str,
+           offer: Offer | None = None) -> str:
     """The review's user message: the last turns, the ledger, the question on screen and the message."""
     lines = ["これまでの会話:"]
     recent = history[-MAX_RECENT:]
@@ -365,24 +394,25 @@ def render(history: list[dict], items: list[Item], pending: str | None, message:
             lines.append(f"[{number}] ユーザ: （ボタン）「{question_text(names, button['key'], lang).split('（')[0]}」に「{answer}」")
         lines.append("    システムの読み取り: " + _read_text(turn.get("read") or {}, names, lang))
         if turn.get("asked"):
-            lines.append("    システムの質問: " + question_text(names, turn["asked"], lang).split("（")[0])
+            lines.append("    システムの質問: " + question_text(names, turn["asked"], lang, turn.get("offer")).split("（")[0])
     lines.append("いまの条件:")
     lines += [f"{item.id}: {item.text}" for item in items] or ["（なし）"]
     if pending:
         lines.append("質問中:")
-        lines.append("q: " + question_text(names, pending, lang))
+        lines.append("q: " + question_text(names, pending, lang, offer))
     lines.append(f"最新の発言: 「{message}」")
     return "\n".join(lines)
 
 
-def review_schema(items: list[Item], pending: str | None) -> dict:
-    """The review's output format for the turn: every field required, the ledger and q as closed enums."""
+def review_schema(items: list[Item], pending: str | None, offer: Offer | None = None) -> dict:
+    """The review's output format for the turn: every field required, the ledger and q as closed enums. An offer is
+    answered with yes / no, as the budget question is: a no to it does not say that the user avoids the tag."""
     props: dict = {"meaning": {"type": "string"}}
     for item in items:
         props[item.id] = {"type": "string", "enum": STATUS[item.kind]}
     if pending:
         props["q_words"] = {"type": "string"}  # before q: the words first, then what they answer
-        props["q"] = {"type": "string", "enum": PRICE_ANSWERS if pending.startswith("price:") else TAG_ANSWERS}
+        props["q"] = {"type": "string", "enum": PRICE_ANSWERS if offer or pending.startswith("price:") else TAG_ANSWERS}
     props["mentions"] = {"type": "array", "maxItems": nlu.MAX_MENTIONS, "items": {
         "type": "object", "required": ["text", "kind", "polarity", "english"], "properties": {
             "text": {"type": "string"}, "kind": {"type": "string", "enum": ["tag", "game", "studio", "other"]},
@@ -395,14 +425,17 @@ def review_schema(items: list[Item], pending: str | None) -> dict:
     return {"type": "object", "properties": props, "required": list(props)}
 
 
-def read_review(raw, items: list[Item], pending: str | None) -> Review | None:
+def read_review(raw, items: list[Item], pending: str | None, offer: Offer | None = None) -> Review | None:
     """The review, field by field; None when the output is not an object (the turn then changes nothing). A field
-    that is missing or not one of its values keeps the item as it is; `meaning` is for the log only."""
+    that is missing or not one of its values keeps the item as it is; `meaning` is for the log only. The answer to an
+    offer is turned into one about its tag (Offer.answer), as every other answer is."""
     if not isinstance(raw, dict) or not raw:
         return None
     review = Review(meaning=str(raw.get("meaning") or "")[:300])
     if pending:
         review.answer = ANSWER_OF.get(raw.get("q"), "none")
+        if offer and review.answer in ANSWER_TO_BUTTON:
+            review.answer = BUTTON_TO_ANSWER[offer.answer(ANSWER_TO_BUTTON[review.answer])]
         review.quote = str(raw.get("q_words") or "")[:300]
     for item in items:
         review.verdicts[item.id] = VERDICT_OF[item.kind].get(raw.get(item.id), "keep")
@@ -429,6 +462,33 @@ def _usd(amount: float | None, currency: str | None) -> float | None:
     if amount is None:
         return None
     return round(amount / nlu.JPY_PER_USD, 2) if currency == "JPY" else amount
+
+
+# an amount of yen as written: "1,000円" (not "1万円" or "千円": those are left to the review)
+STATED_YEN = re.compile(r"(\d[\d,]*)\s*(?:円|yen|jpy)")
+SAME_AMOUNT = 0.2  # how far off the review's own conversion of a stated amount may be ("2000円" as 14 dollars)
+
+
+def _stated_prices(review: Review, state: ChatState, pending: str | None, message: str) \
+        -> tuple[float | None, float | None]:
+    """The review's maximum and minimum price in dollars, as the message states them. The review also converts yen
+    itself, and badly ("1000円" came back as 6.7 yen or 580 yen), so yen the message writes are taken from there.
+    And it takes over the amount of an earlier question the user passed over ("うん" to "only 2D games?" set the
+    budget of the question before): an amount that only such a question named is not the message's."""
+    amounts = {"max": _usd(review.max_price, review.currency), "min": _usd(review.min_price, review.currency)}
+    held = {"max": state.max_price, "min": state.min_price}
+    stated = [_usd(float(number.replace(",", "")), "JPY") for number in STATED_YEN.findall(_plain(message))]
+    given = [side for side in amounts if amounts[side] is not None]
+    for side in given:
+        nearest = min(stated, key=lambda amount: abs(amount - amounts[side]), default=None)
+        if nearest is not None and amounts[side] != held[side] and (len(stated) == len(given) == 1
+                                    or abs(nearest - amounts[side]) <= SAME_AMOUNT * nearest):
+            amounts[side] = nearest
+    if not nlu.is_price(message) and not (pending or "").startswith("price:"):
+        earlier = {float(key.split(":", 1)[1]) for key in state.asked if key.startswith("price:")}
+        if any(amounts[side] in earlier for side in given):
+            return None, None
+    return amounts["max"], amounts["min"]
 
 
 def _quote_answers(quote: str, pending: str, pending_names: list[str], linked: dict, existing: set[str],
@@ -491,7 +551,7 @@ def confirm_text(history: list[dict], items: list[Item], message: str, names, la
             answer = {"yes": "はい", "no": "いいえ", "no_preference": "どちらでも"}[button["answer"]]
             lines.append(f"ユーザ: {question_text(names, button['key'], lang).split('（')[0]} → {answer}")
         if turn.get("asked"):
-            lines.append("システム: " + question_text(names, turn["asked"], lang).split("（")[0])
+            lines.append("システム: " + question_text(names, turn["asked"], lang, turn.get("offer")).split("（")[0])
     lines += [f"ユーザ（最新の発言）: 「{message}」", "", "条件（システムの読み取り）:"]
     return "\n".join(lines + [f"{item.id}: {item.text.split('いま:')[0].split('（[')[0].strip()}" for item in items])
 
@@ -569,12 +629,13 @@ def read_confirm(raw, items: list[Item], message: str, said: list[str], review: 
 
 def reconcile(state: ChatState, pending: str | None, items: list[Item], review: Review, linked: dict,
               message: str, confirmed: dict[str, str] | None = None,
-              pending_names: list[str] | None = None) -> tuple[ChatState, dict]:
+              pending_names: list[str] | None = None, answer_decided: bool = False) -> tuple[ChatState, dict]:
     """The state after the turn (its `turn` as in `state`: DialogueEngine.apply counts the turn), and what changed
     (for the reply's facts and the log). The order: the ledger verdicts, then the new mentions, then the answer to
     the pending question, then the prices the message states. `linked` is Parser.link_mentions' result for the
     review's mentions, `confirmed` the second look at the conditions the review would change (read_confirm; an item it
-    does not have stays) and at the new exclusions, `pending_names` the question's labels."""
+    does not have stays) and at the new exclusions, `pending_names` the question's labels. With
+    `answer_decided` the answer was judged on its own (an offer's) and needs no words to show for it."""
     confirmed = confirmed or {}
     removed, reversed_, dropped_anchors, cleared, vetoed = [], [], [], [], []
     ungrounded = []
@@ -658,14 +719,15 @@ def reconcile(state: ChatState, pending: str | None, items: list[Item], review: 
     anchors = [a for a in linked["anchors"] if a not in dropped_anchors]
     answer = review.answer if pending else "none"
     answer_vetoed = False
-    if ANSWER_NEEDS_QUOTE and answer != "none" and \
+    if ANSWER_NEEDS_QUOTE and not answer_decided and answer != "none" and \
             not _quote_answers(review.quote, pending, pending_names or [], linked, existing, message):
         answer, answer_vetoed = "none", True
     if pending and not pending.startswith("price:"):
-        # a mention of the pending key is the answer to it
-        if pending in include and pending not in exclude and answer in ("none", "yes"):
+        # a mention of the pending key is the answer to it; it says more than a declined offer ("いや、2Dも苦手")
+        declined = ("either",) if state.offer is not None and state.offer.key == pending else ()
+        if pending in include and pending not in exclude and answer in ("none", "yes", *declined):
             answer = "yes"
-        elif pending in exclude and pending not in include and answer in ("none", "no"):
+        elif pending in exclude and pending not in include and answer in ("none", "no", *declined):
             answer = "no"
         include = [k for k in include if k != pending]
         exclude = [k for k in exclude if k != pending]
@@ -676,8 +738,7 @@ def reconcile(state: ChatState, pending: str | None, items: list[Item], review: 
         updates.append(TurnUpdate(include=include, exclude=exclude, anchors=anchors, relation=relation,
                                   tentative=True))
 
-    max_price = _usd(review.max_price, review.currency)
-    min_price = _usd(review.min_price, review.currency)
+    max_price, min_price = _stated_prices(review, state, pending, message)
     if max_price == 0 and nlu.FREE_TO_PLAY.search(message) and \
             not nlu.PRICE_WORDS.search(nlu.FREE_TO_PLAY.sub("", message)):
         max_price = None  # "基本無料" names a kind of game, not a budget (chat_nlu)
@@ -769,13 +830,14 @@ class ContextReader:
         message = text.strip()
         history = [turn.model_dump() for turn in state.recent]
         items = ledger(state, self.names, lang, history)
+        offer = state.offer if state.offer is not None and state.offer.key == pending else None
         messages = [{"role": "system", "content": REVIEW_PROMPT},
-                    {"role": "user", "content": render(history, items, pending, message, self.names, lang)}]
+                    {"role": "user", "content": render(history, items, pending, message, self.names, lang, offer)}]
         calls: list[dict] = []
         info: dict = {"path": "review", "prompt_chars": sum(len(m["content"]) for m in messages), "calls": calls}
         token = TIMINGS.set(calls)
         try:
-            schema = review_schema(items, pending)
+            schema = review_schema(items, pending, offer)
             review = None
             for _ in range(TRIES):  # an output cut off at the token cap is no JSON: once more
                 try:
@@ -783,7 +845,7 @@ class ContextReader:
                 except (OSError, ValueError) as error:  # Ollama failed or timed out: change nothing
                     return _unchanged(state, info, repr(error))
                 info["raw"] = raw
-                review = read_review(raw, items, pending)
+                review = read_review(raw, items, pending, offer)
                 if review is not None:
                     break
             if review is None:
@@ -793,17 +855,39 @@ class ContextReader:
                 linked = self.parser.link_mentions(message, review.mentions)
             except (OSError, ValueError) as error:
                 return _unchanged(state, info, repr(error))
+            decided = self._offer_reply(offer, message, lang, info) if offer else None
+            if decided:
+                review.answer = {"accept": BUTTON_TO_ANSWER[offer.answer("yes")],
+                                 "decline": BUTTON_TO_ANSWER[offer.answer("no")], "other": "none"}[decided]
+                if decided != "other" and not grounded(review.quote, "", message):
+                    review.quote = message
             confirmed = self._confirm(state, pending, history, items, review, linked, message, lang, info)
         finally:
             TIMINGS.reset(token)
         info["links"] = linked["links"]
         pending_names = [_label(self.names, pending, "ja"), _label(self.names, pending, "en")] if pending else []
+        if offer:  # "3Dじゃなければいい" answers the offer of 2D for "3D"
+            pending_names.append(offer.words)
         after, changes = reconcile(state, pending, items, review, linked, message,
-                                   confirmed, pending_names)
+                                   confirmed, pending_names, decided is not None)
         read, answered = _what_was_read(state, pending, changes)
         return ContextReading(state=after, read=read, answered=answered, changes=changes,
                               unmatched=list(linked["unmatched"]), info=info)
 
+
+    def _offer_reply(self, offer: Offer, message: str, lang: str, info: dict) -> str | None:
+        """Whether the message takes the offer: "accept", "decline" or "other" (OFFER_REPLY_PROMPT). None when the
+        call fails: the review's own answer then stands."""
+        question = question_text(self.names, offer.key, lang, offer).split("（")[0]
+        try:
+            raw = self.complete([{"role": "system", "content": OFFER_REPLY_PROMPT},
+                                 {"role": "user", "content": f"システムの提案: 「{question}」\nユーザの返事: 「{message}」"}],
+                                OFFER_REPLY_SCHEMA)
+        except (OSError, ValueError) as error:
+            info["offer_reply"] = repr(error)
+            return None
+        info["offer_reply"] = reply = raw.get("reply") if isinstance(raw, dict) else None
+        return reply if reply in OFFER_REPLIES else None
 
     def _confirm(self, state: ChatState, pending: str | None, history: list[dict], items: list[Item], review: Review,
                  linked: dict, message: str, lang: str, info: dict) -> dict[str, str]:

@@ -107,6 +107,22 @@ def _read_in_context(state, pending, text, lang):
     return _parser_box["context"].read(state, pending, text, lang)
 
 
+def _suggest(state, user, unread, lang):
+    """What to offer for the words of a message that no tag was found for (chat_offer.py), on the context's model."""
+    from .chat_nlu import ollama_embed
+    from .chat_offer import Suggester, Suggestion, japanese_index
+
+    parser, names = _load_parser(), get_dialogue_engine().names
+    with _parser_lock:
+        if "suggester" not in _parser_box:
+            try:
+                japanese = japanese_index(names, ollama_embed)
+            except (OSError, RuntimeError) as error:
+                return Suggestion(info={"failed": repr(error)})
+            _parser_box["suggester"] = Suggester(parser, names, _context_complete, japanese)
+    return _parser_box["suggester"](state, user, unread, lang)
+
+
 # qwen3.5:9b wrote faithful reasons far more often than qwen2.5:7b in E4 (0.97 against 0.59)
 EXPLAIN_MODEL = os.environ.get("DIALOGUE_EXPLAIN_MODEL", "qwen3.5:9b")
 
@@ -126,7 +142,7 @@ def get_dialogue_engine() -> DialogueEngine:
     return DialogueEngine(retriever, load_catalog(reader), Names(reader), lambda appids: game_info(reader, appids),
                           _parse, mode="tier" if tier else "hard",
                           explainer=Explainer(_explain_complete) if os.environ.get("DIALOGUE_EXPLAIN", "1") != "0"
-                          else None, context=_read_in_context)
+                          else None, context=_read_in_context, suggest=_suggest)
 
 
 @asynccontextmanager

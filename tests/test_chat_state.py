@@ -256,3 +256,21 @@ def test_restricted_to_also_filters_the_question_and_the_turns():
     assert first.read == RecentRead(include=["tag:co_op"], anchors=["400"], max_price=10)
     assert second.button == RecentAnswer(key="price:10", answer="no") and second.asked == "tag:co_op"
     assert ChatState(pending="price:10").restricted_to(set(), set()).pending == "price:10"
+
+
+def test_an_offer_belongs_to_the_question_on_screen():
+    offer = {"key": "tag:2d", "side": "include", "words": " 3D " + "x" * 100}
+    state = ChatState(pending="tag:2d", offer=offer, recent=[{"user": "a", "asked": "tag:2d", "offer": offer}])
+    assert state.offer.words == ("3D " + "x" * 100)[:60] and state.recent[0].offer == state.offer
+    assert ChatState(**state.model_dump()) == state
+    assert apply_update(state, TurnUpdate(include=["tag:cute"])).offer == state.offer
+    # another question on screen, or a malformed offer from the browser: none
+    assert ChatState(pending="tag:cute", offer=offer).offer is None
+    assert ChatState(offer=offer).offer is None
+    assert ChatState(recent=[{"user": "a", "asked": "tag:cute", "offer": offer}]).recent[0].offer is None
+    for bad in ({"key": "price:5", "side": "include", "words": "a"}, {"key": "tag:2d", "side": "both", "words": "a"},
+                {"key": "tag:2d", "side": "include", "words": " "}, "tag:2d", 3):
+        assert ChatState(pending="tag:2d", offer=bad).offer is None
+    known = state.restricted_to({"tag:cute"}, set())
+    assert known.offer is None and known.pending is None and known.recent[0].offer is None
+    assert state.restricted_to({"tag:2d"}, set()).offer == state.offer

@@ -30,6 +30,7 @@ MAX_SEEN_GAMES = 300
 MAX_ASKED = 30
 MAX_RECENT = 3  # the turns the next typed message is read with (chat_context.py)
 MAX_TURN_TEXT = 300  # dialogue.MAX_TEXT, the longest message a turn takes
+MAX_OFFER_WORDS = 60  # the user's words an offer stands in for
 
 Relation = Literal["similar", "same_developer", "co_played"]
 AttributeKind = Literal["tag", "studio", "price"]
@@ -87,6 +88,34 @@ class RecentRead(BaseModel):
         return _clean(values if isinstance(values, list) else [], APPID, MAX_ANCHORS)
 
 
+class Offer(BaseModel):
+    """A tag the system asked to use in place of words the graph has no tag for (chat_offer.py): "3Dは苦手" with no 3D
+    tag, and "only 2D games instead?". `words` are the user's, `side` what a yes does with `key`: include keeps only
+    the games with it, exclude leaves them out. A no only declines the offer: the key goes to neither side."""
+
+    key: str = Field(pattern=r"^tag:[a-z0-9_]+$")
+    side: Literal["include", "exclude"]
+    words: str = Field(min_length=1)
+
+    @field_validator("words", mode="before")
+    @classmethod
+    def _clean_words(cls, value: Any) -> Any:
+        return value.strip()[:MAX_OFFER_WORDS] if isinstance(value, str) else value
+
+    def answer(self, answer: Answer) -> Answer:
+        """The answer to the offer as an answer about its key (as to "do you want `key`?")."""
+        if answer != "yes":
+            return "no_preference"
+        return "yes" if self.side == "include" else "no"
+
+
+def _offer_or_none(value: Any) -> "Offer | None":
+    try:
+        return None if value is None else Offer.model_validate(value)
+    except ValidationError:
+        return None
+
+
 class RecentAnswer(BaseModel):
     """An answer to a question: an attribute key (a price band "price:<amount>" for the budget question)."""
 
@@ -101,12 +130,14 @@ class RecentTurn(BaseModel):
     - button: the question the turn answered, with a button or with its text read as the answer
     - read: what the turn put into the state (RecentRead)
     - asked: the question the system asked after the turn, None when it asked none
+    - offer: when that question offered `asked` in place of words the graph has no tag for
     """
 
     user: str | None = None
     button: RecentAnswer | None = None
     read: RecentRead = Field(default_factory=RecentRead)
     asked: str | None = None
+    offer: Offer | None = None
 
     @field_validator("user", mode="before")
     @classmethod
@@ -129,6 +160,17 @@ class RecentTurn(BaseModel):
     def _clean_asked(cls, value: Any) -> str | None:
         return _key_or_none(value)
 
+    @field_validator("offer", mode="before")
+    @classmethod
+    def _clean_offer(cls, value: Any) -> Offer | None:
+        return _offer_or_none(value)
+
+    @model_validator(mode="after")
+    def _offer_is_asked(self) -> "RecentTurn":
+        if self.offer is not None and self.offer.key != self.asked:
+            self.offer = None
+        return self
+
 
 class ChatState(BaseModel):
     """What the user has said so far, as graph IDs.
@@ -144,6 +186,7 @@ class ChatState(BaseModel):
     `pending` is the question on screen after the last response (an attribute key, None when none), and `recent` the
     last MAX_RECENT turns with text or an answer, oldest first: the next typed message is read in their context
     (chat_context.py). A state without them (an older client's) has its next message read as a first one.
+    `offer` is set when `pending` is offered in place of words the graph has no tag for: a no then only declines it.
     """
 
     include: list[str] = Field(default_factory=list)
@@ -159,6 +202,7 @@ class ChatState(BaseModel):
     tentative: list[str] = Field(default_factory=list)
     tentative_relation: bool = False
     pending: str | None = None
+    offer: Offer | None = None
     recent: list[RecentTurn] = Field(default_factory=list)
 
     @field_validator("include", "exclude", "tentative", mode="before")
@@ -180,6 +224,11 @@ class ChatState(BaseModel):
     @classmethod
     def _clean_pending(cls, value: Any) -> str | None:
         return _key_or_none(value)
+
+    @field_validator("offer", mode="before")
+    @classmethod
+    def _clean_offer(cls, value: Any) -> Offer | None:
+        return _offer_or_none(value)
 
     @field_validator("recent", mode="before")
     @classmethod
@@ -214,6 +263,8 @@ class ChatState(BaseModel):
             self.tentative_relation = False
         elif self.relation is None:
             self.relation = "similar"
+        if self.offer is not None and self.offer.key != self.pending:
+            self.offer = None
         return self
 
     def restricted_to(self, known_attributes: set[str], known_appids: set[str]) -> "ChatState":
@@ -228,6 +279,7 @@ class ChatState(BaseModel):
                                                  "exclude": [key for key in turn.read.exclude if known(key)],
                                                  "anchors": [a for a in turn.read.anchors if a in known_appids]}),
             "asked": turn.asked if turn.asked is not None and known(turn.asked) else None,
+            "offer": turn.offer if turn.offer is not None and known(turn.offer.key) else None,
         }) for turn in self.recent]
         return ChatState(
             include=[key for key in self.include if known(key)],
@@ -243,6 +295,7 @@ class ChatState(BaseModel):
             tentative=[key for key in self.tentative if known(key)],
             tentative_relation=self.tentative_relation,
             pending=self.pending if self.pending is not None and known(self.pending) else None,
+            offer=self.offer,
             recent=recent,
         )
 
@@ -319,6 +372,7 @@ def apply_update(state: ChatState, update: TurnUpdate) -> ChatState:
         tentative=tentative,
         tentative_relation=tentative_relation,
         pending=state.pending,
+        offer=state.offer,
         recent=state.recent,
     )
 

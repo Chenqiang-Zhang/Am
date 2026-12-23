@@ -807,3 +807,45 @@ def test_opening_has_no_doubled_suffix_but_keeps_the_anchor_title():
             body = text.replace("ゲームゲーム系系", "")
             assert "系系" not in body and "ゲーゲーム" not in body and "ゲーのゲーム" not in body, text
             assert layer == "none" or text.startswith("ゲームゲーム系系")
+
+
+# ---- an offer to use a tag in place of words the graph has no tag for ----
+
+def offer_response(key: str, side: str) -> dict:
+    out = response(question=key)
+    out["turn"]["offer"] = {"side": side, "words": "夜っぽいの"}
+    return out
+
+
+@pytest.mark.parametrize("key, side, reply, stance", [
+    ("tag:horror", "include", "yes", "include"),  # the target has it
+    ("tag:action", "include", "no", None),  # it does not: declined
+    ("tag:horror", "exclude", "no", None),
+    ("tag:action", "exclude", "yes", "exclude"),
+])
+def test_an_offer_is_agreed_to_when_it_is_true_of_the_target(key, side, reply, stance):
+    button = opened(mode="button")
+    message = button.reply(2, offer_response(key, side))
+    assert message.button == {"key": key, "answer": reply}
+    assert button.intent.stance[key] == (stance or "neutral")
+    generic = set(BANK_DATA["answers"][reply])
+    truth = "include" if key == "tag:horror" else "exclude"
+    seen = set()
+    for seed in SEEDS:
+        typed = opened(seed)
+        answer = typed.reply(2, offer_response(key, side)).parts["answer"]
+        assert answer["offer"] == reply
+        if answer["form"] == "generic":  # a plain yes or no to the offer
+            assert answer["phrase"] in generic
+            assert typed.intent.stance[key] == (stance or "neutral")
+        else:  # what is true of the tag, in so many words
+            assert typed.intent.stance[key] == truth
+        seen.add(answer["form"])
+    assert "generic" in seen
+
+
+def test_an_offer_is_replayed_from_the_record():
+    engine = FakeEngine(offer_response("tag:action", "exclude"), response(shown=("100",)))
+    record = run_dialogue(PROFILE, 0, "typed", "none", BANK, WHITELIST, engine, echo_screen)
+    assert record["turns"][0]["question"]["offer"] == {"side": "exclude", "words": "夜っぽいの"}
+    assert sim_user.replay(record, PROFILE, BANK, WHITELIST) == []

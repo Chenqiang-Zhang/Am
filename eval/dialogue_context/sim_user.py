@@ -27,7 +27,9 @@ Later turns:
   it ({"answer": {"key", "answer"}}); no text, no corrections; nothing pending: an empty request (the next list).
 - typed mode: first the corrections (below). Then the true answer in words: a tag question gets a generic reply,
   the tag's direct phrase or its indirect phrase, one third each where the lists exist ("either": generic or the
-  tag's either phrase); a price question the price phrases with {n} (the band in dollars; for $0 a phrase
+  tag's either phrase); an offer to use the tag in place of words the graph has no tag for ("offer" in the
+  response) is agreed to when it is true of the target, and else declined, which says nothing about the tag, or
+  answered with what is true of it (offer_reply); a price question the price phrases with {n} (the band in dollars; for $0 a phrase
   without {n} when there is one); a studio question the studio phrases with {name} (the question's label, the
   studio's name from the graph) or a generic reply. With probability EXTRA_SHARE a second wish follows
   (bank "extras"): a want phrase of another whitelisted tag of A* not yet stated, not asked on the screen (the
@@ -348,14 +350,23 @@ def state_of(response: dict | None) -> dict:
 
 
 def question_of(response: dict | None) -> dict | None:
-    """The pending question as the screen shows it: {"key", "label", "kind"} (a bare key is accepted too)."""
-    question = ((response or {}).get("turn") or {}).get("question")
+    """The pending question as the screen shows it: {"key", "label", "kind"} (a bare key is accepted too), with "offer"
+    when it offers the tag in place of words the graph has no tag for."""
+    turn = (response or {}).get("turn") or {}
+    question = turn.get("question")
     if isinstance(question, str):
         return {"key": question, "label": value_of(question), "kind": kind_of(question)}
     if isinstance(question, dict) and question.get("key"):
         return {"key": question["key"], "label": question.get("label") or value_of(question["key"]),
-                "kind": question.get("kind") or kind_of(question["key"])}
+                "kind": question.get("kind") or kind_of(question["key"]),
+                **({"offer": turn["offer"]} if turn.get("offer") else {})}
     return None
+
+
+def offer_reply(offer: dict, answer: str) -> str:
+    """The button's answer to an offer ("only the games with it?" / "without it?"), from the true answer about its
+    tag: yes when what it would do with the tag is true of the target, else no."""
+    return "yes" if answer == {"include": "yes", "exclude": "no"}[offer["side"]] else "no"
 
 
 def shown_of(response: dict | None) -> list[str]:
@@ -485,6 +496,12 @@ class SimulatedUser:
             if question is None:
                 return Message(parts={"nothing": True})
             answer = self.target.answer(question["key"])
+            if question.get("offer"):
+                reply = offer_reply(question["offer"], answer)
+                self.learn(question["key"], answer if reply == "yes" else "no_preference")
+                return Message(button={"key": question["key"], "answer": reply},
+                               parts={"answer": {"key": question["key"], "answer": answer, "form": "button",
+                                                 "offer": reply}})
             self.learn(question["key"], answer)
             return Message(button={"key": question["key"], "answer": answer},
                            parts={"answer": {"key": question["key"], "answer": answer, "form": "button"}})
@@ -546,14 +563,23 @@ class SimulatedUser:
                          ("indirect", entry.get("avoid_indirect"))]
             else:
                 forms = [("generic", generic), ("either", entry.get("either"))]
+            if question.get("offer"):  # "without it?" is agreed to in the words of a yes, though the tag is not wanted
+                offered = offer_reply(question["offer"], answer)
+                if (offered == "yes") != (answer == "yes"):
+                    forms[0] = ("generic", self._list(self.bank.answers, BANK_ANSWER[offered],
+                                                      FALLBACK_ANSWERS[BANK_ANSWER[offered]], f"answers.{offered}"))
             forms = [(form, options) for form, options in forms if options]
             form, options = self._pick(forms, turn, "answer-form", key)
             template = self._pick(options, turn, "answer", key)
             phrase = fill(template, {"x": question.get("label") or self.bank.label(key)})
             if answer == "yes":
                 self.note_free(key, phrase)
-        self.learn(key, answer)
         parts["answer"] = {"key": key, "answer": answer, "form": form, "phrase": phrase}
+        if question.get("offer"):
+            parts["answer"]["offer"] = offer_reply(question["offer"], answer)
+            if form == "generic" and parts["answer"]["offer"] == "no":
+                answer = "no_preference"  # a declined offer leaves the tag out of the conditions
+        self.learn(key, answer)
         return self.with_extra(turn, phrase, state, key, parts)
 
     def with_extra(self, turn: int, text: str, state: dict, question_key: str | None, parts: dict) -> str:
@@ -827,7 +853,7 @@ def rebuilt_response(entry: dict) -> dict:
     labels, names = view.get("labels") or {}, view.get("anchor_names") or {}
     state = dict(entry.get("state") or {})
     return {"state": state, "turn": {
-        "question": entry.get("question"), "candidates": [{"appid": appid} for appid in entry.get("shown") or []],
+        "question": entry.get("question"), "offer": (entry.get("question") or {}).get("offer"), "candidates": [{"appid": appid} for appid in entry.get("shown") or []],
         "state": {"include": [{"key": key, "label": labels.get(key)} for key in state.get("include") or []],
                   "exclude": [{"key": key, "label": labels.get(key)} for key in state.get("exclude") or []],
                   "anchors": [{"appid": appid, "name": names.get(str(appid))} for appid in state.get("anchors") or []]}}}

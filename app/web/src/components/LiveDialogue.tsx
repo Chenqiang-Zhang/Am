@@ -15,7 +15,7 @@ import { useI18n } from "../i18n";
 import ChatBubble, { ThinkingBubble } from "./ChatBubble";
 import DialogueStatePanel from "./DialogueStatePanel";
 import GameCard from "./GameCard";
-import { cardFromCandidate } from "./cardData";
+import { cardFromCandidate, meetsAll } from "./cardData";
 import { bareAnswer } from "./freeAnswer";
 import Mascot from "./Mascot";
 import QuestionWhy from "./QuestionWhy";
@@ -38,6 +38,35 @@ interface LiveTurn {
 interface Pending {
   said: string;
   steps: string[];
+}
+
+type DialogueText = ReturnType<typeof useI18n>["t"]["dialogue"];
+
+// The question on screen in words: an offer always in the screen's own, so that it says what a yes does.
+function questionText(turn: DialogueTurn, question: Attribute, d: DialogueText): string {
+  return turn.offer ? d.offer(turn.offer, question.label) : turn.reply?.ask ?? d.question(question);
+}
+
+function AnswerButtons({ turn, question, onAnswer }: {
+  turn: DialogueTurn;
+  question: Attribute;
+  onAnswer: (question: Attribute, answer: Answer, said: string) => void;
+}) {
+  const d = useI18n().t.dialogue;
+  const offer = turn.offer;
+  const answers = offer ? ANSWERS.filter((answer) => answer !== "no_preference") : ANSWERS;
+  const label = (answer: Answer) =>
+    !offer ? d.answers[answer] : answer === "yes" ? d.offerYes(offer, question.label) : d.offerNo;
+  return (
+    <>
+      {answers.map((answer) => (
+        <button key={answer} type="button" className={styles[`answer_${offer && answer === "no" ? "no_preference" : answer}`]}
+                onClick={() => onAnswer(question, answer, label(answer))}>
+          {label(answer)}
+        </button>
+      ))}
+    </>
+  );
 }
 
 interface Props {
@@ -135,7 +164,7 @@ export default function LiveDialogue({ devMode, heroEntrance = false, modes }: P
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
-  const onAnswer = (q: Attribute, answer: Answer) => send({ answer: { key: q.key, answer } }, d.answers[answer]);
+  const onAnswer = (q: Attribute, answer: Answer, said: string) => send({ answer: { key: q.key, answer } }, said);
   const onCard = (game: DialogueCandidate, action: CardActionKind) =>
     send({ card: { appid: game.appid, action } }, d.cardSaid[action](game.name));
   const onConfirm = (a: Attribute) => send({ confirm: [a.key] }, d.confirmSaid([a.label]));
@@ -214,16 +243,11 @@ export default function LiveDialogue({ devMode, heroEntrance = false, modes }: P
             <button type="button" className={styles.dockQuestion}
                     onClick={() => questionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" })}>
               <Mascot variant="avatar" />
-              <span className={styles.dockText}>{latest.turn.reply?.ask ?? d.question(question)}</span>
+              <span className={styles.dockText}>{questionText(latest.turn, question, d)}</span>
               <span className={styles.dockJump} aria-hidden="true">↓</span>
             </button>
             <div className={styles.dockAnswers}>
-              {ANSWERS.map((answer) => (
-                <button key={answer} type="button" className={styles[`answer_${answer}`]}
-                        onClick={() => onAnswer(question, answer)}>
-                  {d.answers[answer]}
-                </button>
-              ))}
+              <AnswerButtons turn={latest.turn} question={question} onAnswer={onAnswer} />
             </div>
           </div>
         )}
@@ -263,7 +287,7 @@ interface TurnProps {
   item: LiveTurn;
   latest: boolean;
   devMode: boolean;
-  onAnswer: (question: Attribute, answer: Answer) => void;
+  onAnswer: (question: Attribute, answer: Answer, said: string) => void;
   onCard: (game: DialogueCandidate, action: CardActionKind) => void;
   onRelax: (relaxation: Relaxation) => void;
   questionRef?: React.MutableRefObject<HTMLDivElement | null>;
@@ -276,8 +300,16 @@ function LiveTurnView({ item, latest, devMode, onAnswer, onCard, onRelax, questi
   const [expanded, setExpanded] = useState(false);
   const [allCards, setAllCards] = useState(false);
   const open = latest || expanded;
-  const cards = allCards ? turn.candidates : turn.candidates.slice(0, FIRST_CARDS);
-  const hidden = turn.candidates.length - cards.length;
+  // the games that meet every condition first, then those that meet only some, under a heading of their own
+  const met = turn.candidates.filter(meetsAll);
+  const games = [...met, ...turn.candidates.filter((game) => !meetsAll(game))];
+  const partial = games.length - met.length;
+  const cards = allCards ? games : games.slice(0, FIRST_CARDS);
+  const hidden = games.length - cards.length;
+  const list = (from: number, to: number) => cards.slice(from, to).map((game, i) => (
+    <GameCard key={game.appid} data={cardFromCandidate(game, from + i + 1, t, devMode)} rank={from + i + 1}
+              devMode={devMode} layout="row" onAction={latest ? (action) => onCard(game, action) : undefined} />
+  ));
   const user = turn.user;
   // a condition added, dropped or turned round, a budget named or dropped, or the message read as the answer
   const readSomething =
@@ -286,7 +318,7 @@ function LiveTurnView({ item, latest, devMode, onAnswer, onCard, onRelax, questi
     || user.max_price != null || user.min_price != null || !!user.cleared_budget || !!user.answer;
   const reply = turn.reply;
   const fallback = !reply && !!user.fallback; // the server could not read the message: nothing changed
-  const unmatched = !reply && !fallback && user.text && (user.unmatched?.length ?? 0) > 0;
+  const unmatched = !user.fallback && user.text && (user.unmatched?.length ?? 0) > 0; // the reply leaves these to us
   const readNothing = !reply && !fallback && user.text && !readSomething && (user.unmatched?.length ?? 0) === 0;
   const introAvatar = !fallback && !unmatched && !readNothing;
 
@@ -321,17 +353,18 @@ function LiveTurnView({ item, latest, devMode, onAnswer, onCard, onRelax, questi
           {open ? (
             <div className={styles.cards}>
               <div className={styles.list}>
-                {cards.map((game, i) => (
-                  <GameCard key={game.appid} data={cardFromCandidate(game, i + 1, t, devMode)} rank={i + 1}
-                            devMode={devMode} layout="row"
-                            onAction={latest ? (action) => onCard(game, action) : undefined} />
-                ))}
+                {partial > 0 && (met.length > 0
+                  ? <h3 className={styles.part}>{d.allMet(met.length)}</h3>
+                  : <p className={styles.partNote}>{d.noneMetAll}</p>)}
+                {list(0, met.length)}
+                {cards.length > met.length && partial > 0 && <h3 className={styles.partSome}>{d.someMet(partial)}</h3>}
+                {list(met.length, games.length)}
               </div>
               {hidden > 0 && (
                 <button type="button" className={styles.more} onClick={() => setAllCards(true)}>
-                  <span className={styles.moreLabel}>{d.showMore(hidden)} ▾</span>
+                  <span className={styles.moreLabel}>{d.showMore(hidden, Math.min(partial, hidden))} ▾</span>
                   <span className={styles.moreNames}>
-                    {turn.candidates.slice(FIRST_CARDS).map((g) => g.name).join(" · ")}
+                    {games.slice(FIRST_CARDS).map((g) => g.name).join(" · ")}
                   </span>
                 </button>
               )}
@@ -352,16 +385,11 @@ function LiveTurnView({ item, latest, devMode, onAnswer, onCard, onRelax, questi
       {turn.question && (
         <div ref={questionRef} className={styles.questionAnchor}>
           <ChatBubble role="assistant" avatar tone={latest ? "question" : "plain"}
-                      content={reply?.ask ?? d.question(turn.question)}>
+                      content={questionText(turn, turn.question, d)}>
             {latest && (
               <>
                 <div className={styles.answerRow}>
-                  {ANSWERS.map((answer) => (
-                    <button key={answer} type="button" className={styles[`answer_${answer}`]}
-                            onClick={() => onAnswer(turn.question as Attribute, answer)}>
-                      {d.answers[answer]}
-                    </button>
-                  ))}
+                  <AnswerButtons turn={turn} question={turn.question} onAnswer={onAnswer} />
                 </div>
                 <p className={styles.answerHint}>{d.answerHint}</p>
               </>

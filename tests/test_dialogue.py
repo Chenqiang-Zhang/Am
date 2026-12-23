@@ -265,7 +265,7 @@ def test_a_first_message_goes_to_the_parser_and_a_later_one_to_the_context_reade
     assert first["state"]["pending"] == question
     assert first["state"]["recent"] == [{"user": FIRST, "button": None, "asked": question, "read": {
         "include": ["tag:co_op", "tag:horror"], "exclude": [], "anchors": [], "relation": None, "max_price": None,
-        "min_price": None}}]
+        "min_price": None}, "offer": None}]
     e.turn(DialogueRequest(state=first["state"], text="  一人でやるのもいい  ", lang="en"))
     assert parser.texts == [FIRST]
     call = context.calls[0]
@@ -421,7 +421,7 @@ def test_the_log_says_how_the_text_was_read(tmp_path):
     log = [json.loads(line) for line in next(tmp_path.glob("*.jsonl")).open()]
     assert log[0]["context"] == {"path": "first", "unmatched": ["夜に"]}
     assert log[1]["context"] == {"path": "review", "meaning": "m", "raw": {"q": "unanswered"}, "links": [],
-                                 "confirm": {"c0": {"wants": "no"}}, "confirm_failed": None, "changes": changes(), "unmatched": ["夜中"], "fallback": None, "prompt_chars": 1234,
+                                 "confirm": {"c0": {"wants": "no"}}, "confirm_failed": None, "offer_reply": None, "changes": changes(), "unmatched": ["夜中"], "fallback": None, "prompt_chars": 1234,
                                  "calls": [{"model": "x", "seconds": 1.0}]}
     assert log[2]["context"] is None and "correction" not in log[2]
 
@@ -510,3 +510,112 @@ def test_the_api_reads_a_later_message_on_the_context_model_with_the_parsers_ind
     assert reading.info["calls"] == [{"model": main.CONTEXT_MODEL}] * 2
     reader = main._parser_box["context"]
     assert reader.names is names and reader.parser.indexes == {} and reader.parser.complete is main._context_complete
+
+
+# ---- a condition offered in place of words no tag was found for (chat_offer.py) ----
+
+from app.api.chat_offer import Suggestion  # noqa: E402
+from app.api.chat_state import Offer  # noqa: E402
+
+
+class FakeSuggest:
+    """chat_offer.Suggester: always the same suggestion; records its calls."""
+
+    def __init__(self, *offers, idle=()):
+        self.suggestion = Suggestion(offers=[Offer(key=k, side=s, words=w) for k, s, w in offers], idle=list(idle),
+                                     info={"raw": {}})
+        self.calls = []
+
+    def __call__(self, state, user, unread, lang):
+        self.calls.append((state, user, unread, lang))
+        return self.suggestion
+
+
+def offering(tmp_path, suggest, include=("tag:co_op",), unmatched=("3D",), context=None):
+    e = engine(FakeParser({FIRST: FakeParse(include=list(include), unmatched=list(unmatched))}), tmp_path, context)
+    e.suggest = suggest
+    return e
+
+
+def test_an_offer_takes_the_place_of_the_question_and_changes_no_condition(tmp_path):
+    suggest = FakeSuggest(("tag:horror", "include", "3D"))
+    first = offering(tmp_path, suggest).turn(DialogueRequest(text=FIRST))
+    turn, state = first["turn"], first["state"]
+    assert turn["question"]["key"] == "tag:horror" and turn["offer"] == {"side": "include", "words": "3D"}
+    assert turn["why"] is None and turn["user"]["unmatched"] == ["3D"]
+    assert state["include"] == ["tag:co_op"] and state["exclude"] == []
+    assert state["pending"] == "tag:horror" and "tag:horror" in state["asked"]
+    assert state["offer"] == state["recent"][0]["offer"] == {"key": "tag:horror", "side": "include", "words": "3D"}
+    seen, user, unread, lang = suggest.calls[0]
+    assert (seen.include, user["text"], unread, lang) == (["tag:co_op"], FIRST, ["3D"], "ja")
+    log = [json.loads(line) for path in tmp_path.glob("*.jsonl") for line in path.read_text("utf-8").splitlines()]
+    assert log[0]["context"]["offer"] == {"raw": {}, "offered": state["offer"], "idle": []}
+
+
+@pytest.mark.parametrize("side, answer, include, exclude", [
+    ("include", "yes", ["tag:co_op", "tag:horror"], []), ("exclude", "yes", ["tag:co_op"], ["tag:horror"]),
+    # a no declines the offer; it does not say that the user avoids (or wants) the tag
+    ("include", "no", ["tag:co_op"], []), ("exclude", "no", ["tag:co_op"], []),
+    ("include", "no_preference", ["tag:co_op"], []),
+])
+def test_the_answer_to_an_offer(tmp_path, side, answer, include, exclude):
+    e = offering(tmp_path, FakeSuggest(("tag:horror", side, "3D")))
+    first = e.turn(DialogueRequest(text=FIRST))
+    second = e.turn(DialogueRequest(state=first["state"], answer={"key": "tag:horror", "answer": answer}))
+    assert (second["state"]["include"], second["state"]["exclude"]) == (include, exclude)
+    assert second["state"]["offer"] is None and second["turn"]["offer"] is None
+    assert (second["turn"]["question"] or {}).get("key") != "tag:horror"
+    assert len(e.suggest.calls) == 1  # a button has no unread words
+
+
+def test_the_same_answer_to_an_ordinary_question_keeps_its_meaning(tmp_path):
+    e = offering(tmp_path, FakeSuggest())
+    second = e.turn(DialogueRequest(state=ChatState(pending="tag:horror", turn=1),
+                                    answer={"key": "tag:horror", "answer": "no"}))
+    assert second["state"]["exclude"] == ["tag:horror"]
+
+
+@pytest.mark.parametrize("offers, idle, unread", [
+    ([("tag:co_op", "include", "3D")], [], []),  # already a condition: the words are read
+    ([("tag:co_op", "exclude", "3D")], [], ["3D"]),  # against a condition: not offered
+    ([], ["3D"], []),  # asks for nothing new
+    ([], [], ["3D"]),
+])
+def test_what_is_not_offered(tmp_path, offers, idle, unread):
+    turn = offering(tmp_path, FakeSuggest(*offers, idle=idle)).turn(DialogueRequest(text=FIRST))["turn"]
+    assert turn["offer"] is None and turn["user"]["unmatched"] == unread
+    assert turn["question"] is not None and turn["why"] is not None  # the questioner's own question
+
+
+def test_an_offer_that_would_leave_no_game_gives_way_to_the_next(tmp_path):
+    class NoHorror(FakeRetriever):
+        def retrieve(self, state, k):
+            return [] if "tag:horror" in state.firm else super().retrieve(state, k)
+
+    e = offering(tmp_path, FakeSuggest(("tag:horror", "include", "3D"), ("tag:action", "exclude", "速いの")),
+                 unmatched=["3D", "速いの"])
+    e.retriever = NoHorror()
+    turn = e.turn(DialogueRequest(text=FIRST))["turn"]
+    assert turn["question"]["key"] == "tag:action" and turn["offer"] == {"side": "exclude", "words": "速いの"}
+    assert turn["user"]["unmatched"] == ["3D", "速いの"]
+
+
+def test_a_later_message_is_not_offered_what_it_took_back_or_was_asked_before(tmp_path):
+    def reading(state, pending, text):
+        after = state.model_copy(update={"include": []})
+        return ContextReading(state=after, changes=changes(removed=["tag:horror"]), unmatched=["怖いの", "速いの"])
+
+    e = offering(tmp_path, FakeSuggest(("tag:horror", "exclude", "怖いの"), ("tag:action", "include", "速いの")),
+                 context=FakeContext(reading))
+    state = ChatState(include=["tag:horror"], asked=["tag:action"], turn=1, recent=[{"user": FIRST}])
+    turn = e.turn(DialogueRequest(state=state, text="怖いのは頼んでないよ"))["turn"]
+    assert turn["offer"] is None and turn["user"]["unmatched"] == ["速いの"]
+
+
+def test_a_reply_that_cannot_be_read_repeats_the_offer(tmp_path):
+    context = FakeContext(lambda state, pending, text: ContextReading(state=state, fallback="timed out"))
+    e = offering(tmp_path, FakeSuggest(("tag:horror", "include", "3D")), context=context)
+    first = e.turn(DialogueRequest(text=FIRST))
+    second = e.turn(DialogueRequest(state=first["state"], text="うーん"))
+    assert second["turn"]["question"]["key"] == "tag:horror"
+    assert second["turn"]["offer"] == {"side": "include", "words": "3D"} and second["state"]["offer"] == first["state"]["offer"]

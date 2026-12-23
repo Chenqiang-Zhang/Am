@@ -71,13 +71,15 @@ def looks(dislike="", withdraw="", wants="no"):
     return {"dislike_words": dislike, "dislikes": "yes" if dislike else "no", "withdraw_words": withdraw, "wants": wants}
 
 
-def read(state, message, pending=None, links=(), others=(), lang="ja", confirm=None, **raw):
-    """The reading of `message` when the review writes `raw` (a ledger item it leaves out stays as it is) and the
-    second look `confirm` (without it, the second look fails)."""
+def read(state, message, pending=None, links=(), others=(), lang="ja", confirm=None, reply=None, **raw):
+    """The reading of `message` when the review writes `raw` (a ledger item it leaves out stays as it is), the
+    second look `confirm` (without it, the second look fails) and the call about an offer `reply` (without it, that
+    call fails)."""
     review = {"meaning": "", "mentions": [], "relation": None, "max_price": None, "min_price": None, "currency": None,
               **({"q": "unanswered"} if pending else {}), **raw}
     return cc.ContextReader(Linker(links, others), NAMES,
-                            lambda messages, schema: review if "meaning" in schema["properties"] else confirm or {}
+                            lambda messages, schema: review if "meaning" in schema["properties"]
+                            else {"reply": reply} if "reply" in schema["properties"] else confirm or {}
                             ).read(state, pending, message, lang)
 
 
@@ -594,3 +596,127 @@ def test_an_output_cut_off_at_the_token_cap_is_asked_for_once_more():
     reading = cc.ContextReader(Linker(), NAMES, lambda messages, schema: calls.append(1) or {}).read(
         ONE_WANTED, "tag:cute", "うん", "ja")
     assert len(calls) == cc.TRIES and reading.fallback and reading.state is ONE_WANTED
+
+
+# ---- a reply to an offer (chat_offer.py): "no 3D tag: only the 2D games instead?" ----
+
+def offered(side="include", key="tag:2d", include=("tag:puzzle",)):
+    offer = {"key": key, "side": side, "words": "3Dゲーム"}
+    return ChatState(include=list(include), pending=key, offer=offer, turn=1,
+                     recent=[{"user": "3Dゲームは苦手なパズル好き", "read": {"include": list(include)}, "asked": key,
+                              "offer": offer}])
+
+
+def test_an_offer_is_asked_as_one_with_yes_and_no():
+    state = offered()
+    items = cc.ledger(state, NAMES, "ja", history(state))
+    text = cc.render(history(state), items, "tag:2d", "うん", NAMES, "ja", state.offer)
+    question = "「2D」のゲームだけに絞る？"
+    assert f"    システムの質問: {question}\n" in text
+    assert f"q: {question}（yes = 絞る / no = 断る。「3Dゲーム」に合うタグがないので、その代わり）" in text
+    assert cc.review_schema(items, "tag:2d", state.offer)["properties"]["q"]["enum"] == cc.PRICE_ANSWERS
+    assert cc.review_schema(items, "tag:2d")["properties"]["q"]["enum"] == cc.TAG_ANSWERS
+    assert "「2D」のゲームを外す？（yes = 外す / no = 断る。" in \
+        cc.question_text(NAMES, "tag:2d", "ja", offered("exclude").offer)
+
+
+@pytest.mark.parametrize("side, q, words, include, exclude, answered", [
+    ("include", "yes", "うん", ["tag:puzzle", "tag:2d"], [], "yes"),
+    ("exclude", "yes", "うん", ["tag:puzzle"], ["tag:2d"], "no"),
+    ("include", "no", "それはいいや", ["tag:puzzle"], [], "no_preference"),  # not "avoid 2D"
+    ("exclude", "no", "それはいいや", ["tag:puzzle"], [], "no_preference"),
+    ("include", "either", "どっちでも", ["tag:puzzle"], [], "no_preference"),
+    ("include", "yes", "3Dじゃなければいいよ", ["tag:puzzle", "tag:2d"], [], "yes"),  # about the offer's own words
+])
+def test_a_typed_reply_to_an_offer(side, q, words, include, exclude, answered):
+    reading = read(offered(side), words, "tag:2d", q=q, q_words=words)
+    assert (reading.state.include, reading.state.exclude) == (include, exclude)
+    assert reading.answered == RecentAnswer(key="tag:2d", answer=answered)
+
+
+def test_a_declined_offer_whose_tag_the_message_also_rules_out_excludes_it():
+    reading = read(offered(), "いや、2Dも苦手", "tag:2d", [link("2D", ["tag:2d"], "exclude", "2D")], q="no", q_words="いや",
+                   confirm={"n0": looks("2Dも苦手")})
+    assert reading.state.exclude == ["tag:2d"] and reading.state.include == ["tag:puzzle"]
+    # to an ordinary question, "either" and a mention do not add up to a no
+    plain = offered().model_copy(update={"offer": None})
+    assert read(plain, "2Dはどっちでも", "tag:2d", [link("2D", ["tag:2d"], "exclude", "2D")], q="either",
+                q_words="どっちでも").state.exclude == []
+
+
+@pytest.mark.parametrize("side, reply, include, exclude", [
+    ("include", "accept", ["tag:puzzle", "tag:2d"], []), ("exclude", "accept", ["tag:puzzle"], ["tag:2d"]),
+    ("include", "decline", ["tag:puzzle"], []), ("exclude", "decline", ["tag:puzzle"], []),
+    ("include", "other", ["tag:puzzle"], []),
+])
+def test_whether_an_offer_is_taken_is_judged_apart_from_the_review(side, reply, include, exclude):
+    # the review says the opposite, and copied the question for the answer's words
+    reading = read(offered(side), "…", "tag:2d", reply=reply, q="no" if reply == "accept" else "yes",
+                   q_words="「2D」のゲームだけに絞る？")
+    assert (reading.state.include, reading.state.exclude) == (include, exclude)
+    assert reading.info["offer_reply"] == reply
+    assert (reading.answered is None) == (reply == "other")
+
+
+def test_a_reply_that_takes_the_offer_may_add_a_wish_and_withdraws_nothing():
+    links = [link("ホラー", ["tag:horror"], english="Horror")]
+    state = read(offered(), "はい、あとホラーもいいな", "tag:2d", links, reply="accept", q="unanswered").state
+    assert set(state.include) == {"tag:puzzle", "tag:2d", "tag:horror"}
+    # "いや、いいです" declines the offer: its words do not take the puzzle games back
+    declined = read(offered(), "いや、いいです", "tag:2d", reply="decline", c0="drop",
+                    confirm={"c0": looks(withdraw="いや、いいです")})
+    assert declined.state.include == ["tag:puzzle"] and declined.state.exclude == []
+
+
+def test_the_question_apart_shows_only_the_offer_and_the_reply():
+    seen = []
+
+    def complete(messages, schema):
+        seen.append((messages, schema))
+        return {"reply": "accept"} if "reply" in schema["properties"] else {"meaning": "", "q": "unanswered", "mentions": []}
+
+    state = offered()
+    cc.ContextReader(Linker(), NAMES, complete).read(state, "tag:2d", "うん", "ja")
+    (apart,) = [messages for messages, schema in seen if "reply" in schema["properties"]]
+    assert apart[1]["content"] == "システムの提案: 「「2D」のゲームだけに絞る？」\nユーザの返事: 「うん」"
+    seen.clear()  # an ordinary question has no such call
+    cc.ContextReader(Linker(), NAMES, complete).read(state.model_copy(update={"offer": None}), "tag:2d", "うん", "ja")
+    assert not [1 for _, schema in seen if "reply" in schema["properties"]]
+
+
+# ---- the prices a message states ----
+
+@pytest.mark.parametrize("message, given, kept", [
+    # the review converts yen itself, and calls the result yen or gets it wrong
+    ("1000円以下だと嬉しい", {"max_price": 6.7, "currency": "JPY"}, (None, 6.67)),
+    ("安いのがいい、１，０００円以下", {"max_price": 580, "currency": "JPY"}, (None, 6.67)),
+    ("2000円くらいまでで", {"max_price": 14, "currency": "USD"}, (None, 13.33)),
+    ("1000円以下", {"max_price": 1000, "currency": "JPY"}, (None, 6.67)),
+    ("500円から1500円くらい", {"max_price": 1500, "min_price": 500, "currency": "JPY"}, (3.33, 10.0)),
+    ("15ドルまで", {"max_price": 15, "currency": "USD"}, (None, 15.0)),
+    # not written as a number with its unit: the review's reading stands
+    ("千円以下のやつ", {"max_price": 1000, "currency": "JPY"}, (None, 6.67)),
+    ("ワンコインで買えるやつ", {"max_price": 500, "currency": "JPY"}, (None, 3.33)),
+    ("無料のやつがいい", {"max_price": 0, "currency": "USD"}, (None, 0.0)),
+    # the amount of a question the user passed over, which the message does not speak of
+    ("うん、それでお願い", {"max_price": 5, "currency": "USD"}, (None, None)),
+    ("2Dも苦手なんだよなあ", {"max_price": 5, "min_price": 0, "currency": "USD"}, (None, None)),
+    ("さっきの予算でいいよ", {"max_price": 5, "currency": "USD"}, (None, 5.0)),
+])
+def test_a_price_is_the_messages_own(message, given, kept):
+    state = ChatState(include=["tag:puzzle"], asked=["price:5", "tag:cute"], pending="tag:cute", turn=2,
+                      recent=[turn("パズルがいい", {"include": ["tag:puzzle"]}, asked="price:5"),
+                              turn("3Dは苦手", asked="tag:cute")])
+    after = read(state, message, "tag:cute", **given).state
+    assert (after.min_price, after.max_price) == kept
+
+
+def test_a_budget_the_review_repeats_is_not_taken_for_the_messages_amount():
+    state = ChatState(max_price=10, turn=1, recent=[turn("10ドルまで", {"max_price": 10})])
+    for message in ("5ドル超えてもいいです", "1000円超えてもいいです"):
+        assert read(state, message, max_price=10, currency="USD").state.max_price == 10
+
+
+def test_the_price_question_on_screen_may_name_the_amount():
+    state = ChatState(asked=["price:5"], pending="price:5", turn=1, recent=[turn("パズルがいい", asked="price:5")])
+    assert read(state, "それでいいよ", "price:5", q="yes", q_words="それでいいよ", max_price=5, currency="USD").state.max_price == 5

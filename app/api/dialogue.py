@@ -10,7 +10,9 @@ each turn, so the server holds no session; the state is validated as untrusted i
    Buttons are firm and come after the text: an answer to the question, confirming or removing a tentative
    condition, a card's "something like this" / "same developer" (a new anchor) or "not this" (rejected).
 2. The retriever returns the list (LIST_SIZE games), which is recorded as shown, then the pool for the next
-   question (POOL_SIZE), as in the evaluation (eval/crs/simulator.py).
+   question (POOL_SIZE), as in the evaluation (eval/crs/simulator.py). When the text has words that no tag was
+   found for, the question is instead whether to use another tag in their place, if there is one (chat_offer.py):
+   a yes adds the condition, a no changes nothing.
 3. The response carries the new state and what the screen shows (dialogue_view.py). With an explainer, the LLM
    writes the system's reply (what was read, how many games fit, the next question in plain words) from the turn's
    facts, and the top games' reasons from their graph evidence only (chat_evidence.py, two calls side by side).
@@ -43,6 +45,7 @@ from .chat_state import (
     Answer,
     Candidate,
     ChatState,
+    Offer,
     RecentAnswer,
     RecentRead,
     RecentTurn,
@@ -61,6 +64,7 @@ from .models import Lang
 
 if TYPE_CHECKING:  # chat_context.py loads chat_nlu.py (numpy, the prompts): main.py imports it on first use
     from .chat_context import ContextReading
+    from .chat_offer import Suggestion
 
 LIST_SIZE = 10
 RELAX_COUNT_CAP = 100  # "100 or more" is enough to choose what to drop
@@ -127,6 +131,8 @@ class DialogueRequest(BaseModel):
 Parse = Callable[[str], TurnUpdate]
 # a later message read in context (chat_context.ContextReader.read): (state, question on screen, text, lang)
 Context = Callable[[ChatState, "str | None", str, Lang], "ContextReading"]
+# what to do about the words no tag was found for (chat_offer.Suggester): (state after the text, turn.user, words, lang)
+Suggest = Callable[[ChatState, dict, list[str], Lang], "Suggestion"]
 
 
 class DialogueEngine:
@@ -135,7 +141,8 @@ class DialogueEngine:
     def __init__(self, retriever: Retriever, catalog: QuestionCatalog, names: Names,
                  game_info: Callable[[list[str]], dict[str, dict]], parse: Parse | None,
                  mode: str = RETRIEVER_MODE, log_root: Path | None = LOG_ROOT,
-                 explainer: Explainer | None = None, context: Context | None = None) -> None:
+                 explainer: Explainer | None = None, context: Context | None = None,
+                 suggest: Suggest | None = None) -> None:
         self.retriever = retriever
         self.catalog = catalog
         self.questioner = EntropyQuestioner(catalog)
@@ -146,6 +153,7 @@ class DialogueEngine:
         self.log_root = log_root
         self.explainer = explainer
         self.context = context
+        self.suggest = suggest
 
     def button_updates(self, request: DialogueRequest, state: ChatState) -> list[TurnUpdate]:
         """The request's button updates, which come after its text so that a button wins: the answer to the
@@ -209,10 +217,34 @@ class DialogueEngine:
                 found.append((-count, i, {**option, "count": count, "capped": count >= RELAX_COUNT_CAP}))
         return [option for _, _, option in sorted(found)]
 
+    def offer(self, state: ChatState, after: ChatState, user: dict, unread: list[str],
+              lang: Lang) -> "tuple[Offer | None, list[str], Suggestion | None]":
+        """A condition to offer for the words no tag was found for, the words that stay unread, and what the LLM
+        made of them. Words that ask for nothing new, or for a condition this message set or took back, are not
+        unread. A condition is offered once, and only if games would be left (`after` has the shown ones)."""
+        if self.suggest is None or not unread:
+            return None, unread, None
+        suggestion = self.suggest(state, user, unread, lang)
+        settled = {"include": set(state.include), "exclude": set(state.exclude)}
+        handled = {item["key"] for name in ("removed", "reversed") for item in user[name]}
+        idle, chosen = set(suggestion.idle), None
+        for offer in suggestion.offers:
+            if offer.key in handled or offer.key in settled[offer.side]:
+                idle.add(offer.words)
+            elif chosen is None and offer.key not in state.include + state.exclude + state.asked:
+                tried = apply_update(after, TurnUpdate(**{offer.side: [offer.key]}))
+                chosen = offer if self.retriever.retrieve(tried, 1) else None
+        return chosen, [word for word in unread if word not in idle], suggestion
+
     def turn(self, request: DialogueRequest) -> dict:
         start = time.perf_counter()
+        sent = request
         dialogue_id = request.dialogue_id or uuid.uuid4().hex
         before = request.state or ChatState()
+        if before.offer is not None and request.answer is not None and request.answer.key == before.offer.key:
+            # yes / no to the offer, as an answer about its key (a no does not say that the user avoids it)
+            answer = AnswerInput(key=request.answer.key, answer=before.offer.answer(request.answer.answer))
+            request = request.model_copy(update={"answer": answer})
         text = (request.text or "").strip()
         lang = request.lang
         button = request.answer if request.answer is not None and ATTRIBUTE_KEY.match(request.answer.key) else None
@@ -242,14 +274,19 @@ class DialogueEngine:
         shown = self.retriever.retrieve(state, LIST_SIZE)
         after = record_shown(state, [candidate.appid for candidate in shown])
         pool: list[Candidate] = self.retriever.retrieve(after, POOL_SIZE) if shown else []
+        user = self.user_view(before, text, parsed, reading, button, pending, unmatched, lang)
+        offer, suggestion = None, None
         if reading is not None and reading.fallback is not None and pending:
-            question = pending  # the message could not be read: the question on screen is asked again
+            question, offer = pending, before.offer  # it could not be read: the question on screen is asked again
         else:
-            question = self.questioner.choose(after, pool) if pool else None
-        entropy = entropy_table(after, pool, self.catalog) if question else {}
+            if shown:
+                offer, unmatched, suggestion = self.offer(state, after, user, unmatched, lang)
+                user["unmatched"] = unmatched
+            question = offer.key if offer else self.questioner.choose(after, pool) if pool else None
+        entropy = entropy_table(after, pool, self.catalog) if question and not offer else {}
         if question is not None:
             after = record_question(after, question)
-        after = after.model_copy(update={"pending": question})
+        after = after.model_copy(update={"pending": question, "offer": offer})
         if text or button is not None:  # the turns the next message is read with (not those of other buttons)
             if reading is not None:
                 read = reading.read
@@ -260,7 +297,8 @@ class DialogueEngine:
                 read = RecentRead()
             answered = RecentAnswer(key=button.key, answer=button.answer) if button is not None \
                 else reading.answered if reading is not None else None
-            entry = RecentTurn(user=text or None, button=answered, read=_with_answer(read, button), asked=question)
+            entry = RecentTurn(user=text or None, button=answered, read=_with_answer(read, button), asked=question,
+                               offer=offer)
             after = after.model_copy(update={"recent": (list(before.recent) + [entry])[-MAX_RECENT:]})
         relax = self.relaxations(state) if not shown else []
         seconds = time.perf_counter() - start
@@ -273,12 +311,14 @@ class DialogueEngine:
             "state": after.model_dump(),
             "turn": {
                 "turn": state.turn,
-                "user": self.user_view(before, text, parsed, reading, button, pending, unmatched, lang),
+                "user": user,
                 "state": state_view(state, self.names, lang),
                 "candidates": views,
                 "question": self.names.attribute(question, lang) if question else None,
+                "offer": {"side": offer.side, "words": offer.words} if offer else None,
                 "answer": None,
-                "why": question_why(question, pool, entropy, self.catalog, self.names, lang) if question else None,
+                "why": question_why(question, pool, entropy, self.catalog, self.names, lang)
+                if question and not offer else None,
                 "hit_rank": None,
                 "relax": [{**option, "attribute": self.names.attribute(option["key"], lang) if option["key"] else None}
                           for option in relax],
@@ -293,9 +333,11 @@ class DialogueEngine:
             capped = len(pool) >= POOL_SIZE
             lines = turn_facts(response["turn"], self.action_lines(request, lang), lang,
                                POOL_SIZE if capped else len(appids), fully_met if state.tentative else None, capped)
-            written = self.explainer.respond(views, lines, lang, unmatched,
+            written = self.explainer.respond(views, lines, lang,
                                              [item["label"] for item in response["turn"]["state"]["exclude"]])
             explanations = written["explanations"]
+            if written["reply"] and (offer or not question):  # the screen words an offer itself
+                written["reply"]["ask"] = None
             response["turn"]["reply"] = written["reply"]
         explain_seconds = time.perf_counter() - explain_start
         for view in views:
@@ -305,12 +347,16 @@ class DialogueEngine:
             context = {"path": reading.info.get("path", "review"), "meaning": reading.info.get("meaning"),
                        "raw": reading.info.get("raw"), "links": reading.info.get("links"),
                        "confirm": reading.info.get("confirm"), "confirm_failed": reading.info.get("confirm_failed"),
+                       "offer_reply": reading.info.get("offer_reply"),
                        "changes": reading.changes,
                        "unmatched": reading.unmatched, "fallback": reading.fallback,
                        "prompt_chars": reading.info.get("prompt_chars"), "calls": reading.info.get("calls", [])}
         elif text:
             context = {"path": "first", "unmatched": unmatched}
-        self.log(dialogue_id, request, before, state, shown, len(pool), question, seconds, relax,
+        if suggestion is not None:
+            context["offer"] = {**suggestion.info, "offered": offer.model_dump() if offer else None,
+                                "idle": suggestion.idle}
+        self.log(dialogue_id, sent, before, state, shown, len(pool), question, seconds, relax,
                  explanations, explain_seconds, response["turn"]["reply"], context)
         return response
 

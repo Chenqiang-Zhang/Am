@@ -1,6 +1,6 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
 import type { Lang } from "./types/recommend";
-import type { Answer, Attribute, Relation } from "./types/dialogue";
+import type { Answer, Attribute, Offer, Relation } from "./types/dialogue";
 
 interface DialogueDict {
   modeLive: string;
@@ -51,7 +51,13 @@ interface DialogueDict {
   opening: (tags: string[], anchor: string | null, relation: Relation | null) => string;
   answers: Record<Answer, string>;
   question: (attribute: Attribute) => string;
+  offer: (offer: Offer, label: string) => string; // the question when it offers another tag for the user's words
+  offerYes: (offer: Offer, label: string) => string;
+  offerNo: string;
   listIntro: (count: number) => string;
+  allMet: (count: number) => string; // the list's two parts, when some games meet only some of the conditions
+  someMet: (count: number) => string;
+  noneMetAll: string;
   listHit: (rank: number) => string;
   stopped: string;
   passed: string;
@@ -73,7 +79,7 @@ interface DialogueDict {
   turnOf: (turn: number, total: number) => string;
   showAll: (count: number) => string;
   showLess: string;
-  showMore: (count: number) => string; // the live list starts with the top games only
+  showMore: (count: number, partial: number) => string; // the live list starts with the top games only
   simulatedAnswer: string;
   why: {
     title: string;
@@ -96,6 +102,7 @@ interface DialogueDict {
     noReviews: string;
     reviewCount: (count: number) => string;
     without: (label: string) => string;
+    missing: (label: string) => string;
     more: string;
     details: (reviews: number) => string;
     like: string;
@@ -224,7 +231,8 @@ const ja: Dict = {
     examples: ["協力プレイできるホラーゲーム", "Portalみたいなパズルゲーム", "1000円以下で遊べる短いゲーム"],
     readNothing: "条件を読み取れませんでした。ジャンルやゲーム名を入れて言い直してください。",
     readFailed: "うまく読み取れませんでした。条件はそのままです。",
-    unmatched: (words) => `${words.map((w) => `「${w}」`).join("")}はグラフの言葉に結びつけられませんでした。`,
+    unmatched: (words) =>
+      `${words.map((w) => `「${w}」`).join("")}に当てはまるタグが見つからなかったので、条件には入れていません。`,
     cardSaid: {
       similar: (name) => `${name}に近いものがいい`,
       same_developer: (name) => `${name}と同じ開発元のものがいい`,
@@ -267,7 +275,15 @@ const ja: Dict = {
       if (attribute.kind === "studio") return `開発元が ${attribute.label} のゲームがいいですか？`;
       return `「${attribute.label}」のゲームがいいですか？`;
     },
+    offer: (offer, label) =>
+      `「${offer.words}」というタグはありません。代わりに「${label}」のゲーム` +
+      (offer.side === "include" ? "だけに絞りますか？" : "を外しますか？"),
+    offerYes: (offer, label) => (offer.side === "include" ? `「${label}」に絞る` : `「${label}」を外す`),
+    offerNo: "このままでいい",
     listIntro: (count) => `条件に合いそうなゲームを ${count} 本選びました。`,
+    allMet: (count) => `すべての条件に合うゲーム（${count} 本）`,
+    someMet: (count) => `一部の条件だけ合うゲーム（${count} 本）`,
+    noneMetAll: "すべての条件に合うゲームは見つかりませんでした。",
     listHit: (rank) => `探していたゲームが ${rank} 番目に入っていました。`,
     stopped: "質問ではこれ以上絞り込めないので、次の候補を見せます。",
     passed: "見送り",
@@ -295,7 +311,8 @@ const ja: Dict = {
     next: "次へ",
     turnOf: (turn, total) => `ターン ${turn} / ${total}`,
     showAll: (count) => `根拠をすべて見る（${count}）`,
-    showMore: (count) => `ほか ${count} 件も見る`,
+    showMore: (count, partial) =>
+      `ほか ${count} 本も見る` + (partial > 0 && partial < count ? `（うち ${partial} 本は一部の条件だけ合うゲーム）` : ""),
     showLess: "閉じる",
     simulatedAnswer: "模擬ユーザの答え",
     why: {
@@ -321,6 +338,7 @@ const ja: Dict = {
       noReviews: "レビューなし",
       reviewCount: (count) => `レビュー ${count} 件`,
       without: (label) => `${label}なし`,
+      missing: (label) => `合わない条件：${label}`,
       more: "もっと見る",
       details: (reviews) => (reviews > 0 ? `レビュー ${reviews} 件・詳細` : "詳細"),
       like: "これに近いもの",
@@ -403,7 +421,7 @@ const en: Dict = {
     examples: ["A co-op horror game", "A puzzle game like Portal", "A short game under $5"],
     readNothing: "No condition could be read. Try again with a genre or a game's name.",
     readFailed: "Sorry, I couldn't read that. Your conditions are unchanged.",
-    unmatched: (words) => `Could not link ${words.map((w) => `"${w}"`).join(", ")} to the graph.`,
+    unmatched: (words) => `I found no tag for ${words.map((w) => `"${w}"`).join(", ")}, so it is not one of the conditions.`,
     cardSaid: {
       similar: (name) => `Something like ${name}`,
       same_developer: (name) => `By the same developer as ${name}`,
@@ -446,7 +464,15 @@ const en: Dict = {
       if (attribute.kind === "studio") return `Should it be made by ${attribute.label}?`;
       return `Do you want it to be "${attribute.label}"?`;
     },
+    offer: (offer, label) =>
+      `There is no tag for "${offer.words}". ` +
+      (offer.side === "include" ? `Show only games tagged "${label}" instead?` : `Leave out games tagged "${label}" instead?`),
+    offerYes: (offer, label) => (offer.side === "include" ? `Only "${label}"` : `Leave out "${label}"`),
+    offerNo: "Keep it as it is",
     listIntro: (count) => `Here are ${count} games that may fit.`,
+    allMet: (count) => `Meets every condition (${count})`,
+    someMet: (count) => `Meets only some conditions (${count})`,
+    noneMetAll: "No game meets every condition.",
     listHit: (rank) => `The game you wanted is number ${rank}.`,
     stopped: "Questions can't narrow it down further, so here are the next games.",
     passed: "Passed",
@@ -474,7 +500,8 @@ const en: Dict = {
     next: "Next",
     turnOf: (turn, total) => `Turn ${turn} / ${total}`,
     showAll: (count) => `All evidence (${count})`,
-    showMore: (count) => `Show ${count} more`,
+    showMore: (count, partial) =>
+      `Show ${count} more` + (partial > 0 && partial < count ? ` (${partial} meet only some conditions)` : ""),
     showLess: "Close",
     simulatedAnswer: "Simulated user's answer",
     why: {
@@ -500,6 +527,7 @@ const en: Dict = {
       noReviews: "No reviews",
       reviewCount: (count) => `${count} review${count === 1 ? "" : "s"}`,
       without: (label) => `no ${label}`,
+      missing: (label) => `not met: ${label}`,
       more: "More",
       details: (reviews) => (reviews > 0 ? `${reviews} review${reviews === 1 ? "" : "s"} · details` : "Details"),
       like: "More like this",
