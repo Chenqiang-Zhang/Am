@@ -1,0 +1,83 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+
+.top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px var(--space-3);
+}
+
+.title {
+  margin: 0;
+  font-size: 15px;
+}
+
+.source,
+.note {
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.row,
+.reason,
+.note {
+  margin: 0;
+}
+
+.label {
+  margin-right: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.step {
+  padding: 4px 12px;
+  border: 1px solid rgba(139, 92, 246, 0.45);
+  border-radius: 14px;
+  background: var(--color-primary-weak);
+}
+
+.step + .step::before {
+  content: "→";
+  margin-left: -26px;
+  margin-right: 14px;
+  color: var(--color-text-muted);
+}
+
+.step + .step {
+  margin-left: 18px;
+}
+
+.reason {
+  padding: 7px 11px;
+  border-left: 3px solid var(--color-primary);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: linear-gradient(90deg, rgba(139, 92, 246, 0.13), rgba(139, 92, 246, 0.03));
+}
+
+.pattern {
+  overflow-wrap: anywhere;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}

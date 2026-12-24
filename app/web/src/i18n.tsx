@@ -41,6 +41,14 @@ interface Dict {
   votesUp: (count: number) => string;
   close: string;
   openStore: string;
+  homePath: {
+    choosing: string;
+    title: string;
+    source: Record<"candidate" | "composed" | "default", string>;
+    taste: string;
+    conditions: string;
+    filled: (onPath: number, total: number) => string;
+  };
 }
 
 const ja: Dict = {
@@ -83,6 +91,18 @@ const ja: Dict = {
   votesUp: (count) => `参考になった ${count}件`,
   close: "閉じる",
   openStore: "Steamで見る",
+  homePath: {
+    choosing: "遊んだゲームから好みを読んで、グラフのたどり方を選んでいます…",
+    title: "おすすめの探し方",
+    source: {
+      candidate: "LLM が候補から選んだ経路",
+      composed: "LLM が条件を足して作った経路",
+      default: "基本の経路（LLM の答えなし）",
+    },
+    taste: "読み取った好み",
+    conditions: "足した条件",
+    filled: (onPath, total) => `条件に合うゲームは${onPath}本だけだったので、残りの${total - onPath}本は条件なしで補っています。`,
+  },
 };
 
 const en: Dict = {
@@ -125,6 +145,18 @@ const en: Dict = {
   votesUp: (count) => `${count} helpful`,
   close: "Close",
   openStore: "Open on Steam",
+  homePath: {
+    choosing: "Reading this player's taste and choosing a path through the graph…",
+    title: "How these were found",
+    source: {
+      candidate: "A path the LLM picked",
+      composed: "A path the LLM made by adding conditions",
+      default: "The basic path (no answer from the LLM)",
+    },
+    taste: "Taste",
+    conditions: "Conditions",
+    filled: (onPath, total) => `Only ${onPath} games met the conditions; the other ${total - onPath} were found without them.`,
+  },
 };
 
 const DICTS: Record<Lang, Dict> = { ja, en };

@@ -187,6 +187,23 @@ class GamePopularity(TypedDict):
     players: int
 
 
+class PlayedStudio(TypedDict):
+    studio_id: str
+    studio: str
+    appids: list[str]  # the given games it developed or published
+    titles: int  # all its games in the graph
+
+
+class Praise(TypedDict):
+    """An aspect that recommending reviews of a game mention."""
+
+    appid: str
+    aspect: str
+    name: str
+    name_ja: str | None
+    reviews: int
+
+
 GAME_COLUMNS = f"""
 g.appid AS appid, g.name AS name, g.name_ja AS name_ja,
 g.description AS description, g.description_ja AS description_ja,
@@ -651,6 +668,36 @@ class GraphReader:
             for appid, players in zip(columns["appids"], columns["players"])
         ]
         return sorted(rows, key=lambda row: (-row["players"], row["appid"]))
+
+    def studios_of(self, appids: list[str]) -> list[PlayedStudio]:
+        """The studios of the given games, by (-games of the list, studio_id)."""
+        return self.query(
+            "MATCH (g:Game)-[:DEVELOPED_BY|PUBLISHED_BY]->(s:Studio) WHERE g.appid IN $appids "
+            "WITH s, g ORDER BY g.appid "
+            "WITH s, collect(DISTINCT g.appid) AS appids "
+            "MATCH (s)<-[:DEVELOPED_BY|PUBLISHED_BY]-(title:Game) "
+            "RETURN s.studio_id AS studio_id, s.name AS studio, appids, count(DISTINCT title) AS titles "
+            "ORDER BY size(appids) DESC, studio_id ASC",
+            appids=appids,
+        )
+
+    def most_players(self, appids: list[str]) -> int:
+        """The number of players of the given game that the most players have played."""
+        rows = self.query(
+            "MATCH (g:Game) WHERE g.appid IN $appids RETURN max(COUNT { (g)<-[:PLAYED]-() }) AS players", appids=appids
+        )
+        return rows[0]["players"] or 0
+
+    def praise(self, player_id: str) -> list[Praise]:
+        """Every (game, aspect) that a recommending review mentions, with the number of those reviews. The
+        player's own reviews are left out, so that a hidden game does not show through them."""
+        return self.query(
+            "MATCH (a:Aspect)<-[:MENTIONS]-(r:Review)-[:ABOUT]->(g:Game) "
+            "WHERE r.recommended AND NOT EXISTS { (:Player {player_id: $player_id})-[:WROTE]->(r) } "
+            "RETURN g.appid AS appid, a.aspect_id AS aspect, a.name AS name, a.name_ja AS name_ja, "
+            "count(DISTINCT r) AS reviews ORDER BY appid ASC, aspect ASC",
+            player_id=player_id,
+        )
 
     def games_by_appids(self, appids: list[str]) -> list[GameRow]:
         rows = self.query(

@@ -238,6 +238,15 @@ def test_tag_and_popularity_rows_equal_the_statements_they_replaced(reader, refe
             )
 
 
+@pytest.mark.parametrize("player_id", ["u1", "p1", "nobody"])
+def test_the_queries_of_the_home_paths_match_the_reference(reader, player_id):
+    fake = FakeGraphReader()
+    for appids in (["10", "20", "30", "70"], ["40"], []):
+        assert reader.studios_of(appids) == fake.studios_of(appids)
+        assert reader.most_players(appids) == fake.most_players(appids)
+    assert reader.praise(player_id) == fake.praise(player_id)
+
+
 def test_games_by_appids_equals_the_statement_it_replaced(reader, reference):
     appids = [game["appid"] for game in reversed(GAMES)] + ["999"]
 

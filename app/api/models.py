@@ -13,7 +13,7 @@ class Reason(BaseModel):
     label: str
 
 
-EvidencePath = Literal["peer", "tag", "studio", "popular"]
+EvidencePath = Literal["peer", "tag", "studio", "review", "popular"]
 StudioRole = Literal["developer", "publisher"]
 
 
@@ -25,6 +25,8 @@ class Evidence(BaseModel):
     - tag: seed -HAS_TAG-> tag `bridge_id` <-HAS_TAG- this game
     - studio: seed -[`seed_role`]-> studio `bridge_id` <-[`candidate_role`]- this game;
       `count` is the number of games of the studio
+    - review: `count` recommending reviews of this game mention aspect `bridge_id`, as those of the seed do
+      (only on a path the LLM chose, home_paths.py)
     - popular: `count` other players -PLAYED-> this game
 
     `share` is this instance's part of the recommendation's score (0 when the score is 0). For a tag instance
@@ -67,10 +69,32 @@ class RecommendRequest(BaseModel):
     player_id: str | None = None
     limit: int = Field(default=LIMIT_DEFAULT, ge=1, le=LIMIT_MAX)
     lang: Lang = "ja"
+    # "path": along one path of the graph that the LLM picks for the player (home_paths.py);
+    # "weighted": the fixed weighted sum of all paths (static_recommend.py), kept for comparison
+    method: Literal["path", "weighted"] = "path"
+
+
+HomeWalk = Literal["peer", "tag", "studio", "review"]
+
+
+class HomePath(BaseModel):
+    """The path of the graph a player's home recommendations were searched along, in the request's language."""
+
+    walk: HomeWalk
+    # "candidate": one of the prepared paths as it is; "composed": the LLM added conditions to one;
+    # "default": co-play, because the LLM could not be asked or gave no usable answer
+    source: Literal["candidate", "composed", "default"]
+    steps: list[str]  # from the player's games to the recommended ones
+    conditions: list[str]  # what the LLM added; each recommended game on the path meets all of them
+    taste: str | None = None  # the LLM's words
+    reason: str | None = None  # the LLM's words
+    pattern: str  # the path as a Cypher pattern
+    on_path: int  # how many of the recommendations the path found; the rest fill the list
 
 
 class RecommendResponse(BaseModel):
     recommendations: list[Recommendation]
+    path: HomePath | None = None
 
 
 class ChatMessage(BaseModel):

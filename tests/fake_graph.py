@@ -285,9 +285,10 @@ class FakeGraphReader:
     """In-memory GraphReader. `shuffle_seed` shuffles the rows of every answer, the way a database
     may return equally ranked rows in any order; the recommenders must not depend on that order."""
 
-    def __init__(self, plays=None, shuffle_seed: int | None = None) -> None:
+    def __init__(self, plays=None, shuffle_seed: int | None = None, reviews=()) -> None:
         self.games = {game["appid"]: game for game in GAMES}
         self.plays = list(PLAYS if plays is None else plays)
+        self.reviews = [*REVIEWS, *reviews]  # the added ones are only read by praise()
         self.random = random.Random(shuffle_seed) if shuffle_seed is not None else None
         self.calls: list[str] = []
         self.hours = {(player_id, appid): hours for player_id, appid, hours, _ in self.plays}
@@ -578,9 +579,12 @@ class FakeGraphReader:
         return self.answer(self.concept_table(seeds, concept_limit))
 
     def tag_concept_scores(self, seeds, played_appids, concept_limit, evidence_limit, concepts=None):
-        """Always from its own concept table: `concepts` only spares the real reader a statement."""
+        """`concepts`: the rows of the table to score with (all of them without it)."""
         self.calls.append("tag_concept_scores")
         kept = self.concept_table(seeds, concept_limit)
+        if concepts is not None:
+            wanted = {concept["concept"] for concept in concepts}
+            kept = [concept for concept in kept if concept["concept"] in wanted]
         rows = []
         for appid in self.games:
             if appid in played_appids:
@@ -683,6 +687,36 @@ class FakeGraphReader:
         ]
         rows.sort(key=lambda row: (-row["players"], row["appid"]))
         return self.answer(rows)
+
+    def studios_of(self, appids):
+        self.calls.append("studios_of")
+        rows = {}
+        for appid in sorted(appids):
+            for current_id, name, _ in self.studio_edges(appid):
+                row = rows.setdefault(current_id, {"studio_id": current_id, "studio": name, "appids": []})
+                if appid not in row["appids"]:
+                    row["appids"].append(appid)
+        for current_id, row in rows.items():
+            row["titles"] = sum(any(edge[0] == current_id for edge in self.studio_edges(appid)) for appid in self.games)
+        return self.answer(sorted(rows.values(), key=lambda row: (-len(row["appids"]), row["studio_id"])))
+
+    def most_players(self, appids):
+        self.calls.append("most_players")
+        return max((len(self.players_by_game[appid]) for appid in appids), default=0)
+
+    def praise(self, player_id):
+        self.calls.append("praise")
+        reviews = defaultdict(int)
+        for _, author, appid, _, recommended, _, _, aspects in self.reviews:
+            if recommended and author != player_id:
+                for aspect in aspects:
+                    reviews[appid, aspect] += 1
+        return self.answer(
+            [
+                {"appid": appid, "aspect": aspect, "name": aspect, "name_ja": SEED_ASPECTS[aspect], "reviews": count}
+                for (appid, aspect), count in sorted(reviews.items())
+            ]
+        )
 
     def games_by_appids(self, appids):
         self.calls.append("games_by_appids")

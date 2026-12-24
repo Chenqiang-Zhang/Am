@@ -5,7 +5,7 @@ export interface Reason {
   label: string;
 }
 
-export type EvidencePath = "peer" | "tag" | "studio" | "popular";
+export type EvidencePath = "peer" | "tag" | "studio" | "review" | "popular";
 
 export type StudioRole = "developer" | "publisher";
 
@@ -16,6 +16,8 @@ export type StudioRole = "developer" | "publisher";
  * - tag: seed -HAS_TAG-> tag `bridge_id` <-HAS_TAG- this game
  * - studio: seed -[seed_role]-> studio `bridge_id` <-[candidate_role]- this game
  *   (`count` = number of games of the studio)
+ * - review: `count` recommending reviews of this game mention aspect
+ *   `bridge_id`, as those of the seed do
  * - popular: `count` other players -PLAYED-> this game
  * `share` is this instance's part of the recommendation's score (0 when the
  * score is 0). For a tag instance it is the tag's whole term, which every seed
@@ -66,8 +68,23 @@ export interface RecommendRequest {
   lang: Lang;
 }
 
+/** The path of the graph the LLM picked for a player (app/api/home_paths.py). */
+export interface HomePath {
+  walk: "peer" | "tag" | "studio" | "review";
+  /** A prepared path, one with conditions the LLM added, or co-play without an answer of the LLM. */
+  source: "candidate" | "composed" | "default";
+  steps: string[];
+  conditions: string[];
+  taste: string | null;
+  reason: string | null;
+  pattern: string;
+  /** How many of the recommendations the path found; the rest fill the list. */
+  on_path: number;
+}
+
 export interface RecommendResponse {
   recommendations: Recommendation[];
+  path: HomePath | null;
 }
 
 export interface ChatMessage {

@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { recommend, ApiError } from "../api/client";
-import type { Recommendation } from "../types/recommend";
+import type { RecommendResponse } from "../types/recommend";
 import { useI18n } from "../i18n";
 import PageHeader, { type PageControls } from "../components/PageHeader";
+import HomePathPanel from "../components/HomePathPanel";
 import RecommendationList from "../components/RecommendationList";
 import styles from "./RecommendPage.module.css";
 
@@ -11,7 +12,7 @@ const LIMIT = 10;
 export default function RecommendPage(controls: PageControls) {
   const { t, lang } = useI18n();
   const { playerId, devMode } = controls;
-  const [recommendations, setRecommendations] = useState<Recommendation[] | null>(null);
+  const [result, setResult] = useState<RecommendResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -21,7 +22,7 @@ export default function RecommendPage(controls: PageControls) {
     setError(null);
     recommend({ player_id: playerId || null, limit: LIMIT, lang })
       .then((response) => {
-        if (!cancelled) setRecommendations(response.recommendations);
+        if (!cancelled) setResult(response);
       })
       .catch((e) => {
         if (!cancelled) setError(e instanceof ApiError ? e.message : "Error");
@@ -38,13 +39,16 @@ export default function RecommendPage(controls: PageControls) {
     <div className={styles.page}>
       <PageHeader {...controls} />
       <p className={styles.intro}>{playerId ? t.recommendForPlayer : t.recommendAnonymous}</p>
-      {loading && <p className={styles.intro}>{t.loading}</p>}
+      {loading && <p className={styles.intro}>{playerId ? t.homePath.choosing : t.loading}</p>}
       {error && (
         <div className={styles.error} role="alert">
           {error}
         </div>
       )}
-      {!loading && recommendations && <RecommendationList items={recommendations} devMode={devMode} />}
+      {!loading && result?.path && (
+        <HomePathPanel path={result.path} total={result.recommendations.length} devMode={devMode} />
+      )}
+      {!loading && result && <RecommendationList items={result.recommendations} devMode={devMode} />}
     </div>
   );
 }

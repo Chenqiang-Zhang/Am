@@ -4,7 +4,8 @@ recommender. These tests make sure the chat side still works with them."""
 from fastapi.testclient import TestClient
 
 from app.api.chat import chat
-from app.api.main import app, get_graph_reader, get_llm_client
+from app.api.home_paths import PathChooser
+from app.api.main import app, get_graph_reader, get_llm_client, get_path_chooser
 from app.api.models import ChatMessage, ChatResponse
 from app.api.player_profile import build_player_profile
 from tests.fake_graph import FakeGraphReader
@@ -52,9 +53,12 @@ def test_chat_falls_back_to_popular_games_when_nothing_matches():
     assert response.recommendations[0].explanation == "遊んだプレイヤーが多いゲーム"
 
 
-def make_client(reader, llm=None):
+def make_client(reader, llm=None, path=None):
+    """`path`: what the LLM that picks the home path answers; by default nothing it can use."""
     app.dependency_overrides[get_graph_reader] = lambda: reader
     app.dependency_overrides[get_llm_client] = lambda: llm
+    chooser = PathChooser(lambda messages, schema: path or {})
+    app.dependency_overrides[get_path_chooser] = lambda: chooser
     return TestClient(app)
 
 
