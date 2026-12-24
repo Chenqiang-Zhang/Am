@@ -33,6 +33,7 @@
 │   │   ├── presenters.py  图的行 → API 的类型、图片・商店的 URL
 │   │   ├── player_profile.py   传给 LLM 的用户信息（4.8）
 │   │   ├── static_recommend.py 静态推荐（第 7 节）
+│   │   ├── home_paths.py  由 LLM 选择路径的推荐（7.6）
 │   │   ├── chat.py        检索・对话（第 6 节）
 │   │   └── chat_prompts.py     chat.py 的提示词
 │   └── web/               React + Vite + TypeScript 的 UI
@@ -304,7 +305,10 @@ docker compose up -d api web           # 后端和 UI  http://localhost:5173
 
 ## 7. 面向特定用户的静态推荐
 
-从用户玩过的游戏出发，沿图上的路径生成推荐。只使用固定的、带参数的只读 Cypher，不使用 LLM（`app/api/static_recommend.py`）。
+从用户玩过的游戏出发，沿图上的路径生成推荐。只使用固定的、带参数的只读 Cypher。方法有两种。
+
+- 由 LLM 选择一条路径（`app/api/home_paths.py`，7.6）。UI 的“推荐”使用这种方法。
+- 把所有路径的分数按权重 λ 相加（`app/api/static_recommend.py`，7.1-7.5）。不使用 LLM。第 8 节的评估是这种方法的结果，为了比较而保留（把 `POST /recommend` 的 `method` 设为 `"weighted"`）。
 
 ### 7.1 记号
 
@@ -373,6 +377,37 @@ docker compose up -d api web           # 后端和 UI  http://localhost:5173
 - `collect_path_scores()` 的结果可以保存为 JSON，用 `combine()` 改变 λ 后重新排序。API 与评估使用同一个 `combine()`。
 - 默认的种子权重为 1，共玩使用全部种子，λ 为 1 / 0.1 / 0 / 0（`DEFAULT_SEED_SCHEME`、`DEFAULT_PATH_WEIGHTS`，在验证用户上选出，见 8.5）。由于使用全部种子，玩过的游戏越多的用户，共玩的计算越耗时。在验证用户中每层取 5 人测量 `recommend_games()`（前 10 名），中位数为：层 1 0.21 秒，2-3 0.43 秒，4-10 0.52 秒，11+ 1.6 秒（5 人中最长的是可见游戏 232 款的用户，4.3 秒）。可见游戏 1,307 款的用户要 10.9 秒，3,053 款的用户要 23.1 秒。共玩种子取 10 款的旧配置都在 0.9 秒以内。测量时数据库没有在做其他处理（负载平均值约 3）（`eval/static_latency.py` → `eval/results/static_latency_v1.json`）。
 - 改进前的方法（v0）为了比较，保留在 `app/api/static_recommend_v0.py`（`python -m eval.evaluate --rankers ... graph_v0`）。
+
+### 7.6 由 LLM 选择路径的推荐
+
+LLM（默认 `qwen3.5:9b`）从用户信息中读出喜好，决定沿图上的哪条路径寻找推荐。不使用 λ，也不需要训练。
+
+1. 传给 LLM 的内容：玩过的游戏（时长最长的 15 款）、最近 2 周玩的游戏、最能体现此人特点的 15 个标签（按 7.2 的 weight 排序）、玩过 2 款以上的公司、玩过的游戏在评论中受到称赞的观点、玩过同一游戏的人数。
+2. LLM 回答的内容：喜好、路径、附加条件、理由。标签和观点用编号选择。不让 LLM 写 Cypher，由程序按回答执行固定的查询。
+3. 在路径内按该路径的分数排序。
+
+| 路径 | 经过的路径 | 分数 |
+|---|---|---|
+| `peer` | s ← `PLAYED` ← 其他玩家 → `PLAYED` → g | 7.2 的共玩 |
+| `tag` | s → `HAS_TAG` → 标签 ← `HAS_TAG` ← g | 7.2 的标签 |
+| `studio` | s → `DEVELOPED_BY` / `PUBLISHED_BY` → `Studio` ← g | 7.2 的开发商・发行商 |
+| `review` | s ← 推荐的评论 → `MENTIONS` → 观点 ← `MENTIONS` ← 推荐的评论 → g | 与标签相同的公式，用观点代替标签 |
+
+各分数的 w_s 都为 1。它们对应上学期候选路径中的共同属性（P1）、玩过同一游戏的人（P2）、经评论确认的属性（P4）和品牌（P5）。使用游玩顺序的路径（P3）无法实现，因为 `PLAYED` 没有日期时间。
+
+| 条件 | 留下的游戏 |
+|---|---|
+| `tags` | 带有所选标签（最多 5 个）中的任意一个 |
+| `same_studio` | 由玩过的游戏的同一公司开发或发行。此时不使用 `tags` |
+| `aspects` | 推荐的评论称赞了所选观点（最多 2 个）中的任意一个 |
+
+- 没有条件的路径称为候选路径（`candidate`），附加了条件的称为 LLM 构造的路径（`composed`）。条件只决定游戏的去留，不改变分数。
+- 玩过的游戏不超过 3 款时，还读不出喜好，因此不附加条件。
+- 路径上找到的游戏不够时，先用不带条件的同一路径补充，再按热门补充。UI 会显示符合条件的有几款。
+- 连不上 Ollama、未在时限内回答或回答无法使用时，采用不带条件的共玩（`default`）。
+- 选定的路径保留 1 小时，期间不再为同一个人询问 LLM（重启 API 后清空）。
+- 评估时，把被隐藏的游戏通过 `hidden_appids` 传给 `recommend_home()`。这些游戏既不进入传给 LLM 的信息，也不进入查询。每次评估调用 1 次 LLM。
+- 模型和等待时间可用环境变量 `HOME_PATH_MODEL` 和 `HOME_PATH_TIMEOUT`（秒，默认 45）修改。
 
 ## 8. 离线评估
 

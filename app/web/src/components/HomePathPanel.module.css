@@ -52,21 +52,25 @@
 }
 
 .step {
+  position: relative;
   padding: 4px 12px;
   border: 1px solid rgba(139, 92, 246, 0.45);
   border-radius: 14px;
   background: var(--color-primary-weak);
 }
 
-.step + .step::before {
-  content: "→";
-  margin-left: -26px;
-  margin-right: 14px;
-  color: var(--color-text-muted);
-}
-
+/* The arrow stands in the middle of the space before its step. */
 .step + .step {
   margin-left: 18px;
+}
+
+.step + .step::before {
+  content: "→";
+  position: absolute;
+  right: 100%;
+  width: calc(var(--space-2) + 18px);
+  text-align: center;
+  color: var(--color-text-muted);
 }
 
 .reason {

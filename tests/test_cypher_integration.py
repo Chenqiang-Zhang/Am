@@ -247,6 +247,19 @@ def test_the_queries_of_the_home_paths_match_the_reference(reader, player_id):
     assert reader.praise(player_id) == fake.praise(player_id)
 
 
+def test_a_tag_condition_only_lets_games_with_its_tags_through(reader):
+    seeds = [{"appid": appid, "weight": 1.0} for appid in ("10", "20", "30", "70")]
+    fake = FakeGraphReader()
+    played = [seed["appid"] for seed in seeds]
+    for wanted in ({"shooter"}, {"puzzle", "indie"}, set()):
+        group = [concept for concept in fake.tag_concepts(seeds, 30) if concept["concept"] in wanted]
+        rows = reader.tag_concept_scores(seeds, played, 30, 3, group)
+        expected = fake.tag_concept_scores(seeds, played, 30, 3, group)
+        assert [row["appid"] for row in rows] == [row["appid"] for row in expected]
+        assert [row["score"] for row in rows] == pytest.approx([row["score"] for row in expected])
+        assert {match["concept"] for row in rows for match in row["matches"]} == wanted
+
+
 def test_games_by_appids_equals_the_statement_it_replaced(reader, reference):
     appids = [game["appid"] for game in reversed(GAMES)] + ["999"]
 
