@@ -73,12 +73,16 @@ export interface HomePath {
   walk: "peer" | "tag" | "studio" | "review";
   /** A prepared path, one with conditions the LLM added, or co-play without an answer of the LLM. */
   source: "candidate" | "composed" | "default";
-  steps: string[];
-  conditions: string[];
+  /** The played games the LLM read the taste from. */
+  grounds: string[];
   taste: string | null;
-  reason: string | null;
+  steps: string[];
+  /** The recommendations that meet all of them come first. */
+  conditions: string[];
+  /** How the list was made, in the program's words. */
+  explanation: string;
   pattern: string;
-  /** How many of the recommendations the path found; the rest fill the list. */
+  /** How many of the recommendations the path found, first in the list; the rest fill it. */
   on_path: number;
 }
 

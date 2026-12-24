@@ -8,22 +8,29 @@ path: a walk from the player's games to new ones,
 - studio: game -DEVELOPED_BY|PUBLISHED_BY-> studio <- game
 - review: game <- recommending review -MENTIONS-> aspect <-MENTIONS- recommending review -> game
 
-and, if it wants to, conditions the new games must also meet: at least one tag of a group that stands for the
+and, if it wants to, conditions for the games to put first: at least one tag of a group that stands for the
 player's taste, a studio the player knows, a point reviews praise. A walk alone is one of the prepared candidate
 paths; a walk with conditions is a path the LLM made up. It only ever picks from numbered lists, and the program
 turns the answer into the fixed, parameterised, read-only queries of GraphReader, so no Cypher of the LLM is run.
 
 Nothing is weighted against anything else and nothing is trained. Within the path games are ranked by the walk's
-own score, the formulas of static_recommend.py with every played game counting the same; conditions only let games
-through. When the path finds too few games, the walk without its conditions fills the list, then popularity.
-Without an answer of the LLM the walk is co-play.
+own score, the formulas of static_recommend.py with every played game counting the same. The conditions pick among
+the CONDITION_REACH best games of the walk: those that meet them come first, the others follow in the walk's order,
+then popularity. Without an answer of the LLM the walk is co-play.
+
+The LLM also names the played games that show the player's taste and puts the taste in words. What was done with it
+is told by the program, not by the LLM, which now and then claimed a selection nobody had made.
 """
 
+import html
 import math
 import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable
+
+from pydantic import BaseModel
 
 from utils.graph_reader import GraphReader, PlayedGame, PlayedStudio, Praise, SeedGame, TagConcept, tag_term
 
@@ -53,8 +60,13 @@ SHOWN_RECENT = 5
 SHOWN_TAGS = 15
 SHOWN_STUDIOS = 5
 SHOWN_ASPECTS = 6
-MAX_TAGS = 5
+MAX_GROUNDS = 3
+MAX_TAGS = 3
 MAX_ASPECTS = 2
+# Conditions pick among this many of the walk's best games. On 1,000 validation players, the three strongest tags
+# that are not generic changed 2.4 of the first ten games of co-play at the same hit rate (0.282, 0.284 without);
+# without a limit they changed 3.0 and the hit rate fell to 0.270.
+CONDITION_REACH = 20
 # With fewer games a path takes no conditions: three games do not show a taste yet. On the validation players
 # with one to three visible games, co-play narrowed to their three strongest tags put the hidden game among the
 # first ten half as often as co-play alone.
@@ -80,6 +92,11 @@ class Player:
     def seeds(self) -> list[SeedGame]:
         return [SeedGame(appid=game["appid"], weight=1.0) for game in self.games]
 
+    def special_concepts(self) -> list[TagConcept]:
+        """The tags that are not generic: a game that has one of them differs from most games."""
+        generic = generic_tags({"tag_concepts": {concept["concept"]: concept for concept in self.concepts}})
+        return [concept for concept in self.concepts if concept["concept"] not in generic]
+
     def praised_points(self) -> list[tuple[Praise, int]]:
         """The aspects the player's games are praised for, with the number of those games."""
         own, first, counts = set(self.appids), {}, {}
@@ -98,8 +115,8 @@ class Plan:
     tags: tuple[str, ...] = ()  # concepts; a game needs one of them
     same_studio: bool = False
     aspects: tuple[str, ...] = ()  # a game needs one of them praised
+    grounds: tuple[str, ...] = ()  # the played games that show the taste
     taste: dict[str, str] = field(default_factory=dict)  # language -> the LLM's words
-    reason: dict[str, str] = field(default_factory=dict)
     chosen: bool = False  # by the LLM
 
     @property
@@ -125,27 +142,28 @@ def read_player(reader: GraphReader, player_id: str, hidden_appids: frozenset[st
 # ---- the LLM's choice --------------------------------------------------------------------------
 
 PATH_PROMPT = """\
-あなたはゲーム推薦の案内役です。知識グラフの中を、このプレイヤーの遊んだゲームから出発して、どの経路でおすすめを探すかを決めます。次の順に決めてください。
+あなたはゲーム推薦の案内役です。このプレイヤーの遊んだゲームから出発して、知識グラフをどの経路でたどっておすすめを探すかを決めます。次の順に決めてください。
 
-## 1. 好みを読む（taste_ja, taste_en）
-遊んだゲームとタグから、この人らしい好みを20字くらいで言う。下に書いてあることだけから言う。
+## 1. 好みの出ているゲームを選ぶ（games）
+遊んだゲームのうち、この人の好みがいちばんよく出ているものの番号を3つまで。長く遊んだものや、似たものをいくつも遊んでいるところを見る。
 
-## 2. 経路を選ぶ（walk）
+## 2. 好みを読む（taste_ja, taste_en）
+1のゲームとタグから、この人の好みを30字以内の短い1文で言う。taste_ja は「〜が好き」で終える。「マルチプレイのアクションが好き」のようなだれにでも当てはまる言い方で終わらせず、ほかの人との違いが分かるように言う。下に書いてあることだけから言い、得意かどうかのような分からないことは言わない。
+
+## 3. 経路を選ぶ（walk）
 - peer: 同じゲームを遊んだほかの人が、ほかに遊んでいるゲーム。同じゲームを遊んだ人が50人以上いれば、これがいちばん当たる。
 - studio: 遊んだゲームと同じ会社のゲーム。同じゲームを遊んだ人が少なく、1つの会社のゲームを続けて遊んでいる人に。
 - tag: 遊んだゲームと同じタグを持つゲーム。同じゲームを遊んだ人が少なく、タグが1つの好みにそろっている人に。
 - review: 遊んだゲームと同じ点がレビューでほめられているゲーム。同じゲームを遊んだ人が少なく、ほめられている点がはっきりしている人に。
-
-{conditions}## 理由を書く（reason_ja, reason_en）
-選んだとおりの経路がなぜ合うのかを、本人に話しかける短い1文で書く。好みと経路のことだけを書き、おすすめするゲームの名前は書かない（まだ決まっていない）。walk や peer などの記号も書かない。
-例: 協力して遊ぶホラーが好きなようなので、同じゲームを遊んだ人たちのゲームから、協力やホラーのものを選びました。"""
+{conditions}"""
 
 CONDITIONS_PROMPT = """\
-## 3. 条件を足して、この人の経路に仕上げる
-- same_studio: true なら、遊んだゲームと同じ会社のゲームだけが残る。1つの会社だけで遊んだゲームの半分以上になり、その会社に遊んでいないゲームが5本以上あるときだけ true。
-- tags: 1で言った好みを表すタグの番号を3〜5個。そのどれかを持つゲームだけが残る。same_studio が true なら [] にする。
-- aspects: ほめられている点の番号。その点を何より大事にしている人だけ1つか2つ。ふつうは []。
 
+## 4. 条件を足して、この人の経路に仕上げる
+経路で見つかったゲームのうち、条件に合うものを先に並べます。
+- same_studio: 遊んだゲームと同じ会社のもの。1つの会社だけで遊んだゲームの半分以上になり、その会社に遊んでいないゲームが5本以上あるときだけ true。
+- tags: 2で言った好みを表すタグの番号を2〜3個（そのどれかを持つもの）。same_studio が true なら []。
+- aspects: ほめられている点の番号。その点を何より大事にしている人だけ1つか2つ。ふつうは []。
 """
 
 
@@ -153,16 +171,17 @@ def path_prompt(conditions: bool) -> str:
     return PATH_PROMPT.format(conditions=CONDITIONS_PROMPT if conditions else "")
 
 
-def choice_schema(tags: int, aspects: int) -> dict:
-    """The answer's fields; a condition there is nothing to choose for is left out."""
+def choice_schema(games: int, tags: int, aspects: int, studio: bool) -> dict:
+    """The answer's fields; what there is nothing to choose from is left out."""
     text = {"type": "string"}
-    properties: dict[str, dict] = {"taste_ja": text, "taste_en": text, "walk": {"type": "string", "enum": list(WALKS)}}
-    if tags:
+    properties: dict[str, dict] = {"games": numbers_schema(games, MAX_GROUNDS)} if games > 1 else {}
+    properties |= {"taste_ja": text, "taste_en": text, "walk": {"type": "string", "enum": list(WALKS)}}
+    if studio:
         properties["same_studio"] = {"type": "boolean"}
+    if tags:
         properties["tags"] = numbers_schema(tags, MAX_TAGS)
     if aspects:
         properties["aspects"] = numbers_schema(aspects, MAX_ASPECTS)
-    properties |= {"reason_ja": text, "reason_en": text}
     return {"type": "object", "properties": properties, "required": list(properties)}
 
 
@@ -175,15 +194,19 @@ def describe_player(player: Player) -> str:
     count = len(player.games)
     lines = [f"## 同じゲームを遊んだほかの人\n- いちばん多いゲームで{player.co_players:,}人"]
     lines.append(f"## 遊んだゲーム（全部で{count}本、時間の長い順）")
-    lines += [f"- {game['name']}（{game['hours']:.0f}時間）" for game in player.games[:SHOWN_GAMES]]
+    lines += [f"{n}. {game['name']}（{game['hours']:.0f}時間）" for n, game in enumerate(player.games[:SHOWN_GAMES], 1)]
     recent = sorted((g for g in player.games if g["hours_2w"] > 0), key=lambda g: (-g["hours_2w"], g["appid"]))
     if recent:
         lines.append("## この2週間に遊んだゲーム")
         lines += [f"- {game['name']}（{game['hours_2w']:.0f}時間）" for game in recent[:SHOWN_RECENT]]
     lines.append("## タグ（この人らしさが強い順）")
-    for number, concept in enumerate(player.concepts[:SHOWN_TAGS], 1):
+    special = player.special_concepts()[:SHOWN_TAGS]
+    for number, concept in enumerate(special, 1):
         share = 100 * concept["document_frequency"] / concept["games"]
         lines.append(f"{number}. {concept['name']}（遊んだ{len(concept['holders'])}本、全ゲームの{share:.0f}%）")
+    common = [concept["name"] for concept in player.concepts if concept not in player.special_concepts()]
+    if common:
+        lines.append(f"- ほかに、多くのゲームが持つタグ: {'、'.join(common)}")
     repeated = [studio for studio in player.studios if len(studio["appids"]) > 1][:SHOWN_STUDIOS]
     lines.append("## 2本以上遊んだ会社")
     lines += [
@@ -195,26 +218,29 @@ def describe_player(player: Player) -> str:
         f"{number}. {row['name_ja'] or row['name']}（{games}本）"
         for number, (row, games) in enumerate(player.praised_points()[:SHOWN_ASPECTS], 1)
     ] or ["- なし"]
-    return "\n".join(lines)
+    return html.unescape("\n".join(lines))
 
 
 def offered(player: Player) -> tuple[list[str], list[str]]:
-    """The concepts and the aspects the LLM may make conditions of, in the order they are numbered."""
+    """The concepts and the aspects the LLM may make conditions of, in the order they are numbered. Tags that a large
+    part of all games have are not among them: they let nearly every game through."""
     if len(player.games) < MIN_GAMES_FOR_CONDITIONS:
         return [], []
-    concepts = [concept["concept"] for concept in player.concepts[:SHOWN_TAGS]]
+    concepts = [concept["concept"] for concept in player.special_concepts()[:SHOWN_TAGS]]
     return concepts, [row["aspect"] for row, _ in player.praised_points()[:SHOWN_ASPECTS]]
 
 
 def choose_plan(complete: Complete, player: Player) -> Plan:
     """The path the LLM picks for the player; co-play when it cannot be asked or its answer is no path."""
     concepts, points = offered(player)
+    conditions = len(player.games) >= MIN_GAMES_FOR_CONDITIONS
     messages = [
-        {"role": "system", "content": path_prompt(bool(concepts))},
+        {"role": "system", "content": path_prompt(conditions)},
         {"role": "user", "content": describe_player(player)},
     ]
     try:
-        return read_choice(complete(messages, choice_schema(len(concepts), len(points))), player)
+        schema = choice_schema(min(len(player.games), SHOWN_GAMES), len(concepts), len(points), conditions)
+        return read_choice(complete(messages, schema), player)
     except OSError:  # Ollama is not reachable or took too long
         return Plan()
 
@@ -228,14 +254,15 @@ def read_choice(answer: Any, player: Player) -> Plan:
     if not {"peer": True, "tag": player.concepts, "studio": player.studios, "review": player.praised_points()}[walk]:
         return Plan()
     concepts, points = offered(player)
-    same_studio = bool(concepts) and answer.get("same_studio") is True and walk != "studio"
+    shown = player.appids[:SHOWN_GAMES]
+    same_studio = len(player.games) >= MIN_GAMES_FOR_CONDITIONS and answer.get("same_studio") is True and walk != "studio"
     return Plan(
         walk=walk,
         tags=() if same_studio else picked(answer.get("tags"), concepts, MAX_TAGS),
         same_studio=same_studio,
         aspects=picked(answer.get("aspects"), points, MAX_ASPECTS),
+        grounds=picked(answer.get("games"), shown, MAX_GROUNDS) or (tuple(shown) if len(shown) == 1 else ()),
         taste=both_languages(answer, "taste"),
-        reason=both_languages(answer, "reason"),
         chosen=True,
     )
 
@@ -254,22 +281,32 @@ def both_languages(answer: dict, key: str) -> dict[str, str]:
 
 class PathChooser:
     """choose_plan, with each player's path kept for a while: asking takes seconds, and the page asks again when the
-    language changes. A failed choice is not kept."""
+    language changes. Two requests for one player ask once, and nobody waits for another player's path. A failed
+    choice is not kept."""
 
     def __init__(self, complete: Complete, seconds: float = 3600, clock: Callable[[], float] = time.monotonic) -> None:
         self.complete, self.seconds, self.clock = complete, seconds, clock
-        self.kept: dict[tuple, tuple[float, Plan]] = {}
-        self.lock = threading.Lock()  # two requests for one player ask once
+        self.kept: dict[tuple, tuple[float, Future]] = {}
+        self.lock = threading.Lock()
 
     def __call__(self, player: Player) -> Plan:
         key = (player.player_id, *player.appids)
         with self.lock:
-            since, plan = self.kept.get(key, (0.0, None))
-            if plan is None or self.clock() - since > self.seconds:
-                plan = choose_plan(self.complete, player)
-                if plan.chosen:
-                    self.kept[key] = (self.clock(), plan)
-            return plan
+            now = self.clock()
+            self.kept = {k: value for k, value in self.kept.items() if now - value[0] <= self.seconds}
+            asked = key in self.kept
+            _, choice = self.kept.setdefault(key, (now, Future()))
+        if asked:
+            return choice.result()
+        plan = Plan()
+        try:
+            plan = choose_plan(self.complete, player)
+        finally:  # whoever waits gets an answer, whatever happened
+            if not plan.chosen:
+                with self.lock:
+                    self.kept.pop(key, None)
+            choice.set_result(plan)
+        return plan
 
 
 # ---- along the path ----------------------------------------------------------------------------
@@ -364,17 +401,19 @@ def condition_rows(reader: GraphReader, player: Player, plan: Plan) -> list[Cond
 class Found:
     appid: str
     score: float  # relative to the best game of the walk; 0 for a game popularity filled in
-    source: str  # "path", "walk" (without the conditions) or "popular"
+    source: str  # "path", "walk" (does not meet the conditions, or is beyond their reach) or "popular"
     players: int = 0  # of a game popularity filled in
 
 
-def follow(reader: GraphReader, player: Player, plan: Plan, limit: int) -> tuple[list[Found], dict, list[Condition]]:
-    """The games along the path, best first, filled up to the limit; the walk's rows and the conditions."""
-    rows = walk_rows(reader, player, plan.walk)
+def follow(
+    reader: GraphReader, player: Player, plan: Plan, limit: int, rows: dict[str, dict[str, Any]]
+) -> tuple[list[Found], list[Condition]]:
+    """The games along the path, best first, filled up to the limit, and the conditions. `rows`: the walk's."""
     conditions = condition_rows(reader, player, plan)
     best = max((row["score"] for row in rows.values()), default=0.0)
     ranked = sorted(rows, key=lambda appid: (-round(rows[appid]["score"] / best, 12), appid))
-    on_path = [appid for appid in ranked if all(appid in condition.rows for condition in conditions)][:limit]
+    within = ranked[:CONDITION_REACH] if conditions else ranked
+    on_path = [appid for appid in within if all(appid in condition.rows for condition in conditions)][:limit]
     found = [Found(appid, rows[appid]["score"] / best, "path") for appid in on_path]
     taken = set(on_path)
     rest = [appid for appid in ranked if appid not in taken][: limit - len(found)]
@@ -384,7 +423,20 @@ def follow(reader: GraphReader, player: Player, plan: Plan, limit: int) -> tuple
         popular = [row for row in reader.game_popularity(player.player_id, player.appids) if row["appid"] not in taken]
         popular.sort(key=lambda row: (-row["players"], row["appid"]))
         found += [Found(row["appid"], 0.0, "popular", row["players"]) for row in popular[: limit - len(found)]]
-    return found, rows, conditions
+    return found, conditions
+
+
+def choose_and_walk(
+    reader: GraphReader, choose: Callable[[Player], Plan], player: Player
+) -> tuple[Plan, dict[str, dict[str, Any]]]:
+    """The player's path and the rows of its walk. The default walk is read while the LLM is thinking: it is what the
+    LLM nearly always picks, and both take seconds."""
+    if not player.games:
+        return Plan(), {}
+    with ThreadPoolExecutor(1) as pool:
+        ahead = pool.submit(walk_rows, reader, player, DEFAULT_WALK)
+        plan = choose(player)
+        return plan, ahead.result() if plan.walk == DEFAULT_WALK else walk_rows(reader, player, plan.walk)
 
 
 def recommend_home(
@@ -397,8 +449,8 @@ def recommend_home(
 ) -> tuple[list[Recommendation], HomePath | None]:
     """The recommendations and the path they were searched along; (popular games, None) without visible games."""
     player = read_player(reader, player_id, hidden_appids)
-    plan = choose(player) if player.games else Plan()
-    found, rows, conditions = follow(reader, player, plan, limit)
+    plan, rows = choose_and_walk(reader, choose, player)
+    found, conditions = follow(reader, player, plan, limit, rows)
     games = {game["appid"]: game for game in reader.games_by_appids([item.appid for item in found])}
     writer = ReasonWriter(player, plan, rows, conditions, lang)
     recommendations = []
@@ -410,9 +462,23 @@ def recommend_home(
                 games[item.appid], lang, item.score, reasons, explanation, evidence=evidence, contributions=contributions
             )
         )
+    recommendations = [plain(item) for item in recommendations]
     if not player.games:
         return recommendations, None
-    return recommendations, describe_path(player, plan, sum(item.source == "path" for item in found), lang)
+    return recommendations, plain(describe_path(player, plan, found, len(rows), lang))
+
+
+def plain(value: Any) -> Any:
+    """The answer with "&amp;" as "&": the names of some games and studios are stored with HTML codes."""
+    if isinstance(value, str):
+        return html.unescape(value)
+    if isinstance(value, list):
+        return [plain(item) for item in value]
+    if isinstance(value, dict):
+        return {key: plain(item) for key, item in value.items()}
+    if isinstance(value, BaseModel):
+        return type(value).model_validate(plain(value.model_dump()))
+    return value
 
 
 # ---- in words ----------------------------------------------------------------------------------
@@ -530,30 +596,80 @@ PATTERNS: dict[HomeWalk, str] = {
 }
 
 
-def describe_path(player: Player, plan: Plan, on_path: int, lang: Lang) -> HomePath:
+# language -> walk -> the games it leads to, and what its score orders them by
+WALK_WORDS: dict[Lang, dict[HomeWalk, tuple[str, str]]] = {
+    "ja": {
+        "peer": ("同じゲームを遊んだ人たちが遊ぶゲーム", "遊んだ人の重なりが大きい順"),
+        "tag": ("遊んだゲームと同じタグを持つゲーム", "タグの近い順"),
+        "studio": ("遊んだゲームと同じ会社のゲーム", "つながりの強い順"),
+        "review": ("遊んだゲームと同じ点がほめられているゲーム", "ほめられている点の近い順"),
+    },
+    "en": {
+        "peer": ("games played by people who played the same games", "how much their players overlap"),
+        "tag": ("games that share tags with the ones you played", "how close their tags are"),
+        "studio": ("games from the studios of the ones you played", "how strong the link is"),
+        "review": ("games praised for the same points as the ones you played", "how close those points are"),
+    },
+}
+
+
+def describe_path(player: Player, plan: Plan, found: list[Found], reached: int, lang: Lang) -> HomePath:
+    """`reached`: how many games the walk leads to."""
     japanese = lang == "ja"
-    conditions, patterns = [], [PATTERNS[plan.walk]]
+    conditions, wanted, patterns = [], [], [PATTERNS[plan.walk]]
     if plan.tags:
         names = {c["concept"]: pick_language(c["name"], c["name_ja"], lang) or c["name"] for c in player.concepts}
         labels = [names[tag] for tag in plan.tags]
         conditions.append(f"タグ: {'、'.join(labels)} のどれか" if japanese else f"Any of the tags {', '.join(labels)}")
+        wanted.append(f"{'か'.join(f'「{label}」' for label in labels)}のタグを持つ" if japanese else f"are tagged {' or '.join(labels)}")
         patterns.append(f"(g)-[:HAS_TAG]->(:Tag {' | '.join(plan.tags)})")
     if plan.same_studio:
         conditions.append("遊んだゲームと同じ会社" if japanese else "From a studio you have played")
+        wanted.append("遊んだゲームと同じ会社の" if japanese else "come from a studio you have played")
         patterns.append("(g)-[:DEVELOPED_BY|PUBLISHED_BY]->(:Studio)<-[:DEVELOPED_BY|PUBLISHED_BY]-(:Game)<-[:PLAYED]-(me)")
     if plan.aspects:
         points = {row["aspect"]: aspect_label(row, lang) for row, _ in player.praised_points()}
         labels = [points[aspect] for aspect in plan.aspects]
-        conditions.append(f"レビューで{'・'.join(labels)}がほめられている" if japanese else f"Praised for {' or '.join(labels)}")
+        conditions.append(f"レビューで{'か'.join(labels)}がほめられている" if japanese else f"Praised for {' or '.join(labels)}")
+        wanted.append(f"レビューで{'か'.join(labels)}がほめられている" if japanese else f"are praised for {' or '.join(labels)}")
         patterns.append(f"(g)<-[:ABOUT]-(:Review)-[:MENTIONS]->(:Aspect {' | '.join(plan.aspects)})")
+    names_of = {game["appid"]: game["name"] for game in player.games}
     return HomePath(
         walk=plan.walk,
         source="default" if not plan.chosen else "composed" if plan.conditions else "candidate",
+        grounds=[names_of[appid] for appid in plan.grounds],
+        taste=plan.taste.get(lang),
         steps=STEPS[lang][plan.walk],
         conditions=conditions,
-        taste=plan.taste.get(lang),
-        reason=plan.reason.get(lang),
+        explanation=explain_path(plan, wanted, found, reached, lang),
         pattern=", ".join(patterns),
-        on_path=on_path,
+        on_path=sum(item.source == "path" for item in found),
     )
 
+
+def explain_path(plan: Plan, wanted: list[str], found: list[Found], reached: int, lang: Lang) -> str:
+    """What was done to get this list, from the list itself."""
+    count = {source: sum(item.source == source for item in found) for source in ("path", "walk", "popular")}
+    games, order = WALK_WORDS[lang][plan.walk]
+    best = min(reached, CONDITION_REACH)
+    if lang == "ja":
+        if not reached:
+            text = f"{games}が見つからなかったので、人気のゲームを並べています。"
+        elif not wanted:
+            text = f"{games}を、{order}に並べています。"
+        elif not count["path"]:
+            text = f"{games}の上位{best}本には、{'、'.join(wanted)}ものがなかったので、{order}に並べています。"
+        else:
+            text = f"{games}の上位{best}本から、{'、'.join(wanted)}{count['path']}本を先に並べています。"
+            text += f"残りは{order}です。" if count["walk"] else ""
+        return text + (f"最後の{count['popular']}本は、足りない分を人気のゲームで補ったものです。" if reached and count["popular"] else "")
+    if not reached:
+        text = f"There were no {games}, so these are popular games."
+    elif not wanted:
+        text = f"These are {games}, ordered by {order}."
+    elif not count["path"]:
+        text = f"None of the top {best} {games} {' and '.join(wanted)}, so they are ordered by {order}."
+    else:
+        text = f"From the top {best} {games}, the {count['path']} that {' and '.join(wanted)} come first."
+        text += f" The rest are ordered by {order}." if count["walk"] else ""
+    return text + (f" The last {count['popular']} are popular games that fill the list." if reached and count["popular"] else "")

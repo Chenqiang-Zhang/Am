@@ -2,15 +2,17 @@
 
 import json
 import math
+import threading
 
 import pytest
 
 from app.api import home_paths
-from app.api.home_paths import PathChooser, Plan, choice_schema, choose_plan, describe_player, read_choice, read_player, recommend_home
+from app.api.home_paths import PathChooser, Plan, choice_schema, choose_plan, describe_player
+from app.api.home_paths import offered, read_choice, read_player, recommend_home
 from tests.fake_graph import GAMES, FakeGraphReader
 from tests.test_chat_interfaces import make_client
 
-WORDS = {"taste_ja": "撃ち合いが好き", "taste_en": "Likes shooters", "reason_ja": "撃ち合いのものを選びました。", "reason_en": "Picked shooters."}
+WORDS = {"games": [3, 1], "taste_ja": "のんびり遊ぶのが好き", "taste_en": "Likes a slow pace"}
 PLAYED = {"10", "20", "30", "70"}  # by u1
 # More praise than the shared graph has: Alpha and Charlie, which u1 played, and three other games.
 REVIEWS = [
@@ -34,7 +36,7 @@ def player_of(player_id="u1", hidden=(), reader=None):
 
 
 def number(player, concept):
-    return [row["concept"] for row in player.concepts].index(concept) + 1
+    return [row["concept"] for row in player.special_concepts()].index(concept) + 1
 
 
 def home(plan, limit=5, lang="en", player_id="u1", hidden=(), reader=None):
@@ -52,13 +54,13 @@ def test_a_walk_alone_is_a_candidate_path_and_conditions_make_a_new_one():
     _, path = home(read_choice(answer("tag"), player_of()))
     assert (path.source, path.walk, path.conditions) == ("candidate", "tag", [])
     player = player_of()
-    plan = read_choice(answer(tags=[number(player, "shooter")]), player)
+    plan = read_choice(answer(tags=[number(player, "simulation")]), player)
     _, path = home(plan)
-    assert (plan.tags, path.source, path.conditions) == (("shooter",), "composed", ["Any of the tags Shooter"])
-    assert path.taste == "Likes shooters" and path.reason == "Picked shooters."
+    assert (plan.tags, path.source, path.conditions) == (("simulation",), "composed", ["Any of the tags Simulation"])
+    assert path.taste == "Likes a slow pace" and path.grounds == ["Charlie", "Alpha"]
 
 
-@pytest.mark.parametrize("given", [{}, None, [], {"walk": "fly"}, {**WORDS}, "peer"])
+@pytest.mark.parametrize("given", [{}, None, [], {"walk": "fly"}, WORDS, "peer"])
 def test_an_answer_that_is_no_path_means_co_play(given):
     plan = read_choice(given, player_of())
     assert plan == Plan() and not plan.chosen
@@ -67,8 +69,18 @@ def test_an_answer_that_is_no_path_means_co_play(given):
 
 def test_numbers_that_are_not_in_the_lists_are_dropped():
     player = player_of()
-    plan = read_choice(answer(tags=[1, 1, 0, -1, 999, True, "2"], aspects=[99]), player)
-    assert plan.tags == (player.concepts[0]["concept"],) and plan.aspects == ()
+    plan = read_choice(answer(games=[2, 9, 2], tags=[1, 1, 0, -1, 999, True, "2"], aspects=[99]), player)
+    assert plan.grounds == ("20",)
+    assert plan.tags == (player.special_concepts()[0]["concept"],) and plan.aspects == ()
+
+
+def test_tags_that_many_games_have_are_shown_but_make_no_condition():
+    player = player_of()
+    special = {concept["concept"] for concept in player.special_concepts()}
+    assert special == {"relaxing", "simulation"} and len(player.concepts) > len(special)
+    text = describe_player(player)
+    assert "1. Relaxing" in text and "多くのゲームが持つタグ: Action、" in text
+    assert set(offered(player)[0]) == special
 
 
 def test_a_studio_condition_leaves_out_the_tags_and_says_nothing_on_the_studio_walk():
@@ -91,9 +103,17 @@ def test_a_player_with_few_games_gets_no_conditions():
 
 
 def test_the_schema_only_allows_what_is_on_the_lists():
-    schema = choice_schema(3, 0)["properties"]
+    schema = choice_schema(2, 3, 0, True)["properties"]
+    assert schema["games"]["items"]["enum"] == [1, 2]
     assert schema["tags"]["items"]["enum"] == [1, 2, 3] and "aspects" not in schema
     assert schema["walk"]["enum"] == ["peer", "tag", "studio", "review"]
+    assert not {"games", "tags", "same_studio"} & set(choice_schema(1, 0, 0, False)["properties"])
+
+
+def test_the_only_game_is_what_the_taste_was_read_from():
+    player = player_of(hidden=["10", "20", "30"])
+    assert read_choice({"walk": "peer", "taste_ja": "", "taste_en": " "}, player).grounds == ("70",)
+    assert home(read_choice({"walk": "peer", "taste_en": " "}, player), hidden=["10", "20", "30"])[1].taste is None
 
 
 def test_the_llm_is_shown_the_visible_games_only_and_no_id():
@@ -119,6 +139,38 @@ def test_the_choice_is_kept_for_a_while_unless_it_failed():
     assert chooser(player).walk == "tag"
     answers.append(answer("studio"))
     assert chooser(player_of(hidden=["70"])).walk == "studio"  # other visible games, another choice
+
+
+def test_one_player_is_asked_about_once_and_nobody_waits_for_another():
+    asked, slow_started, let_go = [], threading.Event(), threading.Event()
+
+    def complete(messages, schema):
+        asked.append(messages[1]["content"])
+        if "Golf" in messages[1]["content"]:  # the player with every game takes long
+            slow_started.set()
+            assert let_go.wait(5)
+        return answer()
+
+    chooser, plans = PathChooser(complete), []
+    slow = [threading.Thread(target=lambda: plans.append(chooser(player_of()))) for _ in range(2)]
+    slow[0].start()
+    assert slow_started.wait(5)
+    slow[1].start()
+    assert chooser(player_of(hidden=["70"])).chosen  # answered while the other is still being asked
+    let_go.set()
+    for thread in slow:
+        thread.join(5)
+    assert len(plans) == 2 and plans[0] == plans[1] and len(asked) == 2
+
+
+def test_an_error_while_choosing_leaves_nobody_waiting():
+    def broken(messages, schema):
+        raise RuntimeError
+
+    chooser = PathChooser(broken)
+    with pytest.raises(RuntimeError):
+        chooser(player_of())
+    assert not chooser.kept
 
 
 # ---- along the path ----
@@ -159,6 +211,49 @@ def test_games_on_the_path_meet_the_conditions_and_the_walk_fills_the_rest():
     assert all(item.explanation.endswith(". Tags you like: Shooter") for item in on)
     assert not any("Tags you like" in item.explanation for item in off)
     assert [item.appid for item in off if item.score > 0] == [appid for appid in walk if "shooter" not in concepts_of(appid)]
+
+
+def test_conditions_only_reach_the_best_games_of_the_walk(monkeypatch):
+    plan, walk = Plan(tags=("shooter",), chosen=True), [item.appid for item in home(Plan(chosen=True), limit=7)[0]]
+    meets = ["shooter" in concepts_of(appid) for appid in walk]
+    reach = max(i for i, meet in enumerate(meets) if meet)  # the last one that meets it is just out of reach
+    monkeypatch.setattr(home_paths, "CONDITION_REACH", reach)
+    recommendations, path = home(plan, limit=7)
+    first = [appid for appid in walk[:reach] if "shooter" in concepts_of(appid)]
+    assert path.on_path == len(first) == sum(meets) - 1
+    assert [item.appid for item in recommendations] == first + [appid for appid in walk if appid not in first]
+
+
+@pytest.mark.parametrize("walk", ["peer", "tag", "studio", "review"])
+@pytest.mark.parametrize("lang", ["ja", "en"])
+def test_the_explanation_counts_what_is_in_the_list(walk, lang):
+    recommendations, path = home(Plan(walk=walk, tags=("action",), chosen=True), limit=len(GAMES), lang=lang)
+    popular = sum(item.evidence[0].path == "popular" for item in recommendations)
+    assert 0 < path.on_path < len(recommendations) - popular
+    first, last = (f"{path.on_path}本を先に", f"最後の{popular}本は") if lang == "ja" else (f"the {path.on_path} that", f"The last {popular} are")
+    assert ("「アクション」" if lang == "ja" else "Action") in path.explanation and first in path.explanation and last in path.explanation
+    short = home(Plan(walk=walk, tags=("action",), chosen=True), limit=1, lang=lang)[1].explanation
+    assert "残り" not in short and "rest" not in short and last.split()[0] not in short
+
+
+def test_the_explanation_says_when_no_game_meets_the_conditions(monkeypatch):
+    monkeypatch.setattr(home_paths, "CONDITION_REACH", 1)
+    walk = home(Plan(chosen=True), limit=3)[0]
+    missing = next(c for c in ("puzzle", "shooter", "relaxing") if c not in concepts_of(walk[0].appid))
+    recommendations, path = home(Plan(tags=(missing,), chosen=True), limit=3)
+    assert path.on_path == 0 and path.explanation.startswith("None of the top 1 ")
+    assert [item.appid for item in recommendations] == [item.appid for item in walk]
+
+
+def test_names_are_shown_without_html_codes():
+    class Coded(FakeGraphReader):
+        def played_games(self, *args):
+            return [{**game, "name": f"{game['name']} &amp; Co"} for game in super().played_games(*args)]
+
+    plan = Plan(walk="review", grounds=("10",), chosen=True)
+    recommendations, path = home(plan, reader=Coded(reviews=REVIEWS))
+    assert path.grounds == ["Alpha & Co"] and "Alpha & Co" in str(recommendations)
+    assert "&amp;" not in path.model_dump_json() + str(recommendations) + describe_player(player_of(reader=Coded()))
 
 
 def test_any_tag_of_the_group_is_enough():
@@ -238,7 +333,8 @@ def test_the_endpoint_returns_the_path_and_keeps_the_weighted_method():
     client = make_client(FakeGraphReader(), path=answer(tags=[1]))
     try:
         body = client.post("/recommend", json={"player_id": "u1", "limit": 5, "lang": "ja"}).json()
-        assert body["path"]["source"] == "composed" and body["path"]["taste"] == "撃ち合いが好き"
+        assert body["path"]["source"] == "composed" and body["path"]["taste"] == "のんびり遊ぶのが好き"
+        assert body["path"]["grounds"] == ["Charlie", "Alpha"] and "」のタグを持つ" in body["path"]["explanation"]
         assert body["path"]["steps"][0] == "遊んだゲーム" and "PLAYED" in body["path"]["pattern"]
         weighted = client.post("/recommend", json={"player_id": "u1", "limit": 5, "method": "weighted"}).json()
         assert weighted["path"] is None and len(weighted["recommendations"]) == 5

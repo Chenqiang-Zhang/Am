@@ -84,12 +84,13 @@ class HomePath(BaseModel):
     # "candidate": one of the prepared paths as it is; "composed": the LLM added conditions to one;
     # "default": co-play, because the LLM could not be asked or gave no usable answer
     source: Literal["candidate", "composed", "default"]
-    steps: list[str]  # from the player's games to the recommended ones
-    conditions: list[str]  # what the LLM added; each recommended game on the path meets all of them
+    grounds: list[str]  # the played games the LLM read the taste from
     taste: str | None = None  # the LLM's words
-    reason: str | None = None  # the LLM's words
+    steps: list[str]  # from the player's games to the recommended ones
+    conditions: list[str]  # what the LLM added; the recommendations that meet all of them come first
+    explanation: str  # how the list was made, in the program's words
     pattern: str  # the path as a Cypher pattern
-    on_path: int  # how many of the recommendations the path found; the rest fill the list
+    on_path: int  # how many of the recommendations the path found, first in the list; the rest fill it
 
 
 class RecommendResponse(BaseModel):

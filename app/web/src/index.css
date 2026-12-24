@@ -2,7 +2,7 @@
 :root {
   --color-bg: #0b0d14;  --color-surface: #151822;  --color-surface-2: #1d212e;  --color-border: #2a2f40;  --color-text: #eef1f8;  --color-text-muted: #8b90a8;  --color-primary: #8b5cf6;  --color-primary-hover: #a78bfa;
   --color-primary-weak: rgba(139, 92, 246, 0.16);
-  --color-accent: #22d3ee;  --color-gold: #fbbf24;  --color-gold-light: rgba(251, 191, 36, 0.14);
+  --color-accent: #22d3ee;  --color-accent-weak: rgba(34, 211, 238, 0.12);  --color-gold: #fbbf24;  --color-gold-light: rgba(251, 191, 36, 0.14);
   --color-warning-bg: rgba(251, 146, 60, 0.14);
   --color-warning-border: rgba(251, 146, 60, 0.4);
   --color-warning-text: #fdba74;

@@ -46,8 +46,8 @@ interface Dict {
     title: string;
     source: Record<"candidate" | "composed" | "default", string>;
     taste: string;
-    conditions: string;
-    filled: (onPath: number, total: number) => string;
+    grounds: string;
+    first: string;
   };
 }
 
@@ -100,8 +100,8 @@ const ja: Dict = {
       default: "基本の経路（LLM の答えなし）",
     },
     taste: "読み取った好み",
-    conditions: "足した条件",
-    filled: (onPath, total) => `条件に合うゲームは${onPath}本だけだったので、残りの${total - onPath}本は条件なしで補っています。`,
+    grounds: "手がかりのゲーム",
+    first: "先に並べる",
   },
 };
 
@@ -154,8 +154,8 @@ const en: Dict = {
       default: "The basic path (no answer from the LLM)",
     },
     taste: "Taste",
-    conditions: "Conditions",
-    filled: (onPath, total) => `Only ${onPath} games met the conditions; the other ${total - onPath} were found without them.`,
+    grounds: "Read from",
+    first: "First",
   },
 };
 

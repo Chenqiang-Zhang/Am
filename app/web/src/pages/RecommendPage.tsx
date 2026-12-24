@@ -25,7 +25,9 @@ export default function RecommendPage(controls: PageControls) {
         if (!cancelled) setResult(response);
       })
       .catch((e) => {
-        if (!cancelled) setError(e instanceof ApiError ? e.message : "Error");
+        if (cancelled) return;
+        setResult(null); // or the last player's games would stay under this player's name
+        setError(e instanceof ApiError ? e.message : "Error");
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -46,7 +48,7 @@ export default function RecommendPage(controls: PageControls) {
         </div>
       )}
       {!loading && result?.path && (
-        <HomePathPanel path={result.path} total={result.recommendations.length} devMode={devMode} />
+        <HomePathPanel path={result.path} devMode={devMode} />
       )}
       {!loading && result && <RecommendationList items={result.recommendations} devMode={devMode} />}
     </div>

@@ -22,16 +22,32 @@
   font-size: 15px;
 }
 
-.source,
-.note {
+.source {
   color: var(--color-text-muted);
   font-size: 12px;
 }
 
-.row,
-.reason,
-.note {
+.taste,
+.explanation {
   margin: 0;
+}
+
+.taste {
+  font-size: 15px;
+}
+
+.grounds {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.game {
+  padding: 2px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-2);
+  font-size: 12.5px;
 }
 
 .label {
@@ -73,7 +89,12 @@
   color: var(--color-text-muted);
 }
 
-.reason {
+.condition {
+  border-color: rgba(34, 211, 238, 0.45);
+  background: var(--color-accent-weak);
+}
+
+.explanation {
   padding: 7px 11px;
   border-left: 3px solid var(--color-primary);
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
