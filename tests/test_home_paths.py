@@ -3,11 +3,12 @@
 import json
 import math
 import threading
+from dataclasses import replace
 
 import pytest
 
 from app.api import home_paths
-from app.api.home_paths import PathChooser, Plan, choice_schema, choose_plan, describe_player
+from app.api.home_paths import STANDOUT_WORDS, PathChooser, Plan, choice_schema, choose_plan, describe_player
 from app.api.home_paths import offered, read_choice, read_player, recommend_home
 from tests.fake_graph import GAMES, FakeGraphReader
 from tests.test_chat_interfaces import make_client
@@ -37,6 +38,13 @@ def player_of(player_id="u1", hidden=(), reader=None):
 
 def number(player, concept):
     return [row["concept"] for row in player.special_concepts()].index(concept) + 1
+
+
+def with_tag(player, played_with_it, games_with_it):
+    """The player with one tag, which so many of the played games and of 1,000 games have."""
+    concept = next(row for row in player_of().concepts if row["concept"] == "simulation")
+    counts = {"holders": player.appids[:played_with_it], "document_frequency": games_with_it, "games": 1000}
+    return replace(player, concepts=[{**concept, **counts}])
 
 
 def home(plan, limit=5, lang="en", player_id="u1", hidden=(), reader=None):
@@ -81,6 +89,27 @@ def test_tags_that_many_games_have_are_shown_but_make_no_condition():
     text = describe_player(player)
     assert "1. Relaxing" in text and "多くのゲームが持つタグ: Action、" in text
     assert set(offered(player)[0]) == special
+
+
+@pytest.mark.parametrize(
+    ("played_with_it", "games_with_it", "stands_out"), [(4, 100, True), (2, 100, True), (1, 10, False), (4, 110, False)]
+)
+def test_only_a_player_with_a_tag_that_stands_out_is_read_by_the_shares(played_with_it, games_with_it, stands_out):
+    """Half of the four played games have to have the tag, and few of the 1,000 games."""
+    player = with_tag(player_of(), played_with_it, games_with_it)
+    assert len(player.games) == 4 and player.has_standout_tag() == stands_out
+    asked = []
+    choose_plan(lambda messages, schema: asked.append([message["content"] for message in messages]) or {}, player)
+    (prompt, text), = asked
+    assert [words in prompt for words in STANDOUT_WORDS.values()] == [stands_out] * len(STANDOUT_WORDS)
+    if games_with_it <= 100:  # else the tag is generic and shown without numbers
+        own = f"ゲームの{played_with_it * 25}%" if stands_out else f"{played_with_it}本"
+        assert f"1. Simulation（遊んだ{own}、全ゲームの{games_with_it / 10:.0f}%）" in text
+
+
+def test_a_player_with_few_games_has_no_tag_that_stands_out():
+    player = with_tag(player_of(hidden=["70"]), 3, 1)
+    assert len(player.games) == 3 and not player.has_standout_tag()
 
 
 def test_a_studio_condition_leaves_out_the_tags_and_says_nothing_on_the_studio_walk():

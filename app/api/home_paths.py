@@ -71,6 +71,10 @@ CONDITION_REACH = 20
 # with one to three visible games, co-play narrowed to their three strongest tags put the hidden game among the
 # first ten half as often as co-play alone.
 MIN_GAMES_FOR_CONDITIONS = 4
+# A tag that is not generic stands out when at least this share of the player's games have it. The LLM goes by the
+# longest-played games and passed over such a tag for one player in four, so it is asked to weigh the shares; but
+# only for these players, as asking it for everyone did the others no good.
+STANDOUT_SHARE = 0.5
 
 
 @dataclass(frozen=True)
@@ -96,6 +100,13 @@ class Player:
         """The tags that are not generic: a game that has one of them differs from most games."""
         generic = generic_tags({"tag_concepts": {concept["concept"]: concept for concept in self.concepts}})
         return [concept for concept in self.concepts if concept["concept"] not in generic]
+
+    def has_standout_tag(self) -> bool:
+        """Whether some tag is what most of this player's games have and few others do."""
+        return len(self.games) >= MIN_GAMES_FOR_CONDITIONS and any(
+            len(concept["holders"]) >= STANDOUT_SHARE * len(self.games)
+            for concept in self.special_concepts()[:SHOWN_TAGS]
+        )
 
     def praised_points(self) -> list[tuple[Praise, int]]:
         """The aspects the player's games are praised for, with the number of those games."""
@@ -148,7 +159,7 @@ PATH_PROMPT = """\
 遊んだゲームのうち、この人の好みがいちばんよく出ているものの番号を3つまで。長く遊んだものや、似たものをいくつも遊んでいるところを見る。
 
 ## 2. 好みを読む（taste_ja, taste_en）
-1のゲームとタグから、この人の好みを30字以内の短い1文で言う。taste_ja は「〜が好き」で終える。「マルチプレイのアクションが好き」のようなだれにでも当てはまる言い方で終わらせず、ほかの人との違いが分かるように言う。下に書いてあることだけから言い、得意かどうかのような分からないことは言わない。
+1のゲームとタグから、この人の好みを30字以内の短い1文で言う。{shares}taste_ja は「〜が好き」で終える。「マルチプレイのアクションが好き」のようなだれにでも当てはまる言い方で終わらせず、ほかの人との違いが分かるように言う。{sentence}下に書いてあることだけから言い、得意かどうかのような分からないことは言わない。{english}
 
 ## 3. 経路を選ぶ（walk）
 - peer: 同じゲームを遊んだほかの人が、ほかに遊んでいるゲーム。同じゲームを遊んだ人が50人以上いれば、これがいちばん当たる。
@@ -162,13 +173,22 @@ CONDITIONS_PROMPT = """\
 ## 4. 条件を足して、この人の経路に仕上げる
 経路で見つかったゲームのうち、条件に合うものを先に並べます。
 - same_studio: 遊んだゲームと同じ会社のもの。1つの会社だけで遊んだゲームの半分以上になり、その会社に遊んでいないゲームが5本以上あるときだけ true。
-- tags: 2で言った好みを表すタグの番号を2〜3個（そのどれかを持つもの）。same_studio が true なら []。
+- tags: 2で言った好みを表すタグの番号を2〜3個（そのどれかを持つもの）。{first}same_studio が true なら []。
 - aspects: ほめられている点の番号。その点を何より大事にしている人だけ1つか2つ。ふつうは []。
 """
 
+# What the prompts add for a player with a tag that stands out.
+STANDOUT_WORDS = {
+    "shares": "長く遊んだ数本だけで決めず、タグの割合も見る。遊んだゲームの半分近くにあり、全ゲームではずっと少ないタグは、この人のいちばんの特徴なので、必ず好みに入れる。",
+    "sentence": "タグの名前を並べるだけにせず、どんなゲームが好きなのかが分かる文にする。",
+    "english": "taste_en は taste_ja と同じ内容の英語の文で、「Likes」で始める。",
+    "first": "いちばんの特徴のタグがあれば、まずそれを入れる。",
+}
 
-def path_prompt(conditions: bool) -> str:
-    return PATH_PROMPT.format(conditions=CONDITIONS_PROMPT if conditions else "")
+
+def path_prompt(conditions: bool, standout: bool = False) -> str:
+    words = STANDOUT_WORDS if standout else dict.fromkeys(STANDOUT_WORDS, "")
+    return PATH_PROMPT.format(conditions=CONDITIONS_PROMPT.format(**words) if conditions else "", **words)
 
 
 def choice_schema(games: int, tags: int, aspects: int, studio: bool) -> dict:
@@ -200,10 +220,11 @@ def describe_player(player: Player) -> str:
         lines.append("## この2週間に遊んだゲーム")
         lines += [f"- {game['name']}（{game['hours_2w']:.0f}時間）" for game in recent[:SHOWN_RECENT]]
     lines.append("## タグ（この人らしさが強い順）")
-    special = player.special_concepts()[:SHOWN_TAGS]
+    special, standout = player.special_concepts()[:SHOWN_TAGS], player.has_standout_tag()
     for number, concept in enumerate(special, 1):
+        own = f"ゲームの{100 * len(concept['holders']) / count:.0f}%" if standout else f"{len(concept['holders'])}本"
         share = 100 * concept["document_frequency"] / concept["games"]
-        lines.append(f"{number}. {concept['name']}（遊んだ{len(concept['holders'])}本、全ゲームの{share:.0f}%）")
+        lines.append(f"{number}. {concept['name']}（遊んだ{own}、全ゲームの{share:.0f}%）")
     common = [concept["name"] for concept in player.concepts if concept not in player.special_concepts()]
     if common:
         lines.append(f"- ほかに、多くのゲームが持つタグ: {'、'.join(common)}")
@@ -235,7 +256,7 @@ def choose_plan(complete: Complete, player: Player) -> Plan:
     concepts, points = offered(player)
     conditions = len(player.games) >= MIN_GAMES_FOR_CONDITIONS
     messages = [
-        {"role": "system", "content": path_prompt(conditions)},
+        {"role": "system", "content": path_prompt(conditions, player.has_standout_tag())},
         {"role": "user", "content": describe_player(player)},
     ]
     try:
