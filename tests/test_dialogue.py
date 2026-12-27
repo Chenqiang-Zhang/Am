@@ -432,6 +432,7 @@ def test_the_log_says_how_the_text_was_read(tmp_path):
     assert log[1]["context"] == {"path": "review", "meaning": "m", "raw": {"q": "unanswered"}, "links": [],
                                  "confirm": {"c0": {"wants": "no"}}, "confirm_failed": None,
                                  "reread": None, "misread": None, "objects": None, "sides": None, "address": None,
+                                 "money": None, "limit": None, "amount": None, "about": None,
                                  "offer_reply": None, "changes": changes(), "unmatched": ["夜中"], "fallback": None, "prompt_chars": 1234,
                                  "calls": [{"model": "x", "seconds": 1.0}]}
     assert log[2]["context"] is None and "correction" not in log[2]
@@ -481,6 +482,24 @@ def test_the_api_answers_503_when_the_parser_cannot_be_loaded(tmp_path, monkeypa
         with pytest.raises(HTTPException) as raised:
             main.post_dialogue_turn(request, e)
         assert raised.value.status_code == 503
+
+
+def test_the_least_to_pay_in_a_first_message_is_kept_and_shown(tmp_path, monkeypatch):
+    from app.api import chat_context, main
+
+    class AnyAmountIsTheMost:
+        def parse(self, text):
+            return FakeParse(include=["tag:co_op"], max_price=10.0)
+
+    said = {chat_context.LIMIT_PROMPT: {"limit": "at_least"}, chat_context.AMOUNT_PROMPT: {"amount": "minimum"}}
+    monkeypatch.setattr(main, "_load_parser", AnyAmountIsTheMost)
+    monkeypatch.setattr(main, "_context_complete", lambda messages, schema: said[messages[0]["content"]])
+    turn = engine(main._parse, tmp_path, main._read_in_context).turn(DialogueRequest(text="10ドル以上の協力プレイ"))
+    after = ChatState(**turn["state"])
+    assert (after.min_price, after.max_price) == (10.0, None)
+    user = turn["turn"]["user"]
+    assert (user["min_price"], user["max_price"]) == (10.0, None)
+    assert (after.recent[-1].read.min_price, after.recent[-1].read.max_price) == (10.0, None)
 
 
 def test_the_api_reads_a_first_message_on_the_first_model(monkeypatch):

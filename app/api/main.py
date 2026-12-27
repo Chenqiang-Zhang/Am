@@ -74,10 +74,13 @@ def _load_parser():
 
 
 def _parse(text: str):
-    """A first message, read by the parser alone."""
+    """A first message, read by the parser alone. The parser gives any amount as the most to pay; whether "10ドル以上" means
+    the least is asked apart (chat_context.with_limit)."""
+    from .chat_context import with_limit
+
     parser = _load_parser()
     try:
-        return parser.parse(text)
+        return with_limit(text, parser.parse(text), _context_complete)
     except OSError as error:
         raise ParserUnavailable() from error
 

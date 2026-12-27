@@ -315,7 +315,8 @@ class TurnUpdate(BaseModel):
     - include / exclude: attribute keys the user wants / does not want
     - no_preference: keys the user does not care about; they leave include and exclude and are not asked again
     - anchors / relation: reference games and how candidates should relate to them
-    - max_price: a new budget in USD, or None if the turn says nothing about price
+    - max_price / min_price: a new budget in USD, the most and the least to pay, or None if the turn says nothing
+      about it
     - reject_shown: the user turned down everything shown so far ("さっきの以外で")
     - tentative: the update was read from free text, so its include and relation may be wrong (ChatState)
     """
@@ -326,6 +327,7 @@ class TurnUpdate(BaseModel):
     anchors: list[str] = Field(default_factory=list)
     relation: Relation | None = None
     max_price: float | None = Field(default=None, ge=0)
+    min_price: float | None = Field(default=None, ge=0)
     reject_shown: bool = False
     tentative: bool = False
 
@@ -352,6 +354,7 @@ def apply_update(state: ChatState, update: TurnUpdate) -> ChatState:
     anchors = state.anchors + update.anchors if update.anchors else state.anchors
     relation = update.relation or (state.relation if not update.anchors else None)
     max_price = update.max_price if update.max_price is not None else state.max_price
+    min_price = update.min_price if update.min_price is not None else state.min_price
     rejected = state.rejected + state.shown if update.reject_shown else state.rejected
     if update.tentative:
         tentative = state.tentative + [key for key in update.include if key not in state.firm]
@@ -364,7 +367,7 @@ def apply_update(state: ChatState, update: TurnUpdate) -> ChatState:
         anchors=anchors,
         relation=relation,
         max_price=max_price,
-        min_price=state.min_price,
+        min_price=min_price,
         shown=state.shown,
         rejected=rejected,
         asked=state.asked + update.no_preference,

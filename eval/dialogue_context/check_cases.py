@@ -184,13 +184,14 @@ def text_part(turn: dict) -> dict:
     """The parser's reading of a history turn: its read without the button's effect."""
     read = turn["read"]
     part = {"include": list(read["include"]), "exclude": list(read["exclude"]), "anchors": list(read["anchors"]),
-            "relation": read["relation"], "max_price": read["max_price"]}
+            "relation": read["relation"], "max_price": read["max_price"], "min_price": read["min_price"]}
     button = turn.get("button")
     if button:
         key, answer = button["key"], button["answer"]
         if key.startswith("price:"):
-            if answer == "yes" and same_price(part["max_price"], float(key.split(":", 1)[1])):
-                part["max_price"] = None
+            side = {"yes": "max_price", "no": "min_price"}.get(answer)
+            if side and same_price(part[side], float(key.split(":", 1)[1])):
+                part[side] = None
         elif answer == "yes" and key in part["include"]:
             part["include"].remove(key)
         elif answer == "no" and key in part["exclude"]:
@@ -236,20 +237,19 @@ def check_turn(case_id: str, i: int, turn: dict, previous_asked) -> bool:
                 fail(case_id, f"history[{i}]: yes to {key} but read.max_price is {read['max_price']}")
             if answer == "no" and not same_price(read["min_price"], amount):
                 fail(case_id, f"history[{i}]: no to {key} but read.min_price is {read['min_price']}")
-            if answer != "no" and read["min_price"] is not None:
+            if answer != "no" and read["min_price"] is not None and user is None:
                 fail(case_id, f"history[{i}]: read.min_price without a no to a price question")
         else:
             if answer == "yes" and key not in read["include"]:
                 fail(case_id, f"history[{i}]: yes to {key} but it is not in read.include")
             if answer == "no" and key not in read["exclude"]:
                 fail(case_id, f"history[{i}]: no to {key} but it is not in read.exclude")
-            if read["min_price"] is not None:
-                fail(case_id, f"history[{i}]: read.min_price without a no to a price question")
-    elif read["min_price"] is not None:
-        fail(case_id, f"history[{i}]: read.min_price without a no to a price question")
+    band = previous_asked if (previous_asked or "").startswith("price:") else None
+    if button is None and band and same_price(read["min_price"], float(band.split(":", 1)[1])):
+        fail(case_id, f"history[{i}]: read.min_price is the amount of {band}, but no answer to it is recorded")
     if user is None:
         part = text_part(turn)
-        if part["include"] or part["exclude"] or part["anchors"] or part["max_price"] is not None:
+        if part["include"] or part["exclude"] or part["anchors"] or any(part[side] is not None for side in PRICES):
             fail(case_id, f"history[{i}]: a reading of text, but no text was typed")
     if turn["asked"] is not None:
         check_keys(case_id, f"history[{i}].asked", [turn["asked"]], allow_price=True)
@@ -265,12 +265,20 @@ def replay(case_id: str, history: list[dict], catalog_keys: set[str]) -> ChatSta
         number = state.turn + 1
         if turn["user"] is not None:
             part = text_part(turn)
+            least, most = part["min_price"], part["max_price"]
+            if least is not None and state.max_price is not None and least >= state.max_price:  # it replaces the other
+                state = state.model_copy(update={"max_price": None})
+            if most is not None and state.min_price is not None and most <= state.min_price:
+                state = state.model_copy(update={"min_price": None})
             state = apply_update(state, TurnUpdate(include=part["include"], exclude=part["exclude"],
                                                    anchors=part["anchors"], relation=part["relation"],
-                                                   max_price=part["max_price"], tentative=True))
+                                                   max_price=part["max_price"], min_price=part["min_price"],
+                                                   tentative=True))
         if turn["button"]:
             state = apply_update(state, button_update(turn["button"]))
         state = ChatState(**{**state.model_dump(), "turn": number})
+        if None not in (state.min_price, state.max_price) and state.min_price >= state.max_price:
+            fail(case_id, f"history[{i}]: no game is above {state.min_price} and at most {state.max_price}")
         asked = turn["asked"]
         if asked:
             if asked not in catalog_keys:

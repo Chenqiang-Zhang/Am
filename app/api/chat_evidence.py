@@ -221,6 +221,7 @@ TURN_WORDS = {
            "kept_include": "前から欲しい条件で、変えていない：{items}", "kept_exclude": "前から避けたい条件で、変えていない：{items}",
            "reversed_in": "避ける条件から欲しい条件に変えた：{items}", "reversed_out": "欲しい条件から避ける条件に変えた：{items}",
            "dropped_anchor": "基準のゲームから外した：{items}", "cleared_budget": "予算の条件を外した",
+           "changed_budget": "予算の条件を改めた",
            "answer": "ユーザの答え：「{label}」→ {answer}", "typed_answer": "ユーザの答え（文章から読んだ）：「{label}」→ {answer}",
            "declined": "ユーザは、いまの条件のままでいいと言った",
            "unanswered": "質問「{label}」への答えは読み取らなかった", "action": "ユーザの操作：{text}",
@@ -245,6 +246,7 @@ TURN_WORDS = {
            "kept_include": "Wanted all along, unchanged: {items}", "kept_exclude": "Avoided all along, unchanged: {items}",
            "reversed_in": "Changed from avoided to wanted: {items}", "reversed_out": "Changed from wanted to avoided: {items}",
            "dropped_anchor": "No longer searching from: {items}", "cleared_budget": "Dropped the budget",
+           "changed_budget": "Changed the budget",
            "answer": 'The user\'s answer: "{label}" -> {answer}',
            "typed_answer": 'The user\'s answer (read from text): "{label}" -> {answer}',
            "declined": "The user said the conditions are fine as they are",
@@ -305,7 +307,8 @@ def turn_facts(turn: dict, actions: list[str], lang: Lang = "ja", total: int | N
         if user.get("dropped_anchors"):
             lines.append(w["dropped_anchor"].format(items=names(user["dropped_anchors"])))
         if user.get("cleared_budget"):
-            lines.append(w["cleared_budget"])
+            limited = state.get("max_price") is not None or state.get("min_price") is not None
+            lines.append(w["changed_budget" if limited else "cleared_budget"])
         if user["include"]:
             lines.append(w["read_include"].format(items=labels(user["include"])))
         if user["exclude"]:

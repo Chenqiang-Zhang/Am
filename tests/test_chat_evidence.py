@@ -344,7 +344,7 @@ def test_turn_facts_say_what_a_later_message_took_back_turned_round_and_answered
         "ユーザの発言：「ゾンビはやっぱり平気、協力はなしで」", "ユーザの言葉に合わせて避けたい条件から外した：ホラー（いまは条件にしていない）",
         "前から欲しい条件で、変えていない：インディー", "前から避けたい条件で、変えていない：戦争",
         "避ける条件から欲しい条件に変えた：ゾンビ", "欲しい条件から避ける条件に変えた：協力プレイ", "基準のゲームから外した：Portal",
-        "予算の条件を外した", "読み取った欲しい条件：ゾンビ", "読み取った予算：$5 より上",
+        "予算の条件を改めた", "読み取った欲しい条件：ゾンビ", "読み取った予算：$5 より上",
         "ユーザの答え（文章から読んだ）：「マルチプレイ」→ いいえ"]
     assert "いまの予算：$5 より上" in lines and not any("まで" in line for line in lines if "予算" in line)
     lines = turn_facts(turn, [], "en", total=53)
@@ -352,9 +352,12 @@ def test_turn_facts_say_what_a_later_message_took_back_turned_round_and_answered
         "Dropped from the conditions to avoid as the user said: ホラー (no longer conditions)",
         "Wanted all along, unchanged: インディー", "Avoided all along, unchanged: 戦争",
         "Changed from avoided to wanted: ゾンビ", "Changed from wanted to avoided: 協力プレイ",
-        "No longer searching from: Portal", "Dropped the budget", "Wanted conditions read: ゾンビ",
+        "No longer searching from: Portal", "Changed the budget", "Wanted conditions read: ゾンビ",
         "Budget read: more than $5", 'The user\'s answer (read from text): "マルチプレイ" -> no']
     assert "Budget now: more than $5" in lines
+    # a budget that went, with none in its place
+    gone = {**turn, "user": {**user, "min_price": None}, "state": {**turn["state"], "min_price": None}}
+    assert "予算の条件を外した" in turn_facts(gone, [], "ja") and "Dropped the budget" in turn_facts(gone, [], "en")
     # no answer read to the question on screen; a message that could not be read
     unanswered = {**TURN["user"], "unmatched": [], "unanswered": tag("tag:multiplayer", "マルチプレイ")}
     assert "質問「マルチプレイ」への答えは読み取らなかった" in turn_facts({**TURN, "user": unanswered}, [], "ja")

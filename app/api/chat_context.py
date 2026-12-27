@@ -1,9 +1,10 @@
 """Reading a later message of the dialogue in its context: a review of the conditions as a ledger.
 
-A first message (no recent turns and no question on screen) is read by chat_nlu.py's parser alone (dialogue.py).
-From the second message on, a typed message is read with the conversation in view, in a few LLM calls on
-DIALOGUE_CONTEXT_MODEL (three at most, a short one for each message read again and for each condition it names or
-would change, and one more when it replies to an offer):
+A first message (no recent turns and no question on screen) is read by chat_nlu.py's parser (dialogue.py), and only an
+amount it writes is asked about here (with_limit). From the second message on, a typed message is read with the
+conversation in view, in a few LLM calls on DIALOGUE_CONTEXT_MODEL (three at most, a short one for each message read
+again and for each condition it names or would change, one to three when it can be about the budget, and one more when
+it replies to an offer):
 
 1. review (one call): the LLM sees the last turns (what the user typed or pressed, what the system read, what it
    asked), the current conditions as a numbered ledger (c0, c1, ..., each with the turn it came from) and the
@@ -32,6 +33,14 @@ would change, and one more when it replies to an offer):
    own words that show it. The review finds what changes; asked for all in one choice, it takes "I never asked for
    that" for "I dislike that", and a new wish that rules an old one out names no condition.
 
+The budget is read apart from the rest, between the link and the reread (ContextReader._budget). To the review, a no to
+"$20 or less?" is a wish for dearer games whatever the words, so "高っ" and "安いのって何回言わせるの" hid the cheap ones.
+Short questions put that right: which way the message leans on money (MONEY_PROMPT), and of an amount it writes, whether
+that is the most or the least to pay (LIMIT_PROMPT, and AMOUNT_PROMPT before it is taken for the least; both asked of a
+first message too, with_limit). Two of them must agree, or one and the review, before cheap games are hidden; only a
+range ("10ドルから25ドル") is the review's alone, and so is everything when these questions fail. A least to pay that the
+message does not write is none.
+
 Whether a message takes an offer (chat_offer.py: "only the games with 2D?") is asked on its own, without the
 conversation (OFFER_REPLY_PROMPT). In the review "いいえ" to "leave out the difficult games?" came back as a yes, right
 after a message that disliked difficulty. Asked this way 128 of 130 replies are read right, some of which the prompt
@@ -55,7 +64,10 @@ condition that was read right, and what is said after a protest), the side a mes
 238 of 267 and the harmful misreadings from 25 to 11; on 96 messages written apart from the prompt 88 and then 90 were
 read right. With 13 more (protests while a question is on the screen, answers that sound like one), whom a message
 speaks to took them from 244 to 249 of 280 and the harmful misreadings from 17 to 11, and changed none of 256 replayed
-turns of simulated users.
+turns of simulated users. With 14 more (budgets), reading the budget apart took them from 254 to 266 of 294 (harmful:
+18 to 12). Of 325 messages about money written apart from the prompts, 302 instead of 228 left the right budget, and 9
+instead of 50 one the wrong way round; of the 146 whose texts were never looked at, 134 instead of 107, and 8 instead
+of 21.
 """
 
 from __future__ import annotations
@@ -276,6 +288,45 @@ SIDES = ["for", "against", "none"]
 SIDE_SCHEMA = {"type": "object", "properties": {"plain": {"type": "string"}, "side": {"type": "string", "enum": SIDES}},
                "required": ["plain", "side"]}
 
+# Which way a message leans on money. The review hears any no to "$20 or less?" as a wish for dearer games: "高っ",
+# "もっと下げて" and "安いのって何回言わせるの" all hid the cheap ones.
+MONEY_PROMPT = """ゲームを探しているユーザと、条件を聞き取るシステムの会話です。ユーザの最新の発言から、その人がお金についてどう言っているかを答えてください。
+
+money:
+- "less": 安いほうがいい、お金がない、あまり出せない、高いのは無理、その金額でもまだ高い、もっと下げてほしい、高いものばかり出てくるのはおかしい
+- "more": もっと出せる、高くてもいい、安いものは嫌・信用できない、安いのに絞らないでほしい
+- "any": 値段は気にしない、いくらでもいい、決めていない
+- "ok": 質問された金額でいい、とだけ答えている（「うん」「それで」「大丈夫」）
+- "other": 理由を言わない、ただの断り（「いいえ」「ううん」「それはちょっと」「違う」）。または、お金以外の話"""
+MONEY = ["less", "more", "any", "ok", "other"]  # "ok" only with a budget question on the screen
+
+# Whether an amount the message writes is the most or the least to pay: the review gives "10ドル以上" as the most too.
+LIMIT_PROMPT = """ゲームを探しているユーザの発言に、金額が出てきます。その金額が、払う上限なのか、下限なのかを答えてください。
+
+limit:
+- "at_most": 上限。その金額まで、以下、未満、くらい。その金額なら出せる。その金額では高い、出せない
+- "at_least": 下限。その金額以上、超え、より高いもの、最低でもその金額。その金額では安い、足りない
+- "none": 払う金額の話ではない"""
+LIMITS = ["at_most", "at_least", "none"]
+
+# What a message says of an amount, asked before that amount becomes the least to pay. LIMIT_PROMPT alone takes
+# "5ドルですら悩む" and "40ドルでも出すから" for a lower limit, which hides the cheap games; this one alone "無料がいい".
+AMOUNT_PROMPT = """ゲームを探しているユーザの発言に、金額が出てきます。その人がその金額をどう言っているかを答えてください。
+
+amount:
+- "too_much": 高い、出せない、もったいない
+- "at_most": その額まで、以下、未満、より安いもの、くらいを頼んでいる
+- "can_pay": その額でもかまわない。出せる、出してもいい、足してもいい、それ以上でもいい
+- "too_little": 安すぎる、足りない、安っぽい、信用できない。その額以下、未満、より安いものはいらない、外してほしい
+- "minimum": その額以上、その額から、超え、over、より高いものを頼んでいる
+- "other": 払う金額の話ではない"""
+AMOUNTS = {"too_much": "at_most", "at_most": "at_most", "can_pay": "can_pay",
+           "too_little": "at_least", "minimum": "at_least", "other": "none"}
+# a number (not that of "3D"), or a word for no price at all
+WRITTEN_AMOUNT = re.compile(r"\d(?!\.?\d*d(?![a-z]))|[一二三四五六七八九十百千万]\s*(?:円|ドル)|ワンコイン|無料|タダ|\bfree\b|"
+                            r"\b(?:five|ten|fifteen|twenty|thirty|forty|fifty|sixty|hundred)\b.*\b(?:dollars?|bucks?)\b")
+AMOUNT_WORDS = re.compile(r"\d[\d,.]*(?=\s*(?:円|ドル|dollars?|bucks?))|(?<=\$)\s*\d[\d,.]*")
+
 CONFIRM_PROMPT = """ゲームを探しているユーザとシステムの会話です。システムはユーザの言葉から条件を読み取って覚えますが、読み違えることがあります。
 条件ごとに、ユーザ本人の気持ちについての質問に答えてください。根拠はユーザ自身の言葉だけです。システムの読み取りや質問は根拠になりません。
 
@@ -315,6 +366,7 @@ class Item:
     value: str | float
     text: str
     labels: list[str] = field(default_factory=list)  # its names (ja, en), to see whether a message names it
+    pressed: bool = False  # of a price: a button put it there
     # the typed messages it was read from (none for a button, or for an answer to a question)
     origin: tuple[str, ...] = ()
 
@@ -354,6 +406,8 @@ class Review:
     max_price: float | None = None
     min_price: float | None = None
     currency: str | None = None
+    budget_settled: bool = False  # the prices are those of ContextReader._budget, not amounts the review read
+    filled: bool = False  # the answer is that of ContextReader._budget: the review heard none
 
 
 # ---- the context the review sees ----
@@ -455,7 +509,9 @@ def ledger(state: ChatState, names, lang: str, history: list[dict]) -> list[Item
                         return "ボタンの答え" if not turn.get("user") else "発言を質問への答えとして"
                     return "発言から"
                 return None
-            items.append(Item("", kind, float(amount), _price_text(kind, float(amount), "ja") + origin(test)[0]))
+            where = origin(test)[0]
+            items.append(Item("", kind, float(amount), _price_text(kind, float(amount), "ja") + where,
+                              pressed="ボタンの答え" in where))
     for number, item in enumerate(items):
         item.id = f"c{number}"
         if item.kind in ("include", "exclude"):
@@ -568,6 +624,8 @@ def _stated_prices(review: Review, state: ChatState, pending: str | None, messag
     And it takes over the amount of an earlier question the user passed over ("うん" to "only 2D games?" set the
     budget of the question before): an amount that only such a question named is not the message's."""
     amounts = {"max": _usd(review.max_price, review.currency), "min": _usd(review.min_price, review.currency)}
+    if review.budget_settled:
+        return amounts["max"], amounts["min"]
     held = {"max": state.max_price, "min": state.min_price}
     stated = [_usd(float(number.replace(",", "")), "JPY") for number in STATED_YEN.findall(_plain(message))]
     given = [side for side in amounts if amounts[side] is not None]
@@ -666,6 +724,57 @@ def objection_text(item: Item, question: list[str], message: str) -> str:
     return "\n".join([*lines, f"ユーザの最新の発言: 「{message}」"])
 
 
+def price_question(pending: str) -> str:
+    """The budget question as the money and the address questions show it."""
+    amount = float(pending.split(":", 1)[1])
+    return f"予算は ${amount:g} 以下でいいですか？" if amount else "無料のゲームがいいですか？"
+
+
+def money_text(history: list[dict], items: list[Item], pending: str | None, message: str) -> str:
+    """The user message of the question which way `message` leans on money: what the user typed last, the budget that is
+    set, the budget question on screen, and the message."""
+    typed = [turn["user"] for turn in history if turn.get("user")][-1:]
+    held = [_price_text(item.kind, item.value, "ja") for item in items if item.kind.endswith("_price")]
+    lines = [f"ユーザの前の発言: 「{text}」" for text in typed]
+    lines += [f"システムがいま持っている条件: {'、'.join(held)}"] if held else []
+    lines += [f"システムの質問: 「{price_question(pending)}」"] if (pending or "").startswith("price:") else []
+    return "\n".join([*lines, f"ユーザの最新の発言: 「{message}」"])
+
+
+def choose(complete: Complete, name: str, prompt: str, user: str, values: list[str], info: dict) -> str:
+    """The LLM's choice of `values`, "" when the call fails; `info[name]` keeps what came back."""
+    schema = {"type": "object", "properties": {name: {"type": "string", "enum": values}}, "required": [name]}
+    try:
+        raw = complete([{"role": "system", "content": prompt}, {"role": "user", "content": user}], schema)
+    except (OSError, ValueError) as error:
+        raw = {name: repr(error)}
+    info[name] = raw.get(name) if isinstance(raw, dict) else None
+    return info[name] if info[name] in values else ""
+
+
+def limit_of(message: str, complete: Complete, info: dict, amount: str = "") -> str:
+    """Whether the amount in the message (`amount`, when it writes several) is the most ("at_most") or the least
+    ("at_least") to pay, one the user can pay, or more ("can_pay"), or "none" when it is not about paying; "" when the
+    call fails. The least only when both questions say so: it hides every cheaper game."""
+    user = f"発言: 「{message}」" + (f"\n金額: {amount}" if amount else "")
+
+    limit = choose(complete, "limit", LIMIT_PROMPT, user, LIMITS, info)
+    if limit != "at_least":
+        return limit
+    return AMOUNTS.get(choose(complete, "amount", AMOUNT_PROMPT, user, list(AMOUNTS), info), "")
+
+
+def with_limit(message: str, parsed, complete: Complete):
+    """A first message's reading (chat_nlu's Parse, which knows only a maximum price) with the amount as the least to
+    pay when the message means that: "10ドル以上のRPG"."""
+    text = _plain(message)
+    if len(set(AMOUNT_WORDS.findall(text))) > 1:  # "10ドル以上30ドル以下": the parser read the most to pay
+        return parsed
+    if parsed.max_price and WRITTEN_AMOUNT.search(text) and limit_of(message, complete, {}) == "at_least":
+        return parsed.model_copy(update={"max_price": None, "min_price": parsed.max_price})
+    return parsed
+
+
 def address_text(history: list[dict], items: list[Item], names, pending: str, message: str) -> str:
     """The user message of the question whom `message` speaks to: what the user typed, how the system took it (all of
     the conditions), what it asked and the message."""
@@ -674,8 +783,7 @@ def address_text(history: list[dict], items: list[Item], names, pending: str, me
     kinds = {"include": "欲しい", "exclude": "避けたい", "anchor": "基準のゲーム"}
     taken = [f"{name}: " + "、".join(item.labels[0] for item in items if item.kind == kind)
              for kind, name in kinds.items() if any(item.kind == kind for item in items)]
-    asked = f"予算は ${float(pending.split(':', 1)[1]):g} 以下でいいですか？" if pending.startswith("price:") else \
-        f"「{_label(names, pending, 'ja')}」のゲームがいいですか？"
+    asked = price_question(pending) if pending.startswith("price:") else f"「{_label(names, pending, 'ja')}」のゲームがいいですか？"
     return "\n".join([f"ユーザの前の発言: {typed or 'なし'}", f"システムの受け取り方: {' / '.join(taken + budget) or 'なし'}",
                       f"システムの質問: 「{asked}」", f"ユーザの最新の発言: 「{message}」"])
 
@@ -767,7 +875,7 @@ def read_confirm(raw, items: list[Item], message: str, said: list[str], review: 
     earlier message shows neither when it speaks for the item (`defended`, by item id: "インディー嫌だなんて言った？"), nor
     when the item was not read from it and it does not name it: after "ホラー嫌いって言ったよね？" the second look gave
     "ホラーは苦手なんだよね" as the words that take adventure back. An exclusion turns into a wish only when the review said so too."""
-    answered = review.answer != "none"
+    answered = review.answer != "none" and not review.filled
     # an answer about the budget without its words: the message is about the budget
     answer = review.quote or (message if (pending or "").startswith("price:") else "")
 
@@ -1054,10 +1162,16 @@ class ContextReader:
                                  "decline": BUTTON_TO_ANSWER[offer.answer("no")], "other": "none"}[decided]
                 if decided != "other" and not grounded(review.quote, "", message):
                     review.quote = message
+            answered, budget = self._budget(pending, history, items, review, message, info)
+            review.verdicts.update(budget)
             known, unsaid = {}, set()
             if REREAD:
                 linked, known, unsaid = self._reread(state, pending, history, items, review, linked, message, lang,
-                                                     decided, info)
+                                                     decided, answered, set(budget), info)
+            if answered and review.answer == "none":  # the message was a protest about something else
+                review.verdicts.update(dict.fromkeys(budget, "keep"))
+                budget = {}
+            known |= budget
             confirmed = known | self._confirm(state, pending, history, [i for i in items if i.id not in known], review,
                                               linked, message, lang, info)
             confirmed |= {i: "remove" for i in unsaid if confirmed.get(i, "keep") == "keep"}
@@ -1068,13 +1182,149 @@ class ContextReader:
         if offer:  # "3Dじゃなければいい" answers the offer of 2D for "3D"
             pending_names.append(offer.words)
         after, changes = reconcile(state, pending, items, review, linked, message,
-                                   confirmed, pending_names, decided is not None)
+                                   confirmed, pending_names, decided is not None or bool(answered))
         changes["kept"] = [i.value for i in items if i.id in info.get("agrees", []) and i.kind in ("include", "exclude")
                            and i.value in getattr(after, i.kind)]
         read, answered = _what_was_read(state, pending, changes)
         return ContextReading(state=after, read=read, answered=answered, changes=changes,
                               unmatched=list(linked["unmatched"]), info=info)
 
+    def _listed(self, items: list[Item], pending: str | None) -> list[tuple[str, list[str]]]:
+        """The conditions and the asked thing (q) for TOPIC_PROMPT. A budget question stands for the budget that is
+        set."""
+        price = (pending or "").startswith("price:")
+        listed = [(item.id, item.labels if item.kind in PRESENT else [_price_text(item.kind, item.value, "ja")])
+                  for item in items if item.kind in PRESENT or not price]
+        asked = ["予算、値段"] if price else [_label(self.names, pending, lang) for lang in ("ja", "en")] if pending else []
+        return [*listed, ("q", asked)] if asked else listed
+
+    def _topic(self, about: list[tuple[str, list[str]]], message: str, info: dict) -> str:
+        """Which of the listed things (id, names) the message is about (TOPIC_PROMPT): an id, "none", or "" when the
+        call fails."""
+        listed = "\n".join(f"{key}: {'／'.join(dict.fromkeys(names))}" for key, names in about)
+        return choose(self.complete, "about", TOPIC_PROMPT, f"一覧:\n{listed}\n発言: 「{message}」",
+                      [key for key, _ in about] + ["none"], info)
+
+    def _budget(self, pending: str | None, history: list[dict], items: list[Item], review: Review, message: str,
+                info: dict) -> tuple[str, dict[str, str]]:
+        """Puts right what the review made of the budget, which it turns round: a no to "$20 or less?" is a wish for
+        dearer games to it, whatever the words. Gives whether this settles the answer to the budget question ("sure",
+        "check" when the message can still be a protest about another condition, "" when it does not), and the verdicts
+        on the budget that is set (item id -> "remove" / "keep"). The prices and the answer in `review` change with it.
+
+        - An amount the message writes: whether it is the most or the least to pay (limit_of). One that is not about
+          paying is no budget.
+        - Otherwise, with a budget question on screen, which way the message leans on money (MONEY_PROMPT): for less is
+          a yes, also when the asked amount is still too much. Cheap games are hidden (a no) only when the review heard
+          a no as well.
+        - With a budget set and another question on screen or none, the same question, but the message may be about any
+          of the conditions, so it must be about the budget (TOPIC_PROMPT). An upper limit goes only when the review
+          changes the budget too, a lower one ("more than $10"), which the user seldom asked for, also when it does not.
+        - A lower limit turns into an upper one only when the user's own words ask for cheap games."""
+        asked = float(pending.split(":", 1)[1]) if (pending or "").startswith("price:") else None
+        held = {item.kind: item for item in items if item.kind.endswith("_price")}
+        floor, cap = held.get("min_price"), held.get("max_price")
+        floor = floor if floor and floor.value else None  # "no" to free games hides no cheap one
+        text = _plain(message)
+        written, numbers = WRITTEN_AMOUNT.search(text), set(re.findall(r"\d[\d,.]*", text))
+        restated = floor is not None and _usd(review.min_price, review.currency) == floor.value
+        if review.min_price is not None and not restated and not (
+                written if review.max_price is None else len(numbers) > 1):
+            # "評価高いのを優先して" gave "$0 to $10", "音楽がいいゲームがやりたい" 0 to 0 yen: a least to pay that the
+            # message does not write, and without an amount in it the most to pay is no better
+            review.min_price = None
+            review.max_price = review.max_price if written else None
+        given = [amount for amount in (review.max_price, review.min_price) if amount is not None]
+        if written and len(set(given)) == 2:
+            most, least = _usd(review.max_price, review.currency), _usd(review.min_price, review.currency)
+            if asked is None or least >= most or least < asked < most:
+                return "", {}
+            # "10ドルから25ドルの間" to "$10 or less?" was heard as a yes, against its own amounts
+            review.filled, review.answer = review.answer == "none", "no" if least >= asked else "yes"
+            return "sure", {}
+        stray = False
+        if written and given:
+            several = len(set(AMOUNT_WORDS.findall(text))) > 1
+            name = f"{given[0]:g}{'円' if review.currency == 'JPY' else 'ドル'}" if several else ""
+            limit = limit_of(message, self.complete, info, name)
+            amount = _usd(given[0], review.currency)
+            if limit == "can_pay" and (asked is None or amount > asked):
+                limit = "at_most"
+            if limit == "can_pay":  # "20ドル以上でもいいよ" to "$20 or less?"
+                review.max_price = review.min_price = None
+                review.filled, review.answer = review.answer == "none", "either"
+                return "sure", {}
+            if limit in ("at_most", "at_least"):
+                review.max_price, review.min_price = (given[0], None) if limit == "at_most" else (None, given[0])
+                # "だから安いのだって！20ドルまで" with a lower limit that the user's earlier words speak against
+                settled = {floor.id: "remove"} if limit == "at_most" and floor and amount > floor.value \
+                    and self._wants_cheap(history, "", info) else {}
+                if asked is None or (amount > asked if limit == "at_most" else amount < asked):
+                    if limit == "at_least" and review.answer == "yes":  # "15ドル以上なら" to "$20 or less?"
+                        review.answer = "none"
+                    return "", settled
+                review.filled, review.answer = review.answer == "none", "yes" if limit == "at_most" else "no"
+                return "sure", settled
+            if limit != "none":
+                return "", {}
+            # "友達は60ドルのやつ買ってた"; "基本無料のしか触ってない" says something of money all the same
+            stray, given, review.max_price, review.min_price = True, [], None, None
+        if asked is None:  # an amount that is only the set one again changes nothing
+            set_already = [item.value for item in held.values()]
+            given = [amount for amount in given if _usd(amount, review.currency) not in set_already]
+        touched = {item.id for item in held.values() if review.verdicts.get(item.id, "keep") != "keep"}
+        if asked is None and not (held and (given or touched or floor)):
+            return "", {}
+        money = choose(self.complete, "money", MONEY_PROMPT, money_text(history, items, pending, message),
+                       MONEY if asked is not None else [value for value in MONEY if value != "ok"], info)
+        if money in ("", "other"):
+            if stray and review.answer == "no":  # the no came with an amount that is not about paying
+                review.answer = "none"
+            return "", {}
+        answer = {"less": "yes", "ok": "yes", "any": "either"}.get(money, "no" if review.answer == "no" else "either")
+        sure = money != "more" and (money != "less" or review.answer == "yes")
+        if asked == 0 and answer == "yes" and review.answer != "yes":  # "無料じゃなくてもいいけど、安いのがいい", "大丈夫です"
+            answer = "either"
+        # one of the two does not hear money in "怖いの本当に無理だからね？", and "特にこだわりない" is the answer about a tag
+        doubtful = review.answer == "none" if asked is not None else not (money == "less" and touched)
+        # "いいね、2番目の面白そう" is a yes to no budget: only a leaning is heard in a message that is about nothing listed
+        about = [item.id for item in held.values()] if asked is None else ["q"] + ["none"] * (money in ("less", "more"))
+        listed = self._listed(items, pending)
+        topic = self._topic(listed, message, info) if doubtful else ""
+        if doubtful and topic not in about:
+            return "", {}
+        settled: dict[str, str] = {}
+        lower = _usd(review.max_price, review.currency)  # an amount in other words: "五百円玉ひとつなら"
+        most = asked if asked is not None else cap.value if cap else None
+        if money == "less" and floor:
+            settled[floor.id] = "remove"
+            if floor.pressed or not self._wants_cheap(history, message, info):
+                if asked is not None and (topic or self._topic(listed, message, info)) != "q":
+                    # "怖いの本当に無理だからね？" to the next budget question: about something else, and no wish for dearer games
+                    review.answer = "none" if review.answer == "no" else review.answer
+                    return "", {}
+                lower, answer = None, review.answer if review.answer == "yes" else "none"
+            elif asked is None and not cap:
+                lower, most = floor.value, float("inf")
+        elif money in ("more", "any"):
+            if cap and (cap.id in touched or given and asked is None):
+                settled[cap.id] = "remove"
+            if floor and money == "any" and floor.id in touched:
+                settled[floor.id] = "remove"
+        if asked is None and not settled and not given:
+            return "", {}
+        review.max_price = lower if money == "less" and None not in (lower, most) and lower < most else None
+        review.min_price, review.currency, review.budget_settled = None, None, True
+        if asked is None:
+            return "", settled
+        review.filled, review.answer = review.answer == "none", answer
+        return "" if answer == "none" else "sure" if sure else "check", settled
+
+    def _wants_cheap(self, history: list[dict], message: str, info: dict) -> bool:
+        """Whether the user's own words, in this message ("" to leave it out) or an earlier one, ask for cheap games.
+        "高いのがいいなんて言ってない" of a lower limit takes that back and does not."""
+        typed = dict.fromkeys(text for text in (message, *(turn["user"] for turn in reversed(history))) if text)
+        return any(self._stances(text, [["安いゲーム", "cheap games"]], info) == ["want"] for text in typed)
 
     def _offer_reply(self, offer: Offer, message: str, lang: str, info: dict) -> str | None:
         """Whether the message takes the offer: "accept", "decline" or "other" (OFFER_REPLY_PROMPT). None when the
@@ -1129,8 +1379,8 @@ class ContextReader:
         info.setdefault("objects", {})[item.id] = raw
         return isinstance(raw, dict) and raw.get("objects") == "yes"
 
-    def _protests(self, pending: str, answer: str, history: list[dict], items: list[Item], message: str, info: dict,
-                  misread: Callable[[], bool]) -> bool:
+    def _protests(self, pending: str, answer: str, answered: str, history: list[dict], items: list[Item], message: str,
+                  info: dict, misread: Callable[[], bool]) -> bool:
         """Whether the message, which the review took for this answer to the question on screen, is no answer but a
         protest about how the system took the user. No when a call fails. It must not speak to the question
         (ADDRESS_PROMPT), and it must object (OBJECTION_PROMPT); and as "なんでそんなケチらなきゃいけないの" to "$10 or less?" does
@@ -1138,42 +1388,31 @@ class ContextReader:
         - There is something to object to: the message is about one of the conditions (TOPIC_PROMPT), or about nothing it
           names while one of them was `misread`.
         - The answer goes the wrong way: "友達とって書いたよね？" to "Co-op?" repeats a wish, and the review heard a no. For a
-          tag or a studio, the side the message speaks on (SIDE_PROMPT) says so. That is unsure of a budget
-          ("安いのって言ったよね？"), where a no that points out a misreading is taken for one."""
-        price = pending.startswith("price:")
-        about = [(item.id, item.labels if item.kind in PRESENT else [_price_text(item.kind, item.value, "ja")])
-                 for item in items if item.kind in PRESENT or not price]
-        asked = ["予算、値段"] if price else [_label(self.names, pending, lang) for lang in ("ja", "en")]
-        listed = "\n".join(f"{key}: {'／'.join(dict.fromkeys(labels))}"
-                           for key, labels in [*about, ("q", asked)])
+          tag or a studio, the side the message speaks on (SIDE_PROMPT) says so. For a budget that is settled before
+          (_budget; `answered`), and what is left is a no that points out a misreading ("え、逆なんだけど"), and a protest
+          that names nothing ("無理って言ったじゃん")."""
         text = address_text(history, items, self.names, pending, message)
         found = info["address"] = {}
-
-        def ask(name: str, prompt: str, user: str, values: list[str]) -> str:
-            schema = {"type": "object", "properties": {name: {"type": "string", "enum": values}}, "required": [name]}
-            try:
-                raw = self.complete([{"role": "system", "content": prompt}, {"role": "user", "content": user}], schema)
-            except (OSError, ValueError) as error:
-                raw = {name: repr(error)}
-            found[name] = raw.get(name) if isinstance(raw, dict) else None
-            return found[name] if found[name] in values else ""
-
-        to = ask("to", ADDRESS_PROMPT, text, ADDRESSED)
-        if to not in ("reading", "other") or ask("objects", OBJECTION_PROMPT, text, ["yes", "no"]) != "yes":
+        to = choose(self.complete, "to", ADDRESS_PROMPT, text, ADDRESSED, found)
+        if to not in ("reading", "other") or \
+                choose(self.complete, "objects", OBJECTION_PROMPT, text, ["yes", "no"], found) != "yes":
             return False
-        topic = ask("about", TOPIC_PROMPT, f"一覧:\n{listed}\n発言: 「{message}」",
-                    [key for key, _ in about] + ["q", "none"])
+        listed = self._listed(items, pending)
+        if "about" in info:  # asked before (_budget)
+            topic = found["about"] = info["about"] if info["about"] in ["none", *(key for key, _ in listed)] else ""
+        else:
+            topic = self._topic(listed, message, found)
         if not topic:
             return False
         if topic not in ("q", "none") or topic == "none" and misread():
             return True
-        if price:
-            return answer == "no" and to == "reading"
-        found["side"] = self._side(asked[0], message, info)
+        if pending.startswith("price:"):
+            return answer == "no" and to == "reading" or bool(answered) and topic == "none"
+        found["side"] = self._side(_label(self.names, pending, "ja"), message, info)
         return found["side"] == {"no": "for", "yes": "against"}.get(answer)
 
     def _reread(self, state: ChatState, pending: str | None, history: list[dict], items: list[Item], review: Review,
-                linked: dict, message: str, lang: str, decided: str | None,
+                linked: dict, message: str, lang: str, decided: str | None, answered: str, settled: set[str],
                 info: dict) -> tuple[dict, dict[str, str], set[str]]:
         """Reads the user's own words again, one message at a time and without the conversation, and compares: the
         links with the polarity put right, the conditions this settles (item id -> "reverse" / "remove" / "keep"),
@@ -1200,7 +1439,7 @@ class ContextReader:
           the message speaks against it goes if the second look agrees.
         - A thing the message is said to rule out, or to turn round: when the message alone wants it, it is wanted.
           "やっぱり一人用がいい" gives up co-op, and the review took it for a dislike of both."""
-        changing = {item.id for item in items if review.verdicts.get(item.id, "keep") != "keep"}
+        changing = {item.id for item in items if review.verdicts.get(item.id, "keep") != "keep"} - settled
         sides: dict[str, str] = {}
         sources: dict[str, dict[str, str]] = {}
 
@@ -1241,10 +1480,13 @@ class ContextReader:
         said, links = grounded_links()
         protest = False
         asked = [_label(self.names, pending, "ja"), _label(self.names, pending, "en")] if pending else []
-        named = names_item(asked, review.quote) or any(grounded(name, "", review.quote) for name in asked)
-        if review.answer != "none" and not decided and review.quote and not (names_item(asked, message)
-                or pending.startswith("price:") and nlu.is_price(review.quote)) \
-                and self._protests(pending, review.answer, history, items, message, info,
+        price_words = (pending or "").startswith("price:") and nlu.is_price(review.quote) \
+            and grounded(review.quote, "", message)
+        named = names_item(asked, review.quote) or price_words or \
+            any(grounded(name, "", review.quote) for name in asked)
+        if review.answer != "none" and not decided and answered != "sure" and (review.quote or answered) and not (
+                names_item(asked, message) or price_words) \
+                and self._protests(pending, review.answer, answered, history, items, message, info,
                                    lambda: bool(misread(items))):
             protest = True
             linked = self._unanswered(review, linked, pending, [], message, info)
@@ -1269,7 +1511,8 @@ class ContextReader:
                 if item.id in changing - about and not (item.kind.endswith("_price") and nlu.is_price(message)):
                     review.verdicts[item.id] = "keep"
                     changing.discard(item.id)
-        quiet = not changing and not decided and not others and (review.answer == "none" or beside_question)
+        quiet = not changing and not settled and not decided and not others and \
+            (review.answer == "none" or review.filled or beside_question)
         known: dict[str, str] = {}
         unsaid: set[str] = set()
         seen: dict[str, list[str]] = {item.id: [] for item in items}
@@ -1313,7 +1556,7 @@ class ContextReader:
         if wrong:
             info["misread"] = {"quiet": quiet, "items": dict(known)}
         about_kept = any(speaks_of(item, review.quote, [], []) for item in stays)  # its words are no answer
-        if (wrong or about_kept) and not decided and review.answer != "none" and not named \
+        if (wrong or about_kept) and not decided and answered != "sure" and review.answer != "none" and not named \
                 and info.get("address", {}).get("to") != "both":
             linked = self._unanswered(review, linked, pending, asked, message, info)
             links = grounded_links()[1]

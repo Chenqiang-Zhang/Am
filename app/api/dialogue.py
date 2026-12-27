@@ -322,7 +322,8 @@ class DialogueEngine:
                 read = reading.read
             elif parsed is not None:
                 read = RecentRead(include=parsed.include, exclude=parsed.exclude, anchors=parsed.anchors,
-                                  relation=parsed.relation, max_price=parsed.max_price)
+                                  relation=parsed.relation, max_price=parsed.max_price,
+                                  min_price=parsed.min_price)
             else:
                 read = RecentRead()
             answered = RecentAnswer(key=button.key, answer=button.answer) if button is not None \
@@ -381,7 +382,9 @@ class DialogueEngine:
                        "confirm": reading.info.get("confirm"), "confirm_failed": reading.info.get("confirm_failed"),
                        "reread": reading.info.get("reread"), "misread": reading.info.get("misread"),
                        "objects": reading.info.get("objects"), "sides": reading.info.get("sides"),
-                       "address": reading.info.get("address"),
+                       "address": reading.info.get("address"), "money": reading.info.get("money"),
+                       "limit": reading.info.get("limit"), "amount": reading.info.get("amount"),
+                       "about": reading.info.get("about"),
                        "offer_reply": reading.info.get("offer_reply"),
                        "changes": reading.changes,
                        "unmatched": reading.unmatched, "fallback": reading.fallback,
@@ -423,7 +426,7 @@ class DialogueEngine:
         if parsed is not None:
             user.update(include=[attribute(k) for k in parsed.include], exclude=[attribute(k) for k in parsed.exclude],
                         anchors=[self.names.game(a) for a in parsed.anchors], relation=parsed.relation,
-                        max_price=parsed.max_price)
+                        max_price=parsed.max_price, min_price=parsed.min_price)
         elif reading is not None and reading.fallback is not None:
             user["fallback"] = True
         elif reading is not None:
