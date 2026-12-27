@@ -48,9 +48,10 @@ messages read right from 135 to 154 of 187 and the harmful misreadings from 23 t
 answer (read_confirm) comes from simulated dialogues: without it "うーん、パスで" to a tag question also dropped the
 base game. With 47 more (protests that name nothing, "やっぱり△△がいい"), the reread and the review's rule on another wish
 took them from 191 to 218 of 246 and the harmful misreadings from 18 to 10; over 301 conditions that simulated users'
-messages were rightly read into, the reread said the opposite once. With 14 more (mostly protests about a
-condition that was read right), the side a message speaks on took them from 219 to 231 of 260 and the harmful
-misreadings from 18 to 11; on 96 messages written apart from the prompt 88 and then 90 were read right.
+messages were rightly read into, the reread said the opposite once. With 21 more (mostly protests about a
+condition that was read right, and what is said after a protest), the side a message speaks on took them from 219 to
+238 of 267 and the harmful misreadings from 25 to 11; on 96 messages written apart from the prompt 88 and then 90 were
+read right.
 """
 
 from __future__ import annotations
@@ -722,11 +723,12 @@ def quoted(quote: str, text: str) -> bool:
 
 
 def read_confirm(raw, items: list[Item], message: str, said: list[str], review: Review,
-                 pending: str | None = None) -> dict[str, str]:
+                 pending: str | None = None, defended: dict[str, list[str]] | None = None) -> dict[str, str]:
     """What the second look makes of each item: "keep", "reverse" (it turns round) or "remove". Without the user's own
     words for it the item stays: for a dislike, words of any message (`said`: all of them so far) that say more than
     the item's name; for a withdrawal, words of any message too, but when this message answers the question on screen
     only its words beside the answer ("うーん、パスで" takes nothing else back), unless they name the item. An
+    earlier message that speaks for the item (`defended`, by item id: "インディー嫌だなんて言った？") shows neither. An
     exclusion turns into a wish only when the review said so too."""
     answered = review.answer != "none"
     # an answer about the budget without its words: the message is about the budget
@@ -735,9 +737,12 @@ def read_confirm(raw, items: list[Item], message: str, said: list[str], review: 
     # a wish for the asked thing can rule an old one out ("一人用がいい" and co-op); a no or a shrug cannot
     wished = review.answer == "yes" and not (pending or "").startswith("price:")
 
+    def heard(item: Item) -> list[str]:
+        return [text for text in said if text == message or text not in (defended or {}).get(item.id, [])]
+
     def withdraws(gone: str, item: Item) -> bool:
         if not answered:
-            return any(quoted(gone, text) for text in said)
+            return any(quoted(gone, text) for text in heard(item))
         return quoted(gone, message) and (
             wished or not (_within(gone, answer) or _within(answer, gone)) or names_item(item.labels, gone))
 
@@ -754,7 +759,7 @@ def read_confirm(raw, items: list[Item], message: str, said: list[str], review: 
         if item.kind == "new":  # an exclusion the message states: only a clear wish, with its words, speaks against it
             found[item.id] = "remove" if wants and not dislikes and quoted(gone, message) else "keep"
             continue
-        dislikes = dislikes and any(quoted(quote, text) for text in said)
+        dislikes = dislikes and any(quoted(quote, text) for text in heard(item))
         if not answers:
             stance = "want" if item.kind == "include" else "avoid"
         elif dislikes and not wants and _says_more(quote, item.labels):
@@ -1095,7 +1100,8 @@ class ContextReader:
           base game goes), and what was read right from the same message stays. When they say nothing of the condition
           and the user now objects to it by name, it goes. The words of such a protest do not also answer the
           question on screen, unless they name it.
-          A base game goes only when the second look agrees.
+          A base game goes only when the second look agrees. That a message says the opposite needs two answers: the
+          reread, and the side it speaks on (SIDE_PROMPT), which hears the protests among the earlier messages.
         - Every condition, when the review makes nothing of the message, or only a no to the question about a tag or
           studio that does not name it, or a condition said once more: this can be a protest it did not take for one,
           or small talk. So a condition the user's words speak against turns round only when the message, asked about
@@ -1142,8 +1148,15 @@ class ContextReader:
         for source in dict.fromkeys(text for item in asked_of for text in item.origin):
             read = [item for item in items if source in item.origin]
             for item, stance in zip(read, self._stances(source, [item.labels for item in read], info)):
-                # "3Dゲームが苦手です" says nothing of 2D
-                seen[item.id].append("none" if _other_number(item.labels, source) else stance)
+                if _other_number(item.labels, source):  # "3Dゲームが苦手です" says nothing of 2D
+                    stance = "none"
+                # an earlier protest that put the condition right ("インディー嫌だなんて言った？") reads here like the dislike it
+                # denies, and the next message turned the condition round again
+                elif stance == AGAINST[item.kind] and self._side(
+                        item.labels[0], source, info["reread"][-1]) == SIDE_OF[item.kind]:
+                    stance = PRESENT[item.kind]
+                    info.setdefault("defended", {}).setdefault(item.id, []).append(source)
+                seen[item.id].append(stance)
         # against the present status, and no message of the user speaks for it
         wrong = {item.id: item for item in asked_of if AGAINST[item.kind] in seen[item.id]
                  and PRESENT[item.kind] not in seen[item.id]}
@@ -1259,7 +1272,8 @@ class ContextReader:
                 info["confirm_failed"] = repr(error)
                 return named
             if isinstance(info["confirm"], dict) and info["confirm"]:
-                return settled | read_confirm(info["confirm"], doubtful, message, said, review, pending)
+                return settled | read_confirm(info["confirm"], doubtful, message, said, review, pending,
+                                              info.get("defended"))
         info["confirm_failed"] = "invalid output"
         return named
 

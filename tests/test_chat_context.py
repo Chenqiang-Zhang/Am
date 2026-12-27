@@ -734,8 +734,8 @@ def test_the_price_question_on_screen_may_name_the_amount():
 
 def reread(state, message, stances, pending=None, links=(), confirm=None, objects=None, sides=None, **raw):
     """`read`, with the reread's answers: {message: {label: stance}} ("none" for the rest), whether the message
-    objects to the reading ("yes" / "no"; without it, that call fails), and the side it speaks on: {label: side}
-    (that call fails for the rest). Also gives what was asked of the reread: [(message, labels)]."""
+    objects to the reading ("yes" / "no"; without it, that call fails), and the side it speaks on: {label: side}, or
+    {(label, message): side} for one message (that call fails for the rest). Also gives what was asked of the reread: [(message, labels)]."""
     review = {"meaning": "", "mentions": [], "relation": None, "max_price": None, "min_price": None, "currency": None,
               **({"q": "unanswered"} if pending else {}), **raw}
     asked = []
@@ -746,8 +746,9 @@ def reread(state, message, stances, pending=None, links=(), confirm=None, object
         if messages[0]["content"] == cc.OBJECTION_PROMPT:
             return {"objects": objects} if objects else {}
         if messages[0]["content"] == cc.SIDE_PROMPT:
-            thing = messages[1]["content"].split("\n")[0][len("あるもの: 「"):-1]
-            return {"plain": "", "side": sides[thing]} if thing in (sides or {}) else {}
+            thing, said = (line.split("「", 1)[1][:-1] for line in messages[1]["content"].split("\n"))
+            side = (sides or {}).get((thing, said), (sides or {}).get(thing))
+            return {"plain": "", "side": side} if side else {}
         if messages[0]["content"] != cc.REREAD_PROMPT:
             return confirm or {}
         said, _, *lines = messages[1]["content"].split("\n")
@@ -983,6 +984,36 @@ def test_the_answer_beside_a_protest_counts_unless_its_words_are_the_protest():
     message = "ホラー嫌だなんて言った？"
     reading, _ = reread(RIGHT, message, RIGHT_WORDS, q="avoid", q_words=message, **given)
     assert (reading.state.include, reading.state.exclude) == (["tag:horror", "tag:puzzle"], [])
+
+
+PROTEST = "ホラー嫌だなんて言った？"
+PUT_RIGHT = ChatState(include=["tag:horror", "tag:puzzle"], recent=[
+    turn("ホラーなパズル", {"include": ["tag:puzzle"], "exclude": ["tag:horror"]}, asked="tag:cute"),
+    turn(PROTEST, {"include": ["tag:horror"]}, asked="tag:co_op")])
+
+
+def test_a_condition_put_right_by_a_protest_stays_put_right():
+    words = {**RIGHT_WORDS, PROTEST: {"ホラー": "avoid"}}  # alone, the protest reads like the dislike it denies
+    # another protest, or small talk: nothing about horror
+    reading, _ = reread(PUT_RIGHT, "パズル嫌いって言ったっけ？", words, objects="yes", sides={("ホラー", PROTEST): "for"})
+    assert reading.state.include == ["tag:horror", "tag:puzzle"] and reading.state.exclude == []
+    # both answers say that the user dislikes it: it had been misread
+    for sides in ({("ホラー", PROTEST): "against"}, {("ホラー", PROTEST): "none"}, {}):
+        reading, _ = reread(PUT_RIGHT, "え、なんで？", words, objects="yes", sides=sides)
+        assert reading.state.exclude == ["tag:horror"]
+
+
+def test_an_earlier_protest_shows_no_dislike_to_the_second_look():
+    words = {**RIGHT_WORDS, PROTEST: {"ホラー": "avoid"}}
+    for quotes in ({"dislike_words": PROTEST, "dislikes": "yes", "withdraw_words": ""},
+                   {"dislike_words": "", "dislikes": "no", "withdraw_words": PROTEST}):
+        confirm = {"c0": {**quotes, "wants": "no"}}
+        reading, _ = reread(PUT_RIGHT, "なんか違うな", words, c0="drop", confirm=confirm, sides={("ホラー", PROTEST): "for"})
+        assert reading.state.include == ["tag:horror", "tag:puzzle"] and reading.state.exclude == []
+    # words of the new message still count
+    confirm = {"c0": {"dislike_words": "怖いのは疲れる", "dislikes": "yes", "withdraw_words": "", "wants": "no"}}
+    reading, _ = reread(PUT_RIGHT, "怖いのは疲れる", words, c0="avoid", confirm=confirm, sides={("ホラー", PROTEST): "for"})
+    assert reading.state.exclude == ["tag:horror"]
 
 
 def test_a_protest_is_no_wish_for_what_it_denies():
