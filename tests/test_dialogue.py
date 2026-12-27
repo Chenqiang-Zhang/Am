@@ -422,7 +422,7 @@ def test_the_log_says_how_the_text_was_read(tmp_path):
     assert log[0]["context"] == {"path": "first", "unmatched": ["夜に"]}
     assert log[1]["context"] == {"path": "review", "meaning": "m", "raw": {"q": "unanswered"}, "links": [],
                                  "confirm": {"c0": {"wants": "no"}}, "confirm_failed": None,
-                                 "reread": None, "misread": None, "offer_reply": None, "changes": changes(), "unmatched": ["夜中"], "fallback": None, "prompt_chars": 1234,
+                                 "reread": None, "misread": None, "objects": None, "offer_reply": None, "changes": changes(), "unmatched": ["夜中"], "fallback": None, "prompt_chars": 1234,
                                  "calls": [{"model": "x", "seconds": 1.0}]}
     assert log[2]["context"] is None and "correction" not in log[2]
 

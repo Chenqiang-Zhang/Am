@@ -189,6 +189,8 @@ def test_the_prompt_is_the_measured_one():
     assert len(cc.CONFIRM_PROMPT) == 1291
     assert hashlib.sha256(cc.CONFIRM_PROMPT.encode()).hexdigest() == \
         "49b4e3b5b668d78be95be4df1f6256663bdcca9b8f179137efd9beda30fc9fbe"
+    assert hashlib.sha256(cc.OBJECTION_PROMPT.encode()).hexdigest() == \
+        "fa771bdce3af90a125ff665f9bf9cb6ef91a21d17cf1c8a5576acf30d0ec2c43"
     assert hashlib.sha256(cc.REREAD_PROMPT.encode()).hexdigest() == \
         "4dcd732f20c7aabfd4cbc3302f29a4950402e024211c7573b4b9d691035ed75c"
 
@@ -727,9 +729,10 @@ def test_the_price_question_on_screen_may_name_the_amount():
 
 # ---- the reread: the user's own words again, one message at a time ----
 
-def reread(state, message, stances, pending=None, links=(), confirm=None, **raw):
-    """`read`, with the reread's answers: {message: {label: stance}} ("none" for the rest). Also gives what was asked
-    of it: [(message, labels)]."""
+def reread(state, message, stances, pending=None, links=(), confirm=None, objects=None, **raw):
+    """`read`, with the reread's answers: {message: {label: stance}} ("none" for the rest), and whether the message
+    objects to the reading ("yes" / "no"; without it, that call fails). Also gives what was asked of the reread:
+    [(message, labels)]."""
     review = {"meaning": "", "mentions": [], "relation": None, "max_price": None, "min_price": None, "currency": None,
               **({"q": "unanswered"} if pending else {}), **raw}
     asked = []
@@ -737,6 +740,8 @@ def reread(state, message, stances, pending=None, links=(), confirm=None, **raw)
     def complete(messages, schema):
         if "meaning" in schema["properties"]:
             return review
+        if messages[0]["content"] == cc.OBJECTION_PROMPT:
+            return {"objects": objects} if objects else {}
         if messages[0]["content"] != cc.REREAD_PROMPT:
             return confirm or {}
         said, _, *lines = messages[1]["content"].split("\n")
@@ -775,12 +780,11 @@ def test_what_was_read_right_from_the_same_words_stays():
 def test_a_protest_taken_for_nothing_or_for_a_no_to_the_question_is_seen():
     said = {"怖くないパズル": {"ホラー": "avoid", "パズル": "want"}}
     for raw in ({}, {"q": "avoid", "q_words": "無理って言ったじゃん"}):
-        reading, _ = reread(MISREAD, "いやいや、無理って言ったじゃん", said, pending="tag:co_op",
-                            confirm={"c0": looks("怖くない")}, **raw)
+        reading, _ = reread(MISREAD, "いやいや、無理って言ったじゃん", said, pending="tag:co_op", objects="yes", **raw)
         assert (reading.state.include, reading.state.exclude) == (["tag:puzzle"], ["tag:horror"])  # no co-op in it
         # nothing says that it is a protest, so one wrong reread must not turn a right condition round
-        for second in ({"c0": looks(wants="yes")}, {"c0": looks(withdraw="怖くない")}, None):
-            reading, _ = reread(MISREAD, "へえ、そうなんだ", said, pending="tag:co_op", confirm=second)
+        for objects in ("no", None):
+            reading, _ = reread(MISREAD, "へえ、そうなんだ", said, pending="tag:co_op", objects=objects)
             assert (reading.state.include, reading.state.exclude) == (["tag:horror", "tag:puzzle"], [])
     # a no that names what was asked is an answer, and nothing is read again
     reading, asked = reread(MISREAD, "協力はなしで", said, pending="tag:co_op", q="avoid", q_words="協力はなしで")
@@ -861,6 +865,26 @@ def test_the_words_of_a_protest_do_not_put_the_misreading_back():
     reading, _ = reread(state, "え、ホラーは別に嫌じゃないよ？", {"ホラーみたいなのない？": {"ホラー": "want"}},
                         pending="tag:cute", c0="drop", links=[link("ホラー", ["tag:horror"], "exclude")])
     assert (reading.state.include, reading.state.exclude) == (["tag:horror"], [])
+
+
+def test_a_protest_that_names_the_condition_is_no_restatement_of_it():
+    wrongly_out = ChatState(exclude=["tag:horror"], recent=[
+        turn("ホラーみたいなのない？", {"exclude": ["tag:horror"]}, asked="tag:cute")])
+    said = {"ホラーみたいなのない？": {"ホラー": "want"}}
+    message, again = "ホラー嫌だなんて言った？", [link("ホラー", ["tag:horror"], "exclude")]
+    reading, _ = reread(wrongly_out, message, said, pending="tag:cute", links=again, objects="yes")
+    assert (reading.state.include, reading.state.exclude) == (["tag:horror"], [])
+    # and the one turned round is not turned back by the same words read once more ("怖いのが好きだなんて言った？")
+    message, again = "ホラーが好きだなんて言った？", [link("ホラー", ["tag:horror"], "exclude")]
+    said = {"怖くないパズル": {"ホラー": "avoid", "パズル": "want"}, message: {"ホラー": "want"}}
+    reading, _ = reread(MISREAD, message, said, pending="tag:co_op", c0="avoid", links=again)
+    assert (reading.state.include, reading.state.exclude) == (["tag:puzzle"], ["tag:horror"])
+    # a right exclusion said once more stays: its first words agree with it
+    reading, _ = reread(ChatState(exclude=["tag:horror"], recent=[
+        turn("ホラー以外で", {"exclude": ["tag:horror"]}, asked="tag:cute")]), "ホラーはダメって言ったよね",
+        {"ホラー以外で": {"ホラー": "avoid"}}, pending="tag:cute", links=[link("ホラー", ["tag:horror"], "exclude")],
+        objects="yes")
+    assert reading.state.exclude == ["tag:horror"]
 
 
 def test_two_tags_of_one_name_are_one_condition(monkeypatch):
