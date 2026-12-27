@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ApiError, dialogueTurn } from "../api/client";
+import { ApiError, dialogueStream } from "../api/client";
 import type {
   Answer,
   Attribute,
   CardActionKind,
   DialogueCandidate,
+  DialogueEvent,
   DialogueState,
   DialogueTurn,
   DialogueTurnRequest,
@@ -29,16 +30,19 @@ const EMPTY_STATE: DialogueState = { include: [], exclude: [], anchors: [], rela
 
 type Input = Omit<DialogueTurnRequest, "lang" | "state" | "dialogue_id">;
 
+// A turn fills up as its parts arrive (DialogueEvent): the conditions, the reply and the games, the next question, the
+// games' reasons.
 interface LiveTurn {
   said: string; // the user's bubble: what they typed, or what their button means
-  turn: DialogueTurn;
-  changes: StateChange[]; // how the conditions moved from the turn before
+  typed: boolean;
+  state: DialogueState | null; // the conditions after the message; null until it is read
+  changes: StateChange[]; // how they moved from the turn before
+  turn: DialogueTurn | null; // the reply, the games and the next question; null until they are there
+  asking: boolean; // the next question is still being put in words
+  writing: string[]; // the games whose reason is still being written
 }
 
-interface Pending {
-  said: string;
-  steps: string[];
-}
+const WRITTEN = { asking: false, writing: [] }; // nothing more of the turn is to come
 
 type DialogueText = ReturnType<typeof useI18n>["t"]["dialogue"];
 
@@ -82,35 +86,32 @@ export default function LiveDialogue({ devMode, heroEntrance = false, modes }: P
   const [turns, setTurns] = useState<LiveTurn[]>([]);
   const [serverState, setServerState] = useState<ServerState | undefined>(undefined);
   const [dialogueId, setDialogueId] = useState<string | undefined>(undefined);
-  const [pending, setPending] = useState<Pending | null>(null);
+  const [chat, setChat] = useState(0); // counts the conversations, for the keys of their turns
   const [error, setError] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [retriever, setRetriever] = useState<string | null>(null);
   const turnRefs = useRef<(HTMLDivElement | null)[]>([]);
-  const pendingRef = useRef<HTMLDivElement>(null);
+  const stream = useRef<AbortController | null>(null); // the turn whose parts are still coming
   const inputRef = useRef<HTMLInputElement>(null);
   const questionRef = useRef<HTMLDivElement | null>(null);
   const [questionInView, setQuestionInView] = useState(true);
 
-  const loading = pending !== null;
-  const latest = turns[turns.length - 1];
-  const panelState = latest?.turn.state ?? EMPTY_STATE;
-  const question = !loading ? latest?.turn.question ?? null : null;
-  const changed = useMemo(
-    () => new Set(loading ? [] : (latest?.changes ?? []).map((change) => change.key)),
-    [latest, loading],
-  );
+  const latest: LiveTurn | undefined = turns[turns.length - 1];
+  const loading = latest !== undefined && latest.turn === null; // the user waits for the answer
+  const panelState = latest?.state ?? turns[turns.length - 2]?.state ?? EMPTY_STATE;
+  const question = latest?.asking ? null : latest?.turn?.question ?? null;
+  const changes = latest?.changes;
+  const changed = useMemo(() => new Set((changes ?? []).map((change) => change.key)), [changes]);
 
-  // A new turn: show it from its start (the user's words, then the reply), not from the bottom of the page.
+  // A new message: bring it into view. Its answer: show the turn from its start (the user's words, then the reply),
+  // not from the bottom of the page.
   useEffect(() => {
     if (turns.length === 0) return;
-    turnRefs.current[turns.length - 1]?.scrollIntoView({ behavior: "smooth", block: "start" });
-    if (window.matchMedia("(pointer: fine)").matches) inputRef.current?.focus({ preventScroll: true });
-  }, [turns.length]);
+    turnRefs.current[turns.length - 1]?.scrollIntoView({ behavior: "smooth", block: loading ? "nearest" : "start" });
+    if (!loading && window.matchMedia("(pointer: fine)").matches) inputRef.current?.focus({ preventScroll: true });
+  }, [turns.length, loading]);
 
-  useEffect(() => {
-    if (pending) pendingRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, [pending]);
+  useEffect(() => () => leave(), []);
 
   // While the question is off screen (above or below the games), its answers wait above the input.
   useEffect(() => {
@@ -123,24 +124,71 @@ export default function LiveDialogue({ devMode, heroEntrance = false, modes }: P
     return () => observer.disconnect();
   }, [question, turns.length]);
 
+  // Stops listening to the turn whose parts are still coming: the user goes on without its reasons.
+  function leave() {
+    const controller = stream.current;
+    stream.current = null;
+    controller?.abort();
+  }
+
   async function send(body: Input, said: string, typed = false) {
     if (loading) return;
-    setPending({ said, steps: body.text ? d.thinkingText : d.thinkingAnswer });
+    leave();
+    const controller = new AbortController();
+    stream.current = controller;
+    const before = latest?.state ?? EMPTY_STATE;
+    const update = (change: (turn: LiveTurn) => Partial<LiveTurn>) =>
+      setTurns((prev) => prev.map((turn, i) => (i === prev.length - 1 ? { ...turn, ...change(turn) } : turn)));
+    let answered = false;
+
+    function onEvent(event: DialogueEvent) {
+      if (stream.current !== controller) return;
+      if (event.event === "read") {
+        update(() => ({ state: event.state, changes: stateChanges(before, event.state, d) }));
+      } else if (event.event === "turn") {
+        answered = true;
+        setServerState(event.response.state);
+        setDialogueId(event.response.dialogue_id);
+        setRetriever(event.response.retriever);
+        update(() => ({ turn: event.response.turn, asking: event.asking, writing: event.writing }));
+      } else if (event.event === "ask") {
+        update(({ turn }) => ({
+          asking: false,
+          turn: turn && { ...turn, reply: turn.reply && { ...turn.reply, ask: event.ask } },
+        }));
+      } else {
+        update(({ turn, writing }) => ({
+          writing: writing.filter((appid) => appid !== event.appid),
+          turn: turn && {
+            ...turn,
+            candidates: turn.candidates.map((game) =>
+              game.appid === event.appid ? { ...game, explanation: event.explanation } : game),
+          },
+        }));
+      }
+    }
+
     setError(null);
+    if (typed) setInput("");
+    setTurns((prev) => [
+      ...prev.map((turn) => (turn.writing.length > 0 || turn.asking ? { ...turn, ...WRITTEN } : turn)),
+      { said, typed: !!body.text, state: null, changes: [], turn: null, ...WRITTEN },
+    ]);
+    let failure: string | null = null;
     try {
-      const res = await dialogueTurn({ ...body, state: serverState, dialogue_id: dialogueId, lang });
-      setServerState(res.state);
-      setDialogueId(res.dialogue_id);
-      setRetriever(res.retriever);
-      setTurns((prev) => {
-        const before = prev[prev.length - 1]?.turn.state ?? EMPTY_STATE;
-        return [...prev, { said, turn: res.turn, changes: stateChanges(before, res.turn.state, d) }];
-      });
-      if (typed) setInput("");
+      await dialogueStream({ ...body, state: serverState, dialogue_id: dialogueId, lang }, onEvent, controller);
+      if (!answered) failure = d.noAnswer;
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    } finally {
-      setPending(null);
+      failure = e instanceof ApiError ? e.message : String(e);
+    }
+    if (stream.current !== controller) return; // the user has gone on
+    stream.current = null;
+    if (answered) {
+      update(() => WRITTEN); // where the LLM's words did not come, the screen has its own
+    } else {
+      setTurns((prev) => prev.slice(0, -1));
+      setError(failure);
+      if (typed) setInput(said);
     }
   }
 
@@ -156,7 +204,9 @@ export default function LiveDialogue({ devMode, heroEntrance = false, modes }: P
   }
 
   function reset() {
+    leave();
     setTurns([]);
+    setChat((count) => count + 1);
     setServerState(undefined);
     setDialogueId(undefined);
     setError(null);
@@ -176,7 +226,7 @@ export default function LiveDialogue({ devMode, heroEntrance = false, modes }: P
     else if (r.attribute) send({ remove: [r.attribute.key] }, d.removeSaid([r.attribute.label]));
   };
 
-  const started = turns.length > 0 || loading;
+  const started = turns.length > 0;
 
   return (
     <>
@@ -217,18 +267,20 @@ export default function LiveDialogue({ devMode, heroEntrance = false, modes }: P
           )}
 
           {turns.map((item, i) => (
-            <div key={`${dialogueId}-${i}`} ref={(el) => { turnRefs.current[i] = el; }} className={styles.turnAnchor}>
-              <LiveTurnView item={item} latest={i === turns.length - 1 && !loading} devMode={devMode}
-                            onAnswer={onAnswer} onCard={onCard} onRelax={onRelax}
-                            questionRef={i === turns.length - 1 ? questionRef : undefined} />
+            <div key={`${chat}-${i}`} ref={(el) => { turnRefs.current[i] = el; }} className={styles.turnAnchor}>
+              <div className={styles.turn}>
+                <ChatBubble role="user" content={item.said} />
+                <ChangeChips changes={item.changes} />
+                {item.turn ? (
+                  <AnswerView turn={item.turn} asking={item.asking} writing={item.writing} devMode={devMode}
+                              latest={i === turns.length - 1} onAnswer={onAnswer} onCard={onCard} onRelax={onRelax}
+                              questionRef={i === turns.length - 1 ? questionRef : undefined} />
+                ) : (
+                  <ThinkingBubble step={item.typed && !item.state ? d.reading : d.searching} />
+                )}
+              </div>
             </div>
           ))}
-          {pending && (
-            <div ref={pendingRef} className={styles.pending}>
-              <ChatBubble role="user" content={pending.said} />
-              <ThinkingBubble steps={pending.steps} />
-            </div>
-          )}
           {error && <div className={styles.error} role="alert">{error}</div>}
         </section>
         <div className={styles.side}>
@@ -238,7 +290,7 @@ export default function LiveDialogue({ devMode, heroEntrance = false, modes }: P
       </div>
 
       <form className={styles.inputBar} onSubmit={onSubmit}>
-        {question && !questionInView && latest && (
+        {question && !questionInView && latest?.turn && (
           <div className={styles.dock}>
             <button type="button" className={styles.dockQuestion}
                     onClick={() => questionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" })}>
@@ -283,8 +335,10 @@ function ChangeChips({ changes }: { changes: StateChange[] }) {
   );
 }
 
-interface TurnProps {
-  item: LiveTurn;
+interface AnswerProps {
+  turn: DialogueTurn;
+  asking: boolean;
+  writing: string[];
   latest: boolean;
   devMode: boolean;
   onAnswer: (question: Attribute, answer: Answer, said: string) => void;
@@ -293,10 +347,10 @@ interface TurnProps {
   questionRef?: React.MutableRefObject<HTMLDivElement | null>;
 }
 
-function LiveTurnView({ item, latest, devMode, onAnswer, onCard, onRelax, questionRef }: TurnProps) {
+// The system's side of a turn: its words, the games, and the next question.
+function AnswerView({ turn, asking, writing, latest, devMode, onAnswer, onCard, onRelax, questionRef }: AnswerProps) {
   const { t } = useI18n();
   const d = t.dialogue;
-  const { said, turn, changes } = item;
   const [expanded, setExpanded] = useState(false);
   const [allCards, setAllCards] = useState(false);
   const open = latest || expanded;
@@ -308,7 +362,8 @@ function LiveTurnView({ item, latest, devMode, onAnswer, onCard, onRelax, questi
   const hidden = games.length - cards.length;
   const list = (from: number, to: number) => cards.slice(from, to).map((game, i) => (
     <GameCard key={game.appid} data={cardFromCandidate(game, from + i + 1, t, devMode)} rank={from + i + 1}
-              devMode={devMode} layout="row" onAction={latest ? (action) => onCard(game, action) : undefined} />
+              devMode={devMode} layout="row" writing={writing.includes(game.appid)}
+              onAction={latest ? (action) => onCard(game, action) : undefined} />
   ));
   const user = turn.user;
   // a condition added, dropped or turned round, a budget named or dropped, or the message read as the answer
@@ -323,9 +378,7 @@ function LiveTurnView({ item, latest, devMode, onAnswer, onCard, onRelax, questi
   const introAvatar = !fallback && !unmatched && !readNothing;
 
   return (
-    <div className={styles.turn}>
-      <ChatBubble role="user" content={said} />
-      <ChangeChips changes={changes} />
+    <>
       {fallback && <ChatBubble role="assistant" avatar content={d.readFailed} />}
       {unmatched && <ChatBubble role="assistant" avatar content={d.unmatched(user.unmatched ?? [])} />}
       {readNothing && <ChatBubble role="assistant" avatar content={d.readNothing} />}
@@ -351,7 +404,7 @@ function LiveTurnView({ item, latest, devMode, onAnswer, onCard, onRelax, questi
         <>
           <ChatBubble role="assistant" avatar={introAvatar} content={reply?.intro ?? d.listIntro(turn.candidates.length)} />
           {open ? (
-            <div className={styles.cards}>
+            <div className={`${styles.cards} ${latest ? styles.newGames : ""}`}>
               <div className={styles.list}>
                 {partial > 0 && (met.length > 0
                   ? <h3 className={styles.part}>{d.allMet(met.length)}</h3>
@@ -382,8 +435,8 @@ function LiveTurnView({ item, latest, devMode, onAnswer, onCard, onRelax, questi
         </>
       )}
 
-      {turn.question && (
-        <div ref={questionRef} className={styles.questionAnchor}>
+      {turn.question && !asking && (
+        <div ref={questionRef} className={`${styles.questionAnchor} ${latest ? styles.newQuestion : ""}`}>
           <ChatBubble role="assistant" avatar tone={latest ? "question" : "plain"}
                       content={questionText(turn, turn.question, d)}>
             {latest && (
@@ -397,14 +450,14 @@ function LiveTurnView({ item, latest, devMode, onAnswer, onCard, onRelax, questi
           </ChatBubble>
         </div>
       )}
-      {turn.question && turn.why && latest && (
-        <div className={styles.indented}>
+      {turn.question && !asking && turn.why && latest && (
+        <div className={`${styles.indented} ${styles.newQuestion}`}>
           <QuestionWhy key={`${turn.turn}-${latest}`} question={turn.question} why={turn.why} initiallyOpen={false} />
         </div>
       )}
       {!turn.question && latest && turn.candidates.length > 0 && (
         <ChatBubble role="assistant" avatar content={d.noMoreQuestions} />
       )}
-    </div>
+    </>
   );
 }

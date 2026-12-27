@@ -1,4 +1,4 @@
-"""The dialogue recommender's turn (POST /dialogue/turn).
+"""The dialogue recommender's turn (POST /dialogue/stream, and POST /dialogue/turn for the whole turn at once).
 
 The browser keeps the state (ChatState: graph IDs, the question on screen and the last turns) and sends it back with
 each turn, so the server holds no session; the state is validated as untrusted input. One turn:
@@ -15,7 +15,11 @@ each turn, so the server holds no session; the state is validated as untrusted i
    a yes adds the condition, a no changes nothing.
 3. The response carries the new state and what the screen shows (dialogue_view.py). With an explainer, the LLM
    writes the system's reply (what was read, how many games fit, the next question in plain words) from the turn's
-   facts, and the top games' reasons from their graph evidence only (chat_evidence.py, two calls side by side).
+   facts, then the top games' reasons from their graph evidence only (chat_evidence.py).
+
+A turn takes several seconds, most of them in the LLM, so `DialogueEngine.stream` gives it in parts, each as soon as
+it is there: the conditions once the message is read, then the reply and the games, then the next question, then the
+reasons. The next message needs nothing from the reasons, so the user can answer while they are being written.
 
 The retriever is G-tier by default (DIALOGUE_RETRIEVER=tier): tentative conditions rank instead of filter, and
 only the games meeting the most of them come back (B_TIER_PLAN.md; on the test split it beat both G and
@@ -27,7 +31,7 @@ import json
 import os
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -237,6 +241,31 @@ class DialogueEngine:
         return chosen, [word for word in unread if word not in idle], suggestion
 
     def turn(self, request: DialogueRequest) -> dict:
+        """The whole turn at once: the response of `stream`, with what came after it filled in."""
+        response: dict = {}
+        for event in self.stream(request):
+            if event["event"] == "turn":
+                response = event["response"]
+            elif event["event"] == "ask":
+                response["turn"]["reply"]["ask"] = event["ask"]
+            elif event["event"] == "reason":
+                view = next(view for view in response["turn"]["candidates"] if view["appid"] == event["appid"])
+                view["explanation"] = event["explanation"]
+        return response
+
+    def stream(self, request: DialogueRequest) -> Generator[dict, None, None]:
+        """The turn in parts, each given as soon as it is there:
+
+        - {"event": "read", "state"}: the conditions as the screen shows them, once the message is read
+        - {"event": "turn", "response", "asking", "writing"}: the reply, the games and the next question, with what the
+          LLM is still writing: the question's words (`asking`; the reply's "ask" is None here) and the reasons of the
+          games in `writing` (every explanation is None here)
+        - {"event": "ask", "ask"}: the question's words, or None for the screen's own; only when `asking`
+        - {"event": "reason", "appid", "explanation"}: for each game of `writing` that the LLM gave a reason for
+
+        ParserUnavailable is raised before the first part. The turn is logged when it ends, also when it is closed
+        after the second part (the user went on without waiting for the rest).
+        """
         start = time.perf_counter()
         sent = request
         dialogue_id = request.dialogue_id or uuid.uuid4().hex
@@ -271,6 +300,7 @@ class DialogueEngine:
         else:
             updates = self.button_updates(request, before)
         state = self.apply(base, request, updates)
+        yield {"event": "read", "state": state_view(state, self.names, lang)}
         shown = self.retriever.retrieve(state, LIST_SIZE)
         after = record_shown(state, [candidate.appid for candidate in shown])
         pool: list[Candidate] = self.retriever.retrieve(after, POOL_SIZE) if shown else []
@@ -325,23 +355,25 @@ class DialogueEngine:
                 "reply": None,
             },
         }
-        explain_start = time.perf_counter()
-        explanations: dict = {}
+        for view in views:
+            view["explanation"] = None
+        reply, parts, asking = None, None, False
+        writing: list[str] = []
+        write_start = time.perf_counter()
         if self.explainer is not None:
             appids = [c.appid for c in shown] + [c.appid for c in pool]
             fully_met = sum(all(self.catalog.has(appid, key) for key in state.tentative) for appid in appids)
             capped = len(pool) >= POOL_SIZE
             lines = turn_facts(response["turn"], self.action_lines(request, lang), lang,
                                POOL_SIZE if capped else len(appids), fully_met if state.tentative else None, capped)
-            written = self.explainer.respond(views, lines, lang,
-                                             [item["label"] for item in response["turn"]["state"]["exclude"]])
-            explanations = written["explanations"]
-            if written["reply"] and (offer or not question):  # the screen words an offer itself
-                written["reply"]["ask"] = None
-            response["turn"]["reply"] = written["reply"]
-        explain_seconds = time.perf_counter() - explain_start
-        for view in views:
-            view["explanation"] = explanations.get(view["appid"])
+            parts = self.explainer.reply_parts(lines, lang, len(views),
+                                               [item["label"] for item in response["turn"]["state"]["exclude"]])
+            reply = next(parts, None)
+            asking = reply is not None and question is not None and offer is None  # the screen words an offer itself
+            if not asking:
+                parts.close()  # the model need not write the rest
+            response["turn"]["reply"] = reply
+            writing = [candidate["appid"] for candidate, _ in self.explainer.told(views, lang)]
         context = None
         if reading is not None:
             context = {"path": reading.info.get("path", "review"), "meaning": reading.info.get("meaning"),
@@ -358,9 +390,20 @@ class DialogueEngine:
         if suggestion is not None:
             context["offer"] = {**suggestion.info, "offered": offer.model_dump() if offer else None,
                                 "idle": suggestion.idle}
-        self.log(dialogue_id, sent, before, state, shown, len(pool), question, seconds, relax,
-                 explanations, explain_seconds, response["turn"]["reply"], context)
-        return response
+        explanations: dict = {}
+        try:
+            yield {"event": "turn", "response": response, "asking": asking, "writing": writing}
+            if asking:
+                reply = next(parts, reply)
+                parts.close()
+                yield {"event": "ask", "ask": reply["ask"]}
+            if writing:
+                for appid, explanation in self.explainer.explain_parts(views, lang):
+                    explanations[appid] = explanation
+                    yield {"event": "reason", "appid": appid, "explanation": explanation}
+        finally:
+            self.log(dialogue_id, sent, before, state, shown, len(pool), question, seconds, relax,
+                     explanations, time.perf_counter() - write_start, reply, context)
 
     def user_view(self, before: ChatState, text: str, parsed: TurnUpdate | None, reading: "ContextReading | None",
                   button: "AnswerInput | None", pending: str | None, unmatched: list[str], lang: Lang) -> dict:

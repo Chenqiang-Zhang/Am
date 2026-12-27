@@ -9,13 +9,14 @@ Nothing here checks the sentences against the facts beyond dropping fact ids tha
 kept (and logged by dialogue.py) so that E4 measures what the LLM wrote. When the call fails, a game has no
 explanation and the screen falls back to its template sentence (app/web/src/components/cardData.ts).
 
-`Explainer.respond` (the dialogue API) also writes the system's reply: a sentence before the cards ("intro": what
-was read, how many games fit) and the next question in plain words ("ask"), from the turn's facts only
-(`turn_facts`: what the user said or pressed, the conditions, the counts, the question). The reply is a second call
-run alongside `explain`, whose prompt stays the one E4 measured (tag e4-frozen): asking for both in one call let the
-reasons drift ("深い物語を楽しめます"). A reply whose intro says that no game fits while games are shown
-(`says_none_fit`), or that it looks for what the user avoids (`misstates`) is dropped, so the screen shows its
-template sentences, as when the call fails.
+`Explainer.reply` writes the system's reply: a sentence before the cards ("intro": what was read, how many games
+fit) and the next question in plain words ("ask"), from the turn's facts only (`turn_facts`: what the user said or
+pressed, the conditions, the counts, the question). It is a call of its own, before `explain`, whose prompt stays the
+one E4 measured (tag e4-frozen): asking for both in one call let the reasons drift ("深い物語を楽しめます"), and the
+reply can be shown while the reasons, which take about twice as long, are being written. The dialogue API shows each
+part of both as soon as the model has written it (`reply_parts`, `explain_parts`). A reply whose intro says that no
+game fits while games are shown (`says_none_fit`), or that it looks for what the user avoids (`misstates`) is
+dropped, so the screen shows its template sentences, as when the call fails.
 
 Words that no tag was found for are not the LLM's to tell: qwen3.5:9b passed over them ("条件に合う作品が含まれているか
 確認してみましょう") or claimed to have understood. The screen says so itself, in a fixed sentence before the reply
@@ -23,11 +24,11 @@ Words that no tag was found for are not the LLM's to tell: qwen3.5:9b passed ove
 user's message and the offer.
 """
 
+import json
 import os
 import re
 import unicodedata
-from concurrent.futures import ThreadPoolExecutor
-from collections.abc import Callable
+from collections.abc import Callable, Generator, Iterable, Iterator
 
 from .models import Lang
 
@@ -38,6 +39,7 @@ MAX_ANCHOR_TAGS = 4  # shared tags with an anchor can be many; the strongest few
 MAX_TEXT = 200
 
 Complete = Callable[[list[dict], dict], dict]  # (messages, JSON schema) -> parsed JSON, as in chat_nlu.py
+Stream = Callable[[list[dict], dict], Iterator[str]]  # the same call, giving the JSON's text in pieces
 
 WORDS = {
     "ja": {
@@ -400,12 +402,52 @@ def _user_message(games: list[tuple[dict, list[dict]]], lang: Lang) -> str:
     return head + "\n\n" + "\n\n".join(blocks)
 
 
-class Explainer:
-    """Writes the top games' reasons in one LLM call."""
+FIELD = re.compile(r'\s*[{,]\s*("(?:[^"\\]|\\.)*")\s*:\s*')
 
-    def __init__(self, complete: Complete, top: int = EXPLAIN_TOP) -> None:
+
+def written_fields(pieces: Iterable[str]) -> Iterator[tuple[str, object]]:
+    """The fields of a JSON object that arrives in pieces, each as soon as its value is complete (a string, a list or an
+    object: the end of a number would not show)."""
+    decoder = json.JSONDecoder()
+    text, at = "", 0
+    for piece in pieces:
+        text += piece
+        while field := FIELD.match(text, at):
+            try:
+                value, at = decoder.raw_decode(text, field.end())
+            except ValueError:
+                break  # not all of it is there yet
+            yield json.loads(field[1]), value
+
+
+class Explainer:
+    """Writes the system's reply, and the top games' reasons in one LLM call.
+
+    With `stream`, which gives a call's output in pieces, `reply_parts` and `explain_parts` give each part as soon as the
+    model has written it. Without, the parts come together when `complete` returns.
+    """
+
+    def __init__(self, complete: Complete, top: int = EXPLAIN_TOP, stream: Stream | None = None) -> None:
         self.complete = complete
         self.top = top
+        self.stream = stream
+
+    def _fields(self, messages: list[dict], schema: dict) -> Iterator[tuple[str, object]]:
+        """The answer's fields in the schema's order; none more once the call fails."""
+        try:
+            if self.stream is not None:
+                yield from written_fields(self.stream(messages, schema))
+                return
+            raw = self.complete(messages, schema)
+        except OSError:  # Ollama not reachable or timed out: the screen keeps its template sentences
+            return
+        if isinstance(raw, dict):
+            yield from ((name, raw[name]) for name in schema["properties"] if name in raw)
+
+    def told(self, candidates: list[dict], lang: Lang = "ja") -> list[tuple[dict, list[dict]]]:
+        """The games `explain` writes a reason for, with their facts: of the top ones, those that have facts."""
+        return [(candidate, game_facts) for candidate in candidates[:self.top]
+                if (game_facts := facts(candidate, lang))]
 
     def explain(self, candidates: list[dict], lang: Lang = "ja") -> dict[str, dict]:
         """appid -> {"text", "facts" (the ids used), "all_facts"} for the top games that have facts.
@@ -413,64 +455,57 @@ class Explainer:
         Games without facts are skipped (there is nothing to say). If the LLM call fails or a game's answer is
         empty, that game gets no entry.
         """
-        games = [(candidate, game_facts) for candidate in candidates[:self.top]
-                 if (game_facts := facts(candidate, lang))]
+        return dict(self.explain_parts(candidates, lang))
+
+    def explain_parts(self, candidates: list[dict], lang: Lang = "ja") -> Iterator[tuple[str, dict]]:
+        """`explain`'s entries (appid, reason), one by one."""
+        games = self.told(candidates, lang)
         if not games:
-            return {}
+            return
         messages = [{"role": "system", "content": PROMPT[lang]},
                     {"role": "user", "content": _user_message(games, lang)}]
-        try:
-            raw = self.complete(messages, _schema(len(games)))
-        except OSError:  # Ollama not reachable or timed out: the screen keeps its template sentences
-            return {}
-        return _read_games(raw, games)
+        by_name = {f"g{i}": game for i, game in enumerate(games)}
+        for name, answer in self._fields(messages, _schema(len(games))):
+            if name in by_name and (reason := _read_reason(answer, by_name[name][1])):
+                yield by_name[name][0]["appid"], reason
 
     def reply(self, lines: list[str], lang: Lang = "ja", shown: int = 0,
               avoided: list[str] | None = None) -> dict | None:
         """The system's reply {"intro", "ask"} from the turn's facts, or None if the call fails, if the intro says
         that no game fits while `shown` games are on the screen, or if it looks for a condition of `avoided`
         (labels) (misstates). The screen then keeps its template sentences, which give the count."""
+        reply = None
+        for reply in self.reply_parts(lines, lang, shown, avoided):
+            pass
+        return reply
+
+    def reply_parts(self, lines: list[str], lang: Lang = "ja", shown: int = 0,
+                    avoided: list[str] | None = None) -> Generator[dict, None, None]:
+        """`reply` as it is written: with the intro alone ("ask" is None), then with the question too, if there is
+        one. Nothing where `reply` is None."""
         head = "会話の事実:" if lang == "ja" else "Conversation facts:"
         messages = [{"role": "system", "content": REPLY_PROMPT[lang]},
                     {"role": "user", "content": head + "\n" + "\n".join(f"- {line}" for line in lines)}]
-        try:
-            raw = self.complete(messages, REPLY_SCHEMA)
-        except OSError:
-            return None
-        if not isinstance(raw, dict):
-            return None
-        # a question belongs in ask: with nothing read yet, the intro asked for a genre besides the question on screen
-        intro = "".join(part for part in SENTENCES.findall(str(raw.get("intro") or ""))
-                        if not part.rstrip().endswith(("?", "？"))).strip()[:MAX_TEXT]
-        ask = str(raw.get("ask") or "").strip()[:MAX_TEXT]
-        if not intro or (shown and says_none_fit(intro)) or misstates(intro, avoided or []):
-            return None
-        return {"intro": intro, "ask": ask or None}
-
-    def respond(self, candidates: list[dict], lines: list[str], lang: Lang = "ja",
-                avoided: list[str] | None = None) -> dict:
-        """The reply and the top games' reasons, as two calls run side by side. `candidates` are the games shown;
-        `avoided` is for `reply`."""
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            reasons = pool.submit(self.explain, candidates, lang)
-            reply = pool.submit(self.reply, lines, lang, len(candidates), avoided)
-            return {"reply": reply.result(), "explanations": reasons.result()}
+        intro = ""
+        for name, value in self._fields(messages, REPLY_SCHEMA):
+            text = str(value or "")
+            if name == "intro":
+                # a question belongs in ask: with nothing read yet, the intro asked for a genre besides the question
+                # on screen
+                intro = "".join(part for part in SENTENCES.findall(text)
+                                if not part.rstrip().endswith(("?", "？"))).strip()[:MAX_TEXT]
+                if not intro or (shown and says_none_fit(intro)) or misstates(intro, avoided or []):
+                    return
+                yield {"intro": intro, "ask": None}
+            elif name == "ask" and intro and (ask := text.strip()[:MAX_TEXT]):
+                yield {"intro": intro, "ask": ask}
 
 
-def _read_games(raw, games: list[tuple[dict, list[dict]]]) -> dict[str, dict]:
-    """The LLM's reason per game, with the cited fact ids that exist; games with an empty answer are left out."""
-    if not isinstance(raw, dict):
-        return {}
-    out: dict[str, dict] = {}
-    for i, (candidate, game_facts) in enumerate(games):
-        answer = raw.get(f"g{i}")
-        if not isinstance(answer, dict):
-            continue
-        text = str(answer.get("text") or "").strip()[:MAX_TEXT]
-        if not text:
-            continue
-        known = {fact["id"] for fact in game_facts}
-        used = [fid for fid in answer.get("facts") or [] if isinstance(fid, str) and FACT_ID.match(fid)
-                and fid in known]
-        out[candidate["appid"]] = {"text": text, "facts": list(dict.fromkeys(used)), "all_facts": game_facts}
-    return out
+def _read_reason(answer, game_facts: list[dict]) -> dict | None:
+    """The LLM's reason for one game, with the cited fact ids that exist; None for an empty answer."""
+    text = str(answer.get("text") or "").strip()[:MAX_TEXT] if isinstance(answer, dict) else ""
+    if not text:
+        return None
+    known = {fact["id"] for fact in game_facts}
+    used = [fid for fid in answer.get("facts") or [] if isinstance(fid, str) and FACT_ID.match(fid) and fid in known]
+    return {"text": text, "facts": list(dict.fromkeys(used)), "all_facts": game_facts}

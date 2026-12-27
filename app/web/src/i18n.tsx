@@ -12,8 +12,9 @@ interface DialogueDict {
   examples: string[]; // what to try first, as buttons under the greeting
   answerPlaceholder: string; // the input's hint while a question waits for its answer
   answerHint: string;
-  thinkingText: string[]; // what the server does for a typed message, in order
-  thinkingAnswer: string[]; // ... and for a button
+  reading: string; // while the server reads a typed message
+  searching: string; // ... and then looks for games, up to its reply
+  noAnswer: string; // the connection ended before the reply
   newChat: string;
   stateEmpty: string;
   stateHelp: string;
@@ -110,6 +111,7 @@ interface DialogueDict {
     notThis: string;
     tentative: string;
     tentativeTitle: string;
+    writing: string; // in place of a reason the LLM is still writing
   };
 }
 
@@ -214,8 +216,9 @@ const ja: Dict = {
     livePlaceholder: "例：協力プレイできるホラーで、2000円以下のもの",
     answerPlaceholder: "文章でも答えられます（例：いらない、どちらでも、はい。あと安いもの）",
     answerHint: "下の欄に文章で答えても大丈夫です",
-    thinkingText: ["文章を読み取っています", "グラフから候補を探しています", "おすすめの理由を書いています"],
-    thinkingAnswer: ["候補を絞り込んでいます", "おすすめの理由を書いています"],
+    reading: "文章を読み取っています",
+    searching: "合うゲームを探しています",
+    noAnswer: "途中で接続が切れました。もう一度送ってください。",
     newChat: "新しい会話",
     stateEmpty: "まだありません",
     stateHelp: "話しかけると、読み取った条件がここに集まります。",
@@ -345,6 +348,7 @@ const ja: Dict = {
       notThis: "これは違う",
       tentative: "仮",
       tentativeTitle: "文章から読み取った仮の条件です。合わないゲームも、近い候補として出ることがあります。",
+      writing: "おすすめの理由を書いています",
     },
   },
 };
@@ -403,8 +407,9 @@ const en: Dict = {
     livePlaceholder: "e.g. a co-op horror game under $15",
     answerPlaceholder: "You can also type an answer (e.g. no, either is fine, yes, and cheap)",
     answerHint: "Or type your answer below",
-    thinkingText: ["Reading your message", "Searching the graph", "Writing the reasons"],
-    thinkingAnswer: ["Narrowing the list", "Writing the reasons"],
+    reading: "Reading your message",
+    searching: "Looking for games",
+    noAnswer: "The connection ended early. Please send it again.",
     newChat: "New chat",
     stateEmpty: "None yet",
     stateHelp: "Tell me what you want and the conditions I read gather here.",
@@ -533,6 +538,7 @@ const en: Dict = {
       notThis: "Not this",
       tentative: "tentative",
       tentativeTitle: "Read from your text, not confirmed: games without it may be shown as close matches.",
+      writing: "Writing why it fits",
     },
   },
 };

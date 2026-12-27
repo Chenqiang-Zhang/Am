@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { CardStats, GameCardData } from "../types/card";
 import type { CardActionKind } from "../types/dialogue";
 import { useI18n } from "../i18n";
+import { Dots } from "./ChatBubble";
 import GameDrawer from "./GameDrawer";
 import styles from "./GameCard.module.css";
 
@@ -10,6 +11,7 @@ interface Props {
   rank: number;
   devMode: boolean;
   onAction?: (action: CardActionKind) => void; // the live dialogue's next-step buttons; none without it
+  writing?: boolean; // the LLM is still writing this game's reason
   layout?: "tile" | "row"; // row: the image on the left, for a list inside the conversation
 }
 
@@ -60,7 +62,7 @@ function useNarrow(): boolean {
   return narrow;
 }
 
-export default function GameCard({ data, rank, devMode, onAction, layout: wanted = "tile" }: Props) {
+export default function GameCard({ data, rank, devMode, onAction, writing = false, layout: wanted = "tile" }: Props) {
   const narrow = useNarrow();
   const layout = narrow ? "tile" : wanted;
   const { t } = useI18n();
@@ -124,7 +126,11 @@ export default function GameCard({ data, rank, devMode, onAction, layout: wanted
           </ul>
         )}
 
-        {data.reason && <p className={styles.reason}>{data.reason}</p>}
+        {writing ? (
+          <p className={styles.reasonWriting}>{c.writing}<Dots /></p>
+        ) : (
+          data.reason && <p className={styles.reason}>{data.reason}</p>
+        )}
 
         {data.chips.length > 0 && (
           <div className={styles.chips}>

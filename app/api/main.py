@@ -1,10 +1,15 @@
+import json
 import os
+from collections.abc import Generator, Iterator
 from contextlib import asynccontextmanager
 from functools import cache
+from itertools import chain
 
 import threading
 
 from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import StreamingResponse
 
 from utils.graph_reader import GraphReader
 from utils.llm_client import LlmClient
@@ -125,13 +130,24 @@ def _suggest(state, user, unread, lang):
 
 # qwen3.5:9b wrote faithful reasons far more often than qwen2.5:7b in E4 (0.97 against 0.59)
 EXPLAIN_MODEL = os.environ.get("DIALOGUE_EXPLAIN_MODEL", "qwen3.5:9b")
+# The games wait for the reply, which takes 1-2 s: past the timeout the screen shows its own sentences.
+EXPLAIN_TIMEOUT = float(os.environ.get("DIALOGUE_EXPLAIN_TIMEOUT", "20"))
+EXPLAIN_MAX_TOKENS = 1024  # three reasons take about 250
+EXPLAIN_CALL = {"model": EXPLAIN_MODEL, "timeout": EXPLAIN_TIMEOUT, "max_tokens": EXPLAIN_MAX_TOKENS}
 
 
 def _explain_complete(messages: list[dict], schema: dict) -> dict:
     """The reply's and reasons' LLM call on Ollama (chat_nlu.py's client, imported on first use)."""
     from .chat_nlu import ollama_complete
 
-    return ollama_complete(messages, schema, model=EXPLAIN_MODEL)
+    return ollama_complete(messages, schema, **EXPLAIN_CALL)
+
+
+def _explain_stream(messages: list[dict], schema: dict) -> Iterator[str]:
+    """The same call, its output in pieces."""
+    from .chat_nlu import ollama_stream
+
+    return ollama_stream(messages, schema, **EXPLAIN_CALL)
 
 
 @cache
@@ -141,8 +157,8 @@ def get_dialogue_engine() -> DialogueEngine:
     retriever = GraphRetriever(reader, soft_weight=TIER_WEIGHT if tier else None, soft_tier=tier)
     return DialogueEngine(retriever, load_catalog(reader), Names(reader), lambda appids: game_info(reader, appids),
                           _parse, mode="tier" if tier else "hard",
-                          explainer=Explainer(_explain_complete) if os.environ.get("DIALOGUE_EXPLAIN", "1") != "0"
-                          else None, context=_read_in_context, suggest=_suggest)
+                          explainer=Explainer(_explain_complete, stream=_explain_stream)
+                          if os.environ.get("DIALOGUE_EXPLAIN", "1") != "0" else None, context=_read_in_context, suggest=_suggest)
 
 
 @asynccontextmanager
@@ -174,6 +190,35 @@ def post_dialogue_turn(request: DialogueRequest, engine: DialogueEngine = Depend
         return engine.turn(request)
     except ParserUnavailable as error:
         raise HTTPException(status_code=503, detail="parser unavailable") from error
+
+
+class EventStream(StreamingResponse):
+    """The parts of a turn, one JSON object per line. The turn is closed with the response, also when the browser stops
+    listening because the user went on: the model then stops writing, so that the next message need not wait for it,
+    and the turn is logged. (Starlette itself only stops asking for more.)"""
+
+    def __init__(self, first: dict, events: Generator[dict, None, None]) -> None:
+        self.events = events
+        lines = (json.dumps(jsonable_encoder(event), ensure_ascii=False) + "\n" for event in chain([first], events))
+        super().__init__(lines, media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.events.close()
+
+
+@app.post("/dialogue/stream")
+def post_dialogue_stream(request: DialogueRequest,
+                         engine: DialogueEngine = Depends(get_dialogue_engine)) -> EventStream:
+    """The turn in parts (DialogueEngine.stream), each sent as soon as it is there."""
+    events = engine.stream(request)
+    try:
+        first = next(events)  # the message is read here, so that its errors still get a status of their own
+    except ParserUnavailable as error:
+        raise HTTPException(status_code=503, detail="parser unavailable") from error
+    return EventStream(first, events)
 
 
 @app.post("/recommend", response_model=RecommendResponse)

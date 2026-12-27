@@ -195,6 +195,14 @@ export interface DialogueTurnRequest {
   lang: "ja" | "en";
 }
 
+// POST /dialogue/stream (app/api/dialogue.py, DialogueEngine.stream): a turn in parts, each as soon as it is there.
+export type DialogueEvent =
+  | { event: "read"; state: DialogueState } // the message is read: the conditions it left
+  // the reply, the games and the next question; its words (asking) and the reasons of the games in `writing` come later
+  | { event: "turn"; response: DialogueTurnResponse; asking: boolean; writing: string[] }
+  | { event: "ask"; ask: string | null }
+  | { event: "reason"; appid: string; explanation: Explanation }; // none for a game the LLM left out
+
 export interface DialogueTurnResponse {
   dialogue_id: string;
   retriever: "tier" | "hard";

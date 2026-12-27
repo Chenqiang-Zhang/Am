@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { useI18n } from "../i18n";
 import Mascot from "./Mascot";
 import styles from "./ChatBubble.module.css";
@@ -25,40 +25,36 @@ export default function ChatBubble({ role, content, loading, avatar = false, ton
     <div className={styles.assistantRow}>
       <span className={styles.avatarSlot}>{avatar && <Mascot variant="avatar" />}</span>
       <div className={tone === "question" ? styles.questionBubble : styles.assistantBubble}>
-        {loading ? <Thinking steps={[t.thinking]} /> : content}
+        {loading ? <Thinking step={t.thinking} /> : content}
         {children}
       </div>
     </div>
   );
 }
 
-// The runner on its track, with what the system is doing. The steps follow the order of the server's work and
-// move on by time: the screen cannot see the server's progress.
-export function Thinking({ steps, stepMs = 2200 }: { steps: string[]; stepMs?: number }) {
-  const [step, setStep] = useState(0);
-  useEffect(() => {
-    setStep(0);
-    if (steps.length < 2) return;
-    const timer = setInterval(() => setStep((s) => Math.min(s + 1, steps.length - 1)), stepMs);
-    return () => clearInterval(timer);
-  }, [steps, stepMs]);
+export function Dots() {
+  return <span className={styles.dots} aria-hidden="true"><span /><span /><span /></span>;
+}
+
+// The runner on its track, with what the system is doing.
+export function Thinking({ step }: { step: string }) {
   return (
     <span className={styles.thinking} role="status" aria-live="polite">
       <Mascot variant="run" />
       <span key={step} className={styles.step}>
-        {steps[step]}
-        <span className={styles.dots} aria-hidden="true"><span /><span /><span /></span>
+        {step}
+        <Dots />
       </span>
     </span>
   );
 }
 
-export function ThinkingBubble({ steps }: { steps: string[] }) {
+export function ThinkingBubble({ step }: { step: string }) {
   return (
     <div className={styles.assistantRow}>
       <span className={styles.avatarSlot}><Mascot variant="avatar" /></span>
       <div className={styles.assistantBubble}>
-        <Thinking steps={steps} />
+        <Thinking step={step} />
       </div>
     </div>
   );

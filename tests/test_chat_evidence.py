@@ -1,8 +1,11 @@
+import asyncio
 import json
+import time
 
 import pytest
 
-from app.api.chat_evidence import MAX_ANCHOR_TAGS, Explainer, facts, misstates, says_none_fit
+from app.api.chat_evidence import (MAX_ANCHOR_TAGS, Explainer, facts, misstates, says_none_fit,
+                                   written_fields)
 from app.api.chat_state import ChatState
 from app.api.dialogue import DialogueEngine, DialogueRequest
 from app.api.dialogue_view import Names
@@ -101,6 +104,151 @@ def test_engine_puts_reasons_on_the_top_cards_and_logs_them(tmp_path):
     assert "explain_seconds" in log[0]
 
 
+def streaming(tmp_path, answers, top=2, retriever=None):
+    """An engine whose LLM writes its answers three characters at a time; `answers.written` has what it wrote."""
+    def stream(messages, schema):
+        name = "reply" if "intro" in schema["properties"] else "reasons"
+        answers.written.setdefault(name, "")
+        text = json.dumps(answers.texts[name], ensure_ascii=False)
+        for i in range(0, len(text), 3):
+            answers.written[name] += text[i:i + 3]
+            yield text[i:i + 3]
+
+    return DialogueEngine(retriever or FakeRetriever(), CATALOG, Names(NamesReader(), tag_names_ja=tmp_path / "none.json"),
+                          lambda appids: {}, None, mode="tier", log_root=tmp_path,
+                          explainer=Explainer(None, top=top, stream=stream))
+
+
+class Answers:
+    def __init__(self, reply=None, reasons=None):
+        self.texts = {"reply": reply or {"intro": "候補を見つけました。", "ask": "Action は欲しいですか？"},
+                      "reasons": reasons or {"g0": {"text": "ホラーでは\"ありません\"。", "facts": ["f1"]},
+                                             "g1": {"text": "", "facts": []}}}
+        self.written = {}
+
+
+def logged(tmp_path):
+    return [json.loads(line) for path in tmp_path.glob("*.jsonl") for line in path.open()]
+
+
+NO_HORROR = ChatState(exclude=["tag:horror"])
+
+
+def test_a_turn_comes_in_parts_each_as_soon_as_it_is_there(tmp_path):
+    answers, retriever = Answers(), FakeRetriever()
+    parts = streaming(tmp_path, answers, retriever=retriever).stream(DialogueRequest(state=NO_HORROR))
+    read = next(parts)
+    assert read["event"] == "read" and [item["key"] for item in read["state"]["exclude"]] == ["tag:horror"]
+    assert not retriever.states  # what was read is shown before anything is searched
+
+    answer = next(parts)
+    turn = answer["response"]["turn"]
+    assert answer["event"] == "turn" and answer["asking"] and len(turn["candidates"]) == 10 and turn["question"]
+    assert turn["reply"] == {"intro": "候補を見つけました。", "ask": None}
+    assert "欲しい" not in answers.written["reply"] and "reasons" not in answers.written  # not waited for
+    assert answer["writing"] == [game["appid"] for game in turn["candidates"][:2]]
+    assert all(game["explanation"] is None for game in turn["candidates"])
+
+    assert next(parts) == {"event": "ask", "ask": "Action は欲しいですか？"} and "reasons" not in answers.written
+    reason = next(parts)
+    assert reason["event"] == "reason" and reason["appid"] == answer["writing"][0]
+    assert reason["explanation"]["text"] == 'ホラーでは"ありません"。' and "g1" not in answers.written["reasons"]
+    assert not logged(tmp_path) and list(parts) == []  # the other game's answer was empty
+    (log,) = logged(tmp_path)
+    assert set(log["explanations"]) == {reason["appid"]} and log["reply"]["ask"] == "Action は欲しいですか？"
+
+
+def test_a_turn_that_is_left_is_logged_and_the_model_writes_no_more(tmp_path):
+    answers = Answers()
+    parts = streaming(tmp_path, answers).stream(DialogueRequest(state=NO_HORROR))
+    next(parts), next(parts)
+    parts.close()
+    (log,) = logged(tmp_path)
+    assert log["explanations"] == {} and log["reply"] == {"intro": "候補を見つけました。", "ask": None}
+    assert "欲しい" not in answers.written["reply"] and "reasons" not in answers.written
+
+
+def test_what_the_model_does_not_write_is_not_waited_for(tmp_path):
+    # no facts, no reasons; a reply that says no game fits is dropped, and the screen words the question
+    answers = Answers(reply={"intro": "合うゲームが見つかりませんでした。", "ask": "Action は欲しいですか？"})
+    parts = list(streaming(tmp_path, answers).stream(DialogueRequest(state=ChatState())))
+    assert [part["event"] for part in parts] == ["read", "turn"]
+    assert not parts[1]["asking"] and parts[1]["writing"] == [] and parts[1]["response"]["turn"]["reply"] is None
+    # an empty ask: the screen words the question, too
+    parts = list(streaming(tmp_path, Answers(reply={"intro": "x", "ask": ""})).stream(DialogueRequest(state=ChatState())))
+    assert parts[1]["asking"] and parts[2] == {"event": "ask", "ask": None}
+
+
+def test_a_model_that_breaks_off_leaves_what_it_had_written():
+    def stream(messages, schema):
+        yield '{"g0": {"text": "パズルのタグがあります。", "facts": ["f1"]}, "g1": {"text": "パズ'
+        raise OSError("timed out")
+
+    games = [candidate(appid=str(i), evidence=EVIDENCE[:1]) for i in range(2)]
+    assert list(Explainer(None, stream=stream).explain(games)) == ["0"]
+    assert Explainer(None, stream=stream).reply([]) is None
+
+
+@pytest.mark.parametrize("size", [1, 2, 7, 1000])
+def test_written_fields_reads_json_in_pieces_of_any_size(size):
+    answer = {"intro": '「A\\B」{"x": [1, "}"]}\n、です。', "g0": {"text": "a, \"b\": c", "facts": []}, "ask": ""}
+    for text in (json.dumps(answer), json.dumps(answer, ensure_ascii=False, indent=2)):
+        assert dict(written_fields(text[i:i + size] for i in range(0, len(text), size))) == answer
+    assert list(written_fields(["{}"])) == [] and list(written_fields(["no JSON"])) == []
+
+
+def test_the_api_sends_a_turn_as_lines_and_a_missing_parser_as_an_error(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from app.api.main import app, get_dialogue_engine
+
+    app.dependency_overrides[get_dialogue_engine] = lambda: streaming(tmp_path, Answers())
+    try:
+        client = TestClient(app)  # not entered: the app's shutdown closes the real graph
+        body = {"state": NO_HORROR.model_dump(), "dialogue_id": "a"}
+        parts = [json.loads(line) for line in client.post("/dialogue/stream", json=body).text.splitlines()]
+        assert [part["event"] for part in parts] == ["read", "turn", "ask", "reason"]
+        whole = client.post("/dialogue/turn", json=body).json()  # the same turn at once
+        assert whole["turn"]["reply"]["ask"] == parts[2]["ask"]
+        assert whole["turn"]["candidates"][0]["explanation"] == parts[3]["explanation"]
+        whole["turn"]["reply"]["ask"] = whole["turn"]["candidates"][0]["explanation"] = None
+        assert whole == parts[1]["response"]
+        assert client.post("/dialogue/stream", json={"text": "ホラー"}).status_code == 503
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_a_turn_is_closed_when_the_browser_stops_listening():
+    from app.api.main import EventStream
+
+    closed, sent = [], []
+
+    def events():
+        try:
+            for i in range(300):
+                time.sleep(0.01)
+                yield {"event": "reason", "appid": str(i)}
+        finally:
+            closed.append(True)
+
+    async def leave_after_the_second_part():
+        gone = asyncio.Event()
+
+        async def send(message):
+            sent.append(message)
+            if len(sent) == 3:  # the head and two parts
+                gone.set()
+
+        async def receive():
+            await gone.wait()
+            return {"type": "http.disconnect"}
+
+        await EventStream({"event": "turn"}, events())({"type": "http", "asgi": {"spec_version": "2.3"}}, receive, send)
+        return list(closed)
+
+    assert asyncio.run(leave_after_the_second_part()) == [True] and len(sent) < 10
+
+
 def test_engine_without_an_explainer_leaves_the_reason_to_the_screen(tmp_path):
     engine = DialogueEngine(FakeRetriever(), CATALOG, Names(NamesReader(), tag_names_ja=tmp_path / "none.json"),
                             lambda appids: {}, None, mode="tier", log_root=None)
@@ -160,7 +308,7 @@ def test_turn_facts_with_no_game_list_what_could_be_dropped():
     assert lines[-3:] == ["合うゲーム：0件", "「予算」を外すと 100件以上", "「協力プレイ」を外すと 4件"]
 
 
-def test_respond_writes_the_reply_and_the_reasons_with_the_prompt_e4_measured():
+def test_the_reply_and_the_reasons_are_two_calls_the_latter_with_the_prompt_e4_measured():
     from app.api.chat_evidence import PROMPT
 
     def complete(messages, schema):
@@ -169,13 +317,13 @@ def test_respond_writes_the_reply_and_the_reasons_with_the_prompt_e4_measured():
         assert messages[0]["content"] == PROMPT["ja"]
         return {"g0": {"text": "パズルのタグがあります。", "facts": ["f1"]}}
 
-    out = Explainer(complete).respond([candidate(evidence=EVIDENCE[:1])], ["候補のゲーム：1件"])
-    assert out["reply"] == {"intro": "協力プレイのゲームを探しました。", "ask": "マルチプレイは欲しいですか？"}
-    assert out["explanations"]["10"]["text"] == "パズルのタグがあります。"
+    explainer = Explainer(complete)
+    assert explainer.reply(["候補のゲーム：1件"], shown=1) == \
+        {"intro": "協力プレイのゲームを探しました。", "ask": "マルチプレイは欲しいですか？"}
+    assert explainer.explain([candidate(evidence=EVIDENCE[:1])])["10"]["text"] == "パズルのタグがあります。"
     # no question: an empty ask; no games: still a reply; a failed call: nothing, and the screen keeps its templates
-    assert Explainer(FakeComplete({"intro": "x", "ask": ""})).respond([], ["合うゲーム：0件"])["reply"] == \
-        {"intro": "x", "ask": None}
-    assert Explainer(FakeComplete(OSError())).respond([], []) == {"reply": None, "explanations": {}}
+    assert Explainer(FakeComplete({"intro": "x", "ask": ""})).reply(["合うゲーム：0件"]) == {"intro": "x", "ask": None}
+    assert Explainer(FakeComplete(OSError())).reply([]) is None
 
 
 def test_turn_facts_say_what_a_later_message_took_back_turned_round_and_answered():
@@ -245,8 +393,8 @@ def test_says_none_fit_leaves_other_sentences(intro):
 def test_a_reply_saying_no_game_fits_is_dropped_while_games_are_shown():
     complete = FakeComplete({"intro": "承知いたしました。今回は合うゲームが見つかりませんでした。", "ask": "アドベンチャーは欲しいですか？"})
     # games shown: the screen's template says how many; none shown: the reply is right
-    assert Explainer(complete).respond([candidate()], ["候補のゲーム：1000件以上"])["reply"] is None
-    assert Explainer(complete).respond([], ["合うゲーム：0件"])["reply"] == \
+    assert Explainer(complete).reply(["候補のゲーム：1000件以上"], shown=1) is None
+    assert Explainer(complete).reply(["合うゲーム：0件"]) == \
         {"intro": "承知いたしました。今回は合うゲームが見つかりませんでした。", "ask": "アドベンチャーは欲しいですか？"}
     assert Explainer(complete).reply(["候補のゲーム：1000件以上"], "ja", shown=10) is None
 

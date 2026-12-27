@@ -112,6 +112,7 @@
 
 .turnAnchor {
   scroll-margin-top: calc(var(--header-h) + var(--space-4));
+  scroll-margin-bottom: 120px;
 }
 
 .turn {
@@ -121,12 +122,18 @@
   padding-top: var(--space-2);
 }
 
-.pending {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  padding-top: var(--space-2);
-  scroll-margin-bottom: 120px;
+/* a new answer comes in the order it is read: the words, then the games, then the next question */
+.newGames,
+.newQuestion {
+  animation: appear 0.35s ease 0.25s backwards;
+}
+
+.newQuestion {
+  animation-delay: 0.4s;
+}
+
+@keyframes appear {
+  from { opacity: 0; }
 }
 
 .indented {

@@ -33,13 +33,14 @@ after it when the two name a tag ("3D" + "Platformer"). Games and studios ("Port
 """
 
 import hashlib
+import http.client
 import json
 import os
 import re
 import time
 import unicodedata
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -577,6 +578,22 @@ def ollama_complete(messages: list[dict], schema: dict, base_url: str = NLU_BASE
         return json.loads(content)
     except json.JSONDecodeError:
         return {}
+
+
+def ollama_stream(messages: list[dict], schema: dict, base_url: str = NLU_BASE_URL, model: str = NLU_MODEL,
+                  timeout: float = 600, max_tokens: int | None = None) -> Iterator[str]:
+    """The same call as `ollama_complete`, its output in pieces as the model writes it. Closing the iterator ends the
+    call, and the model stops writing."""
+    body = json.dumps({"model": model, "messages": messages, "format": schema, "stream": True, "think": False,
+                       "options": {"temperature": 0, "seed": 0,
+                                   **({"num_predict": max_tokens} if max_tokens else {})}}).encode()
+    request = urllib.request.Request(base_url + "/api/chat", body, {"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            for line in response:
+                yield json.loads(line).get("message", {}).get("content", "")
+    except http.client.HTTPException as error:  # cut off in the middle
+        raise OSError("the model's answer broke off") from error
 
 
 def ollama_embed(texts: list[str], base_url: str = NLU_BASE_URL, model: str = EMBED_MODEL) -> np.ndarray:
