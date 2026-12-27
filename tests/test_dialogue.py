@@ -265,7 +265,7 @@ def test_a_first_message_goes_to_the_parser_and_a_later_one_to_the_context_reade
     assert first["state"]["pending"] == question
     assert first["state"]["recent"] == [{"user": FIRST, "button": None, "asked": question, "read": {
         "include": ["tag:co_op", "tag:horror"], "exclude": [], "anchors": [], "relation": None, "max_price": None,
-        "min_price": None}, "offer": None}]
+        "min_price": None, "dropped": []}, "offer": None}]
     e.turn(DialogueRequest(state=first["state"], text="  一人でやるのもいい  ", lang="en"))
     assert parser.texts == [FIRST]
     call = context.calls[0]
@@ -275,6 +275,18 @@ def test_a_first_message_goes_to_the_parser_and_a_later_one_to_the_context_reade
     for state in (ChatState(pending="tag:action"), ChatState(recent=[{"user": FIRST}])):
         e.turn(DialogueRequest(state=state, text="それで"))
     assert parser.texts == [FIRST] and len(context.calls) == 3
+
+
+def test_the_button_that_drops_the_budget_leaves_a_note_on_the_last_turn(tmp_path):
+    e = engine(FakeParser({FIRST: FakeParse(include=["tag:co_op"], max_price=20.0)}), tmp_path, FakeContext())
+    first = e.turn(DialogueRequest(text=FIRST))["state"]
+    assert first["max_price"] == 20 and first["recent"][-1]["read"]["dropped"] == []
+    after = e.turn(DialogueRequest(state=first, clear_budget=True))["state"]
+    assert after["max_price"] is None and len(after["recent"]) == 1
+    assert after["recent"][0]["read"] == {**first["recent"][0]["read"], "dropped": ["max_price", "min_price"]}
+    assert ChatState(**after).restricted_to({"tag:co_op"}, set()).recent[0].read.dropped == ["max_price", "min_price"]
+    # without a turn there is nothing to note
+    assert e.turn(DialogueRequest(state=ChatState(max_price=5), clear_budget=True))["state"]["recent"] == []
 
 
 def test_a_later_message_without_a_context_reader_raises(tmp_path):
@@ -356,7 +368,8 @@ def test_the_turns_kept_for_the_next_message(tmp_path):
     assert first["recent"] == [RecentTurn(user=FIRST, read={"include": ["tag:co_op"]}, asked="tag:action").model_dump()]
     third = turn(turn(first, answer={"key": "tag:action", "answer": "yes"}), answer={"key": "price:10", "answer": "no"})
     fourth = turn(third, text="それもいいね")
-    assert fourth["recent"] == [RecentTurn(button={"key": "tag:action", "answer": "yes"},
+    assert fourth["recent"] == [first["recent"][0],
+                                RecentTurn(button={"key": "tag:action", "answer": "yes"},
                                            read={"include": ["tag:action"]}, asked="price:10").model_dump(),
                                 RecentTurn(button={"key": "price:10", "answer": "no"}, read={"min_price": 10},
                                            asked="tag:horror").model_dump(),
@@ -416,7 +429,8 @@ def test_the_response_says_what_a_later_message_took_back_turned_round_and_answe
 
 def test_the_log_says_how_the_text_was_read(tmp_path):
     info = {"path": "review", "meaning": "m", "raw": {"q": "unanswered"}, "links": [], "prompt_chars": 1234,
-            "confirm": {"c0": {"wants": "no"}},
+            "confirm": {"c0": {"wants": "no"}}, "tone": "complains", "agreed": "ok",
+            "earlier": {"15で": {"limit": "at_most"}},
             "calls": [{"model": "x", "seconds": 1.0}]}
 
     def reading(state, pending, text):
@@ -432,7 +446,8 @@ def test_the_log_says_how_the_text_was_read(tmp_path):
     assert log[1]["context"] == {"path": "review", "meaning": "m", "raw": {"q": "unanswered"}, "links": [],
                                  "confirm": {"c0": {"wants": "no"}}, "confirm_failed": None,
                                  "reread": None, "misread": None, "objects": None, "sides": None, "address": None,
-                                 "money": None, "limit": None, "amount": None, "about": None,
+                                 "tone": "complains", "agreed": "ok", "money": None, "limit": None, "amount": None, "about": None,
+                                 "earlier": {"15で": {"limit": "at_most"}},
                                  "offer_reply": None, "changes": changes(), "unmatched": ["夜中"], "fallback": None, "prompt_chars": 1234,
                                  "calls": [{"model": "x", "seconds": 1.0}]}
     assert log[2]["context"] is None and "correction" not in log[2]

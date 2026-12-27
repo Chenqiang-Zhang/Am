@@ -14,7 +14,7 @@ set; nothing in app/ reads that variable. Pass it with run_cases.py --env, so th
 import os
 
 from app.api import chat_context
-from app.api.chat_state import MAX_RECENT
+from app.api.chat_state import MAX_KEPT
 
 SWITCHES = sorted(name for name, value in vars(chat_context).items() if name.isupper() and isinstance(value, bool))
 
@@ -38,7 +38,7 @@ print("chat_context switches: " + ", ".join(f"{name}={getattr(chat_context, name
 def build_request(case: dict, names) -> dict:
     """The DialogueRequest fields for the case (lang is the case's: run_cases.py adds it)."""
     recent = [{"user": turn["user"], "button": turn["button"], "read": turn["read"], "asked": turn["asked"]}
-              for turn in case["history"]][-MAX_RECENT:]
+              for turn in case["history"]][-MAX_KEPT:]
     state = {**case["state"], "pending": case["pending_question"], "recent": recent,
              "tentative_relation": bool(case["state"].get("anchors"))}
     return {"state": state, "text": case["message"]}

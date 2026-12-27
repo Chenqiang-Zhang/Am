@@ -6,7 +6,7 @@ from pydantic import ValidationError
 from app.api.chat_state import (
     MAX_ANCHORS,
     MAX_ATTRIBUTES,
-    MAX_RECENT,
+    MAX_KEPT,
     MAX_TURN_TEXT,
     Candidate,
     ChatState,
@@ -227,13 +227,13 @@ def test_a_turn_from_the_browser_is_cleaned_field_by_field():
             RecentTurn.model_validate(broken)
 
 
-def test_the_question_and_the_turns_from_the_browser_keep_what_is_valid_and_the_latest_three():
-    turns = [{"user": f"{n}つ目の話", "read": {"include": ["tag:co_op"]}} for n in range(4)]
+def test_the_question_and_the_turns_from_the_browser_keep_what_is_valid_and_the_latest():
+    turns = [{"user": f"{n}つ目の話", "read": {"include": ["tag:co_op"]}} for n in range(MAX_KEPT + 1)]
     state = ChatState.model_validate({"pending": "tag:horror", "recent": [
         "not a turn", None, turns[0], {"button": {"key": "tag:horror", "answer": "maybe"}}, turns[1], turns[2],
-        {"read": {"relation": "friends"}}, turns[3]]})
-    assert state.pending == "tag:horror" and len(state.recent) == MAX_RECENT
-    assert [turn.user for turn in state.recent] == ["1つ目の話", "2つ目の話", "3つ目の話"]
+        {"read": {"relation": "friends"}}, *turns[3:]]})
+    assert state.pending == "tag:horror" and len(state.recent) == MAX_KEPT
+    assert [turn.user for turn in state.recent] == [turn["user"] for turn in turns[1:]]
     assert ChatState.model_validate({"pending": "DROP TABLE", "recent": "x"}) == ChatState()
 
 

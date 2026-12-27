@@ -206,6 +206,8 @@ def test_the_prompt_is_the_measured_one():
         "ad34e20c8e9a160d9497d575fa9dbbe195cffa6151b31dde47dbabc032655f54"
     assert hashlib.sha256(cc.LIMIT_PROMPT.encode()).hexdigest() == \
         "d2ffc504487830f46ee138ea87a7b6e20d7914098c604c4027595c3132d7fc33"
+    assert hashlib.sha256(cc.TONE_PROMPT.encode()).hexdigest() == \
+        "d589ddd20da42e2374a41d4344d070615684824bba36cf02a39e3239ec99e37c"
 
 
 def test_the_second_look_shows_what_the_user_said_and_only_the_doubtful_conditions():
@@ -743,22 +745,30 @@ def test_the_price_question_on_screen_may_name_the_amount():
 # ---- the reread: the user's own words again, one message at a time ----
 
 def reread(state, message, stances, pending=None, links=(), confirm=None, objects=None, sides=None, to=None,
-           about=None, money=None, limit=None, amount=None, **raw):
+           about=None, money=None, limit=None, amount=None, tone=None, **raw):
     """`read`, with the reread's answers: {message: {label: stance}} ("none" for the rest), whether the message
     objects to the reading ("yes" / "no"; without it, that call fails), and the side it speaks on: {label: side}, or
     {(label, message): side} for one message (that call fails for the rest); `to`: whom it speaks to while a question
-    is on the screen, `about`: what it is about, `money`: which way it leans on money, `limit`: which limit its amount
-    is, `amount`: what it says of that amount (without them, those calls fail). Also gives what was asked of the
-    reread: [(message, labels)]."""
+    is on the screen, `about`: what it is about, `money`: which way it leans on money ({message: way} for an earlier one
+    as well), `limit`: which limit its amount is, `amount`: what it says of that amount, `tone`: whether it complains
+    about the budget (all three can be {message: ...} as well; without them, those calls fail). Also gives what was asked of
+    the reread: [(message, labels)]."""
     review = {"meaning": "", "mentions": [], "relation": None, "max_price": None, "min_price": None, "currency": None,
               **({"q": "unanswered"} if pending else {}), **raw}
     asked = []
     addressed.clear()
     leaning.clear()
     limits.clear()
+    tones.clear()
+    topics.clear()
+    amounts.clear()
+    reviews.clear()
 
     def complete(messages, schema):
+        said = messages[1]["content"].rsplit("「", 1)[1][:-1] if "「" in messages[1]["content"] else ""
+        of = lambda given: given.get(said) if isinstance(given, dict) else given  # noqa: E731
         if "meaning" in schema["properties"]:
+            reviews.append(messages[1]["content"])
             return review
         if messages[0]["content"] == cc.OBJECTION_PROMPT:
             return {"objects": objects} if objects else {}
@@ -766,15 +776,21 @@ def reread(state, message, stances, pending=None, links=(), confirm=None, object
             addressed.append(messages[1]["content"])
             return {"to": to} if to else {}
         if messages[0]["content"] == cc.TOPIC_PROMPT:
+            topics.append(messages[1]["content"])
             return {"about": about} if about else {}
         if messages[0]["content"] == cc.MONEY_PROMPT:
-            leaning.append((messages[1]["content"], schema["properties"]["money"]["enum"]))
-            return {"money": money} if money else {}
+            name, = schema["properties"]
+            leaning.append((messages[1]["content"], schema["properties"][name]["enum"]))
+            return {name: of(money)} if of(money) else {}
+        if messages[0]["content"] == cc.TONE_PROMPT:
+            tones.append(messages[1]["content"])
+            return {"tone": of(tone)} if of(tone) else {}
         if messages[0]["content"] == cc.LIMIT_PROMPT:
             limits.append(messages[1]["content"])
-            return {"limit": limit} if limit else {}
+            return {"limit": of(limit)} if of(limit) else {}
         if messages[0]["content"] == cc.AMOUNT_PROMPT:
-            return {"amount": amount} if amount else {}
+            amounts.append(messages[1]["content"])
+            return {"amount": of(amount)} if of(amount) else {}
         if messages[0]["content"] == cc.SIDE_PROMPT:
             thing, said = (line.split("「", 1)[1][:-1] for line in messages[1]["content"].split("\n"))
             side = (sides or {}).get((thing, said), (sides or {}).get(thing))
@@ -793,6 +809,10 @@ def reread(state, message, stances, pending=None, links=(), confirm=None, object
 addressed: list[str] = []  # what the last `reread` asked with ADDRESS_PROMPT
 leaning: list[tuple[str, list[str]]] = []  # and with MONEY_PROMPT, with the choices it gave
 limits: list[str] = []  # and with LIMIT_PROMPT
+tones: list[str] = []  # and with TONE_PROMPT
+topics: list[str] = []  # and with TOPIC_PROMPT
+amounts: list[str] = []  # and with AMOUNT_PROMPT
+reviews: list[str] = []  # and with REVIEW_PROMPT
 
 
 MISREAD = ChatState(include=["tag:horror", "tag:puzzle"], recent=[
@@ -1505,3 +1525,598 @@ def test_a_first_message_can_name_the_least_to_pay():
         raise OSError
     assert cc.with_limit("10ドル以上のRPG", parsed, down) == parsed
     assert apply_update(ChatState(), TurnUpdate(min_price=10)).min_price == 10
+
+
+# ---- a complaint about the budget ----
+
+PRICE_QUESTIONS = ["price:20", "price:10", "price:5", "price:0"]
+NOT_ASKED_FOR = "10ドル以下なんて頼んだっけ？"
+
+
+def limited(first, second=None, button=False, asked="price:5", read_first=None, **price):
+    """A budget that the first message set or, with a second one or a button, the answer to a question about it."""
+    (kind, amount), = price.items()
+    key = f"price:{amount:g}"
+    turns = [turn(first, {"include": ["tag:puzzle"], **(read_first or {})}, asked=key)]
+    if button:
+        turns.append(turn(None, {kind: amount}, {"key": key, "answer": "yes" if kind == "max_price" else "no"}, asked=asked))
+    elif second:
+        turns.append(turn(second, {kind: amount}, {"key": key, "answer": "yes" if kind == "max_price" else "no"}, asked=asked))
+    else:
+        turns = [turn(first, {"include": ["tag:puzzle"], kind: amount}, asked=asked)]
+    return ChatState(include=["tag:puzzle"], asked=list(dict.fromkeys([key, asked])), recent=turns, **price)
+
+
+def complain(state, message, stances=None, pending="price:5", money=None, **given):
+    """With "うーん、どうだろう" and other words that were no yes to a budget question read as such."""
+    ways = {**NO_YES, **money} if isinstance(money, dict) else {**NO_YES, message: money}
+    return reread(state, message, stances or {}, pending=pending, money=ways,
+                  **{"tone": "complains", "about": "q" if pending.startswith("price:") else "c1", **given})[0]
+
+
+NO_YES = {"うーん、どうだろう": "other", "うーん": "other", "寒いな今日": "other"}
+
+
+def test_a_limit_nobody_asked_for_goes_when_the_user_complains():
+    # "うーん、どうだろう" to "$10 or less?" was taken for a yes; a complaint reads as a wish for either side
+    state = limited("のんびりできるパズル", "うーん、どうだろう", max_price=10)
+    for money in ("less", "more", "any", "ok", "other", None):
+        for q in ("yes", "no", "either", "unanswered"):
+            reading = complain(state, NOT_ASKED_FOR, q=q, q_words=NOT_ASKED_FOR if q != "unanswered" else "", max_price=10,
+                               money=money)
+            assert budget(reading) == (None, None) and reading.changes["cleared"] and reading.answered is None
+    # neither does another budget question follow it
+    assert reading.state.asked == ["price:10", "price:5", "price:20", "price:0"]
+    assert tones == [f"ユーザの前の発言: 「うーん、どうだろう」\nシステムがいま持っている条件: 予算: $10 以下\n"
+                     f"システムの質問: 「予算は $5 以下でいいですか？」\nユーザの最新の発言: 「{NOT_ASKED_FOR}」"]
+    # the amounts of the limit and of the question are no new ones, and its words take nothing else back
+    for amount in (10, 5):
+        assert budget(complain(state, NOT_ASKED_FOR, max_price=amount, amount="at_most")) == (None, None)
+        assert budget(complain(state, NOT_ASKED_FOR, max_price=amount * 150, currency="JPY", amount="at_most")) == (None, None)
+    message = "10ドル以下なんて頼んでないし、頭使うのはもういいや"
+    reading = complain(state, message, c0="drop", confirm={"c0": looks(withdraw="頭使うのはもういいや")})
+    assert budget(reading) == (None, None) and reading.state.include == []
+    # with a question about a tag on screen, also when the review makes nothing of the message
+    state = limited("のんびりできるパズル", "うーん、どうだろう", asked="tag:cute", max_price=10)
+    for raw in ({}, {"c1": "drop"}, {"max_price": 10}):
+        reading = complain(state, NOT_ASKED_FOR, pending="tag:cute", **raw)
+        assert budget(reading) == (None, None) and reading.answered is None
+        assert set(PRICE_QUESTIONS) <= set(reading.state.asked)
+
+
+def test_a_number_that_is_no_amount_asks_for_no_limit():
+    message = "5人って言ったの、人数だよ"
+    first = "5人でできるパズル"
+    for limit, after in (("none", None), ("at_most", 5), (None, 5)):  # a call that fails changes nothing
+        assert budget(complain(limited(first, asked="tag:cute", max_price=5), message, pending="tag:cute", limit={first: limit})) \
+            == (after, None)
+        assert limits == [f"発言: 「{first}」"]
+    assert budget(complain(limited("5ドルでできるパズル", asked="tag:cute", max_price=5), message, pending="tag:cute")) == (5, None)
+    assert limits == []
+
+
+def test_a_number_without_a_currency_can_be_the_users_own_limit():
+    # "15で" to "$20 or less?"; "3000以下のパズル"
+    message, answer = "15までって言ったじゃん、高いの出さないで", "15で"
+    state = limited("パズル", asked="tag:cute", max_price=15)
+    state = later(state, turn(answer, {"max_price": 15}, {"key": "price:20", "answer": "yes"}, asked="tag:cute"), since=1)
+    for first in (state, *(limited(text, asked="tag:cute", max_price=20) for text in ("3000以下のパズル", "puzzle under 20"))):
+        for money in ("less", "more", "other"):
+            reading = complain(first, message if first is state else "予算はもう言ったよね", pending="tag:cute", money=money, limit="at_most")
+            assert budget(reading) == (first.max_price, None)
+    # amounts in words need no such look
+    for text in ("千円以下のパズル", "ワンコインのパズル"):
+        assert budget(complain(limited(text, asked="tag:cute", max_price=5), "予算もう言ったよね", pending="tag:cute", money="other")) == (5, None)
+        assert limits == []
+
+
+def test_a_limit_the_user_asked_for_stays_whatever_the_complaint():
+    dear = "誰が3000円も出すって言った？"
+    for first, stances in (("10ドル以下のパズル", {}), ("安めのパズル", CHEAP)):
+        for money in ("less", "more", "any", None):
+            reading = complain(limited(first, max_price=10), dear, stances, money=money, c1="drop", max_price=3000,
+                               currency="JPY", amount="too_much", confirm={"c1": looks(withdraw=dear)})
+            assert budget(reading) == (10, None) and reading.answered is None
+        # the lower question is not answered by a complaint either
+        reading = complain(limited(first, max_price=10), "予算もう言ったよね？", stances, q="yes", q_words="言ったよね", money="ok")
+        assert budget(reading) == (10, None)
+        reading = complain(limited(first, asked="tag:cute", max_price=10), "予算もう言ったよね？", stances, pending="tag:cute",
+                           c1="drop", confirm={"c1": looks(withdraw="予算もう言ったよね")})
+        assert budget(reading) == (10, None)
+    # the message that set a higher limit does not ask for this one: back to that
+    state = limited("20ドル以下のパズル", "うーん、どうだろう", read_first={"max_price": 20}, max_price=10)
+    assert budget(complain(state, NOT_ASKED_FOR)) == (20, None)
+    state = limited("5ドル以下のパズル", "うーん、どうだろう", read_first={"max_price": 5}, max_price=10)
+    assert budget(complain(state, NOT_ASKED_FOR)) == (None, None)
+
+
+def test_a_complaint_can_name_another_limit():
+    message = "15ドルまでって言ったじゃん"
+    for first, amount, after in (("のんびりできるパズル", "at_most", 15), ("のんびりできるパズル", "can_pay", None),
+                                 ("10ドル以下のパズル", "at_most", 15), ("10ドル以下のパズル", "can_pay", 15),
+                                 ("10ドル以下のパズル", "too_much", 10), ("10ドル以下のパズル", None, 10)):
+        reading = complain(limited(first, "うーん", max_price=10) if first[0] == "の" else limited(first, max_price=10), message,
+                           max_price=15, amount=amount, money="more")
+        assert budget(reading) == (after, None), (first, amount)
+    reading = complain(limited("10ドル以下のパズル", max_price=10), "2000円までって言ったじゃん", max_price=2000, currency="JPY",
+                       amount="at_most")
+    assert budget(reading) == (13.33, None)
+    # with a question about a tag that the message answers as well
+    reading = complain(limited("10ドル以下のパズル", max_price=10, asked="tag:cute"), "うん。あと15ドルまでって言ったよね", max_price=15,
+                       pending="tag:cute", q="yes", q_words="うん", amount="at_most", money="more")
+    assert budget(reading) == (15, None) and "tag:cute" in reading.state.include
+    # of two amounts, the one that is meant is named
+    for text, amount, currency, name in (("10ドルじゃなくて20ドルまでって言ったじゃん", 20, "USD", "20ドル"),
+                                         ("1500円じゃなくて3000円までって言ったじゃん", 3000, "JPY", "3000円")):
+        for first in ("10ドル以下のパズル", "のんびりできるパズル"):
+            state = limited(first, *(["うーん"] if first[0] == "の" else []), max_price=10)
+            assert budget(complain(state, "20ドルまでって言ったじゃん", max_price=20, amount="at_most")) == (20, None)
+            assert amounts == ["発言: 「20ドルまでって言ったじゃん」"]
+            assert budget(complain(state, text, max_price=amount, currency=currency, amount="at_most")) == (20, None)
+            assert amounts == [f"発言: 「{text}」\n金額: {name}"]
+    # the review converts yen badly by itself
+    reading = complain(limited("10ドル以下のパズル", max_price=10), "2000円までって言ったじゃん", max_price=18, amount="at_most")
+    assert budget(reading) == (13.33, None)
+
+
+def test_a_limit_the_user_agreed_to_goes_unless_dear_games_are_the_complaint():
+    yes = "うん、それで"
+    for given in (dict(button=True), dict(second=yes)):
+        def said(message, money, **raw):
+            state = limited("のんびりできるパズル", asked="tag:cute", max_price=10, **given)
+            ways = [budget(complain(state, message, pending="tag:cute", money={message: money, yes: way}, **raw))
+                    for way in ("ok", "less")]
+            assert ways[0] == ways[1]
+            return ways[0]
+
+        assert said("高いのばっかりじゃん", "less") == (10, None)
+        assert said("安いのがいいなんて言ってない", "more", c1="drop") == (None, None)
+        assert said("いつ予算の話した？", "other") == (None, None)
+        # the amounts: what is said of the one that is set, and of a higher one
+        assert said("10ドルまでって言ったよね？", "other", amount="at_most") == (10, None)
+        assert said("10ドルまでなんて言ってないよ", "other", amount="too_much") == (None, None)
+        assert said("誰が2000円も出すって言った？", "more", max_price=2000, currency="JPY", amount="too_much") == (10, None)
+        assert said("5ドルじゃ何も買えないよね？", "more", max_price=5, amount="too_much") == (None, None)
+        assert said("500円じゃ何も買えないよね？", "more", max_price=500, currency="JPY", amount="too_much") == (None, None)
+        assert said("1500円までなんて言ってないよ", "other", max_price=1500, currency="JPY", amount="too_much") == (None, None)
+    # a yes that says nothing of money when it is asked about alone was none
+    state = limited("のんびりできるパズル", "うーん、どうだろう", asked="tag:cute", max_price=10)
+    for way, after in (("other", None), ("more", None), (None, 10)):  # a call that fails changes nothing
+        reading = complain(state, "高いのばっかりじゃん", pending="tag:cute", money={"高いのばっかりじゃん": "less", "うーん、どうだろう": way})
+        assert budget(reading) == (after, None)
+    # nor were words that the review took the budget from, with another question on screen
+    other = state.model_copy(update={"recent": [state.recent[0], state.recent[1].model_copy(update={"button": None})]})
+    reading = complain(other, "高いのばっかりじゃん", pending="tag:cute", money={"高いのばっかりじゃん": "less", "うーん、どうだろう": "ok"})
+    assert budget(reading) == (None, None)
+    complain(state, "高いのばっかりじゃん", pending="tag:cute", money="less")
+    assert leaning[-1][0] == "ユーザの前の発言: 「のんびりできるパズル」\nシステムの質問: 「予算は $10 以下でいいですか？」\n" \
+                             "ユーザの最新の発言: 「うーん、どうだろう」"
+
+
+def test_a_complaint_to_the_budget_question_hides_no_cheap_game():
+    message = "なんで安いのに絞るの？"
+    for to in ("reading", "other", None):
+        reading = complain(asked_budget("パズル"), message, pending="price:10", q="no", q_words=message, money="more", to=to)
+        assert budget(reading) == (None, None) and reading.answered is None
+    # and its words take no other condition back
+    reading = complain(asked_budget("パズル"), message, pending="price:10", q="no", q_words=message, c0="drop", money="more", to="other",
+                       confirm={"c0": looks(withdraw=message)})
+    assert budget(reading) == (None, None) and reading.state.include == ["tag:puzzle"]
+    # words that speak to the question are its answer
+    for to in ("question", "both"):
+        reading = complain(asked_budget("パズル"), message, pending="price:10", q="no", q_words=message, money="more", to=to)
+        assert budget(reading) == (None, 10)
+    assert (len(leaning), len(topics)) == (1, 1)  # asked once, for both steps
+    # not caring about the price is no answer that needs the question again
+    reading = complain(asked_budget("パズル"), message, pending="price:10", q="either", q_words=message, money="any", to="question")
+    assert budget(reading) == (None, None) and set(PRICE_QUESTIONS) <= set(reading.state.asked)
+    # an earlier wish for cheap games agrees to no amount: "そこまで安いのに絞れとは言ってないよ"
+    for q in ("no", "unanswered"):
+        reading = complain(asked_budget(), message, CHEAP, pending="price:10", q=q, q_words=message if q == "no" else "", money="more",
+                           to="reading")
+        assert budget(reading) == (None, None) and reading.answered is None
+    # with "安いのって何回言わせるの" it is as without a complaint
+    assert budget(complain(asked_budget("パズル"), message, pending="price:10", q="no", q_words=message, money="less")) == (10, None)
+    # a yes needs no such look, and another amount is read as one
+    complain(asked_budget("パズル"), "うん", pending="price:10", q="yes", q_words="うん", money="ok")
+    assert tones == []
+    reading = complain(asked_budget("パズル"), "15ドルまで出すって言ったじゃん", pending="price:10", max_price=15, limit="at_most", money="more")
+    assert budget(reading) == (15, None)
+
+
+def test_a_lower_limit_nobody_asked_for_goes_on_a_complaint():
+    message = "高いのがいいなんて言ってない"
+    for pending in ("price:20", "tag:cute"):
+        state = limited("のんびりできるパズル", "寒いな今日", asked=pending, min_price=10)
+        reading = complain(state, message, pending=pending, money="less", **({"q": "no", "q_words": message} if pending[0] == "p" else {}))
+        assert budget(reading) == (None, None)
+        reading = complain(state, message, pending=pending, money="more")
+        assert budget(reading) == (None, None)
+        # unless the user's own words rule cheap games out
+        first = "安物じゃないパズル"
+        reading = complain(limited(first, asked=pending, min_price=10), message, {first: {"安いゲーム": "avoid"}}, pending=pending, money="more")
+        assert budget(reading) == (None, 10)
+    # an earlier wish for cheap ones speaks against it
+    state = limited("安めのパズル", "寒いな今日", asked="price:20", min_price=10)
+    assert budget(complain(state, message, CHEAP, pending="price:20", money="more")) == (None, None)
+    assert budget(complain(state, "なんで高いのばっかり出てくるの", CHEAP, pending="tag:cute", money="less")) == (10, None)
+    # a no to free games is no limit to complain about
+    state = limited("のんびりできるパズル", button=True, asked="tag:cute", min_price=0)
+    assert budget(complain(state, message, pending="tag:cute", money="less")) == (None, 0) and tones == []
+
+
+def test_a_lower_limit_the_user_chose_stays_when_cheap_games_are_the_complaint():
+    message, no = "なんで安いのばっかり出すの", "もっと出せるよ"
+    for given in (dict(button=True), dict(second=no)):
+        for pending in ("price:20", "tag:cute"):
+            state = limited("のんびりできるパズル", asked=pending, min_price=10, **given)
+            for money, after in (("more", 10), ("less", None), ("any", None), ("other", None)):
+                reading = complain(state, message, pending=pending, money={message: money, no: "more"})
+                assert budget(reading) == (None, after), (given, pending, money)
+    # a no that leans to no dearer games was none, and a call that fails removes nothing
+    for way, after in (("other", None), ("less", None), (None, 10)):
+        assert budget(complain(state, message, pending="tag:cute", money={message: "more", no: way})) == (None, after)
+
+
+def test_a_limit_the_user_took_back_is_not_their_own():
+    never_mind, message = "やっぱり値段は気にしない", "値段は気にしないって言ったよね？"
+    tone = {never_mind: "changes", message: "complains", "ふーん": "other"}
+    given = dict(pending="tag:cute", c1="drop", confirm={"c1": looks(withdraw=message)}, tone=tone)
+    for first, stances in (("10ドル以下のパズル", {}), ("安めのパズル", CHEAP)):
+        state = limited(first, asked="tag:horror", max_price=10)
+        for money, after in (("any", None), ("more", None), ("less", 10)):
+            assert budget(complain(later(state, turn(never_mind), turn("ふーん")), message, stances, money=money, **given)) == (after, None)
+            assert budget(complain(later(state, turn("ふーん")), message, stances, money=money, **given)) == (10, None)
+    assert tones[1] == "ユーザの前の発言: 「安めのパズル」\nシステムがいま持っている条件: 予算: $10 以下\nユーザの最新の発言: 「ふーん」" \
+        if len(tones) > 1 else money == "less"
+    # that is enough, also when the review leaves the limit alone
+    state = later(limited("10ドル以下のパズル", asked="tag:horror", max_price=10), turn(never_mind))
+    assert budget(complain(state, message, money="any", pending="tag:cute", tone=tone)) == (None, None)
+    # nor do the words that set it, though they change the user's mind, or a wish for cheap games after them
+    for turns, stances in (([turn("やっぱり10ドル以下で", {"max_price": 10})], {}),
+                           ([turn(never_mind), turn("やっぱり安めがいい")], {**CHEAP, "やっぱり安めがいい": {"安いゲーム": "want"}})):
+        state = later(limited("安めのパズル", asked="tag:horror", max_price=10), *turns)
+        reading = complain(state, message, stances, money="any", pending="tag:cute",
+                           tone={**tone, "やっぱり10ドル以下で": "changes", "やっぱり安めがいい": "changes"})
+        assert budget(reading) == (10, None)
+    # words before the limit do not take it back
+    state = later(limited("パズル", asked="tag:horror", max_price=10), turn(never_mind), turn("10ドル以下で", {"max_price": 10}), since=1)
+    assert budget(complain(state, message, money="any", **given)) == (10, None)
+
+
+def test_a_wish_for_cheap_games_asks_for_no_amount():
+    state = limited("安めのパズル", "うーん、どうだろう", max_price=5, asked="tag:cute")
+    for message, raw, money, after in (("5ドル以下なんて頼んだっけ？", {"max_price": 5}, "more", None),
+                                       ("5ドル以下なんて頼んだっけ？", {"max_price": 5}, "other", None),
+                                       ("5ドル以下って言ったよね？", {"max_price": 5}, "less", 5),
+                                       ("予算もう言ったよね？", {}, "more", 5)):
+        assert budget(complain(state, message, CHEAP, pending="tag:cute", money=money, **raw)) == (after, None), (message, money)
+
+
+def test_the_limit_before_one_nobody_asked_for_comes_back():
+    misread = turn("うーん、どうだろう", {"max_price": 10}, {"key": "price:10", "answer": "yes"}, asked="tag:cute")
+    never_mind = "やっぱり値段は気にしない"
+    lower, pressed = turn("やっぱり20ドル以下で", {"max_price": 20}), turn(None, {"max_price": 20}, {"key": "price:20", "answer": "yes"})
+    dear = limited("30ドル以下のパズル", max_price=30)
+    tone = {NOT_ASKED_FOR: "complains", never_mind: "changes", "ふーん": "other"}
+    for turns, after in (([], 30), ([lower], 20), ([pressed], 20), ([turn("ふーん")], 30), ([turn(never_mind)], None),
+                         ([turn(never_mind), lower], 20), ([lower, turn(never_mind)], None),
+                         ([turn("5ドル以下で", {"max_price": 5})], None)):
+        for pending in ("price:5", "tag:cute"):
+            reading = complain(later(dear, *turns, misread, max_price=10), NOT_ASKED_FOR, pending=pending, tone=tone, max_price=10)
+            assert budget(reading) == (after, None), (len(turns), after)
+            # the message does not say that amount
+            assert reading.changes["cleared"] == ["max_price"] and reading.changes["max_price"] is None
+            assert reading.read.max_price is None and reading.answered is None
+    # two that nobody asked for
+    twice = later(limited("パズル", "うーん", asked="price:10", max_price=20), misread, max_price=10)
+    assert budget(complain(twice, NOT_ASKED_FOR, pending="tag:cute", tone=tone, max_price=10)) == (None, None)
+    # buttons say nothing of taking it back
+    assert budget(complain(later(dear, ACTION, misread, max_price=10), NOT_ASKED_FOR, pending="tag:cute", tone=tone, max_price=10)) \
+        == (30, None)
+    assert all("None" not in text for text in tones)
+    # beside a lower limit, and one that goes with it
+    state = later(dear, turn("5ドルより上", {"min_price": 5}), misread, max_price=10, min_price=5)
+    assert budget(complain(state, NOT_ASKED_FOR, pending="tag:cute", tone=tone, about="c1", max_price=10)) == (30, 5)
+    state = later(dear, turn("寒いな今日", {"min_price": 35}), misread, max_price=10, min_price=35)
+    assert budget(complain(state, NOT_ASKED_FOR, pending="price:5", tone=tone, max_price=10)) == (30, None)
+    # not below a lower limit
+    state = later(dear, turn("35ドルより上", {"min_price": 35}), misread, max_price=10, min_price=35)
+    assert budget(complain(state, NOT_ASKED_FOR, pending="tag:cute", tone=tone, about="c1", max_price=10)) == (None, 35)
+    # one that the user agreed to stays, not the higher one before it
+    state = later(dear, turn(None, {"max_price": 10}, {"key": "price:10", "answer": "yes"}, asked="tag:cute"), max_price=10)
+    assert budget(complain(state, "高いのばっかりじゃん", pending="tag:cute", money="less")) == (10, None)
+
+
+def test_a_complaint_about_something_else_leaves_the_budget():
+    message = "怖いの無理なんだってば"
+    state = limited("のんびりできるパズル", "うーん、どうだろう", max_price=10)
+    for about, money in (("c0", "other"), ("c0", None), ("none", "more"), (None, "other")):
+        assert budget(complain(state, message, about=about, money=money)) == (10, None), (about, money)
+        assert len(topics) == 1  # asked once, for all steps
+    assert budget(complain(state, message, about="c0", money="any")) == (None, None)  # its words are about money
+    state = limited("のんびりできるパズル", "うーん、どうだろう", asked="tag:cute", max_price=10)
+    assert budget(complain(state, message, pending="tag:cute", about="none", money="other")) == (10, None)
+    assert budget(complain(state, message, pending="tag:cute", about="none", money="more")) == (None, None)
+    # not asked when no budget is in play, or when the message changes something else or answers the question
+    complain(asked_budget("パズル", amount=10), message, pending="tag:cute")
+    assert tones == []
+    for raw in ({"c0": "drop"}, {"q": "want", "q_words": message}, {"links": [link(message, ["tag:horror"], "exclude")]}):
+        complain(state, message, pending="tag:cute", **raw)
+        assert tones == [], raw
+
+
+def test_a_change_of_mind_about_the_budget_is_no_complaint():
+    message = "やっぱりお金は気にしない"
+    for tone in ("changes", "other", None):
+        reading = complain(limited("10ドル以下のパズル", max_price=10), message, tone=tone, c1="drop", q="either", q_words=message,
+                           money="any", confirm={"c1": looks(withdraw=message)})
+        assert budget(reading) == (None, None) and reading.state.asked == ["price:10", "price:5"]
+    # nor a protest about how the system took it: whom it speaks to is asked only when the tone does not say
+    for tone, to_ask in (("changes", 0), ("other", 1)):
+        complain(limited("10ドル以下のパズル", max_price=10), "逆だわ、高くてもいい", tone=tone, c1="drop", q="no", q_words="逆だわ",
+                 money="more", confirm={"c1": looks(withdraw="逆だわ")})
+        assert len(addressed) == to_ask
+
+
+def test_a_yes_to_a_lower_budget_does_not_lift_the_limit():
+    # "むしろ" sounds like a wish for dearer games, and the review heard the yes
+    message = "あ、そのくらいだとむしろ助かる！"
+    reading, _ = reread(limited("20ドル以下のパズル", asked="price:10", max_price=20), message, {}, pending="price:10", q="yes",
+                        q_words=message, c1="drop", max_price=10, money="more", tone="other", to="question",
+                        confirm={"c1": looks(withdraw="むしろ")})
+    assert budget(reading) == (10, None) and reading.answered.answer == "yes"
+    # without the yes the user can pay more
+    reading, _ = reread(limited("20ドル以下のパズル", asked="price:10", max_price=20), "もっと出せる", {}, pending="price:10",
+                        c1="drop", money="more", about="q", tone="other")
+    assert budget(reading) == (None, None)
+
+
+def later(state, *turns, since=0, **changes):
+    """The state after more turns, with the turns from `since` on."""
+    state = state.model_dump()
+    return ChatState(**{**state, **changes, "recent": [*state["recent"], *turns][since:]})
+
+
+ACTION = turn(None, {"include": ["tag:horror"]}, {"key": "tag:horror", "answer": "yes"}, asked="tag:cute")
+
+
+def test_where_the_budget_came_from_is_looked_for_in_all_the_turns_that_are_kept():
+    dear, yes = "高いのばっかりじゃん、予算どこいった", "うん、それで"
+    given = dict(pending="tag:cute", c1="drop", confirm={"c1": looks(withdraw=dear)})
+    for n in (1, 3, 5):
+        for state in (limited("10ドル以下のパズル", asked="tag:horror", max_price=10),
+                      limited("のんびりできるパズル", button=True, asked="tag:horror", max_price=10),
+                      limited("のんびりできるパズル", yes, asked="tag:horror", max_price=10)):
+            assert budget(complain(later(state, *[ACTION] * n), dear, money={dear: "less", yes: "ok"}, **given)) == (10, None)
+        reading = complain(later(limited("安めのパズル", asked="tag:horror", max_price=10), turn("ふーん"), *[ACTION] * n), dear, CHEAP,
+                           money="more", **given)
+        assert budget(reading) == (10, None)
+        state = later(limited("のんびりできるパズル", "うーん、どうだろう", asked="tag:horror", max_price=10), *[ACTION] * n)
+        assert budget(complain(state, NOT_ASKED_FOR, pending="tag:cute")) == (None, None)
+        # the LLM sees the last three turns, as ever
+        for text in (*tones, *reviews):
+            assert ("どうだろう" in text) == (n < 3) and "のんびり" not in text or n == 1
+    # a turn that is gone tells nothing of who asked for it: the message is read as before
+    state = limited("10ドル以下のパズル", asked="tag:horror", max_price=10)
+    state = later(state, *[ACTION] * 3, since=1)
+    for money in ("less", "other", None):
+        assert budget(complain(state, dear, pending="tag:cute", money=money)) == (10, None)
+    state = limited("安物じゃないパズル", asked="tag:horror", min_price=10)
+    state = later(state, *[ACTION] * 3, since=1)
+    for money in ("more", "other"):
+        assert budget(complain(state, "安いのは嫌って言ったよね", pending="tag:cute", money=money)) == (None, 10)
+    # the latest turn that set it counts
+    state = later(limited("のんびりできるパズル", "うーん、どうだろう", asked="price:10", max_price=10),
+                  turn(None, {"max_price": 10}, {"key": "price:10", "answer": "yes"}, asked="tag:cute"))
+    assert budget(complain(state, dear, money="less", **given)) == (10, None)
+
+
+def test_a_call_that_fails_removes_no_limit():
+    state = limited("安いパズルがいい", asked="tag:cute", max_price=10)
+    for state in (state, later(limited("安いパズルがいい", asked="tag:cute", max_price=10), turn("ふーん")),
+                  limited("ふーん", "安いパズルがいい", asked="tag:cute", max_price=10)):
+        reading = complain(state, "高いのは嫌だって言ったよね", {"安いパズルがいい": {"安いゲーム": None}}, pending="tag:cute", money="other")
+        assert budget(reading) == (10, None)
+
+
+def test_a_complaint_reads_only_the_amounts_it_writes():
+    for raw in (dict(max_price=0, min_price=0, currency="JPY"), dict(max_price=5)):  # the review makes some up
+        reading = complain(limited("20ドル以下のパズル", max_price=20, asked="tag:cute"), "高いのは嫌だって言ったじゃん", pending="tag:cute",
+                           amount="at_most", money="less", **raw)
+        assert budget(reading) == (20, None)
+    # yen as the message has them, whatever the review made of them
+    for amount, currency in ((6.7, "JPY"), (580, "JPY"), (1000, None), (1000, "JPY")):
+        reading = complain(limited("1000円以下のパズル", max_price=6.67), "1000円までって言ったじゃん", amount="at_most", money="less",
+                           max_price=amount, currency=currency)
+        assert budget(reading) == (6.67, None)
+    reading = complain(limited("のんびりできるパズル", button=True, max_price=10), "誰が3000円も出すって言った？", money="more",
+                       amount="too_much", max_price=20, currency="JPY")
+    assert budget(reading) == (10, None)
+    # other ways to write the user's own limit
+    for first in ("10$以下のパズル", "puzzle, 1500 yen or less", "puzzle under ¥1500", "10 USD max, puzzle"):
+        assert budget(complain(limited(first, max_price=10), "予算はもう言ったよね", money="other")) == (10, None), first
+
+
+def test_a_complaint_about_the_lower_budget_hides_no_cheap_game():
+    message = "5ドルじゃ何も買えないって言ってるじゃん"
+    reading = complain(limited("10ドル以下のパズル", max_price=10), message, q="no", q_words=message, max_price=5, amount="too_much",
+                       money="more", to="question")
+    assert budget(reading) == (10, None)
+    message = "安すぎて何も買えないって言ってるじゃん"
+    reading = complain(limited("10ドル以下のパズル", max_price=10), message, q="no", q_words=message, money="more", to="question")
+    assert budget(reading) == (10, None) and addressed == []
+
+
+def test_an_answer_about_a_tag_stands_beside_a_complaint_about_the_budget():
+    message = f"どっちでもいい。{NOT_ASKED_FOR}"
+    reading = complain(limited("のんびりできるパズル", "うーん、どうだろう", max_price=10, asked="tag:cute"), message, pending="tag:cute",
+                       q="either", q_words="どっちでもいい", max_price=10)
+    assert budget(reading) == (None, None) and reading.answered.answer == "no_preference"
+    # and a yes to a tag does not keep a limit that the user would go above
+    message = "うん、もっと出せるよ"
+    reading = complain(limited("10ドル以下のパズル", max_price=10, asked="tag:cute"), message, pending="tag:cute", q="yes", q_words="うん",
+                       c1="drop", money="more", tone="changes", confirm={"c1": looks(withdraw=message)})
+    assert budget(reading) == (None, None) and "tag:cute" in reading.state.include
+
+
+def test_an_amount_named_before_is_not_the_complaints():
+    # the review takes the amount over from the conversation: "10ドル以下なんて頼んだっけ？" came back as 30, "15ドルまで" as 20
+    misread = turn("うーん、どうだろう", {"max_price": 10}, {"key": "price:10", "answer": "yes"}, asked="tag:cute")
+    state = later(limited("30ドル以下のパズル", max_price=30), turn("やっぱり20ドル以下で", {"max_price": 20}), misread, max_price=10)
+    cheap = {"30ドル以下のパズル": {"安いゲーム": "want"}, "やっぱり20ドル以下で": {"安いゲーム": "want"}}
+    for money in ("less", "more"):
+        reading = complain(state, NOT_ASKED_FOR, cheap, pending="tag:cute", max_price=30, amount="at_most", money=money)
+        assert budget(reading) == (20, None)
+    state = limited("のんびりできるパズル", button=True, max_price=10)
+    for message, raw, after in (("15ドルまでって言ったじゃん", dict(max_price=20), 15), ("15ドルまでって言ったじゃん", dict(max_price=15), 15),
+                                ("15.50ドルまでって言ったじゃん", dict(max_price=20), 15.5),
+                                ("予算1,500円までって言ったじゃん", dict(max_price=1500, currency="JPY"), 10),
+                                ("1,800円までって言ったじゃん", dict(max_price=30), 12),
+                                ("5人で15って言ったじゃん", dict(max_price=20), None), ("20って書いたの誰？", dict(max_price=60), None),
+                                ("ワンコインまでって言ったじゃん", dict(max_price=3.33), 3.33),
+                                ("15までって言ったじゃん", dict(max_price=15), 15),
+                                ("無料じゃなくて5ドルまでって言ったじゃん", dict(max_price=5), 5),
+                                ("5人で15ドルまでって言ったじゃん", dict(max_price=30), 15), ("$15 max, I said", dict(max_price=30), 15),
+                                ("3000円なんて言ってないよ", dict(max_price=60, min_price=50), 20)):
+        assert budget(complain(state, message, pending="tag:cute", money="more", amount="at_most", **raw)) == (after, None), (message, raw)
+    # both amounts are known: nothing new is named
+    message = "5ドル以下も10ドル以下も頼んでないよ"
+    reading = complain(limited("のんびりできるパズル", "うーん", max_price=10), message, max_price=10, min_price=5, money="more")
+    assert budget(reading) == (None, None)
+    # nor is a free game what the user wants when the yes to it was misread
+    state = limited("のんびりできるパズル", "うーん、どうだろう", asked="tag:cute", max_price=0)
+    assert budget(complain(state, "無料がいいなんて言ってないよ", pending="tag:cute", max_price=0, money="more")) == (None, None)
+    # "free" is an amount of 0, whatever the review makes of it
+    reading = complain(asked_budget("パズル"), "無料がいいなんて言ってないよ", pending="price:0", q="no", max_price=20, limit="at_least",
+                       amount="too_little", money="more", to="reading")
+    assert budget(reading) == (None, None) and reading.answered is None
+
+
+def test_amounts_are_read_however_they_are_written():
+    for message, amount, given in (("I said $15, right?", 15, [(15, "15ドル")]), ("who said $25, or $30.", 25, [(25, "25ドル")]),
+                                   ("$1,500.50, seriously?", 1500.5, [(1500.5, "1500.50ドル")]), ("$ 15. max", 20, [(15, "15ドル")]),
+                                   # of two that are close, the one that is meant
+                                   ("20ドルじゃなくて25ドルまで", 25, [(25, "25ドル")]), ("2500円じゃなくて3000円まで", 20, [(20, "3000円")]),
+                                   ("under 20, not 25", 25, [(25, "25ドル")]),
+                                   # thousands, amounts in words, and "free" beside them
+                                   ("1万円まで", 66.67, [(66.67, "10000円")]), ("3千円まで", 20, [(20, "3000円")]),
+                                   ("無料ばっかりだけど、千円まで出せる", 6.67, [(6.67, "")]), ("無料じゃなくてワンコインまで", 3.33, [(3.33, "")]),
+                                   ("無料がいいなんて言ってない", 20, [(0, "")]), ("5人で千円まで", 6.67, [(6.67, "")]),
+                                   ("無料で5人用なんて言ってない", 20, []), ("under ¥1500", 10, [(10, "1500円")]), ("under ¥1500", 40, [(10, "1500円")]),
+                                   ("１５ドルまでって言った", 15, [(15, "15ドル")]), ("1.5.2ドル, 3,,4ドル", 9, []),
+                                   ("$, $. ¥,", 9, []), ("値段の話はしてない", 9, []), ("", 9, []),
+                                   ("2,000円,って言った", 13.33, [(13.33, "2000円")])):
+        assert cc._complained_amounts(cc.Review(max_price=amount), message) == given, message
+        assert cc._complained_amounts(cc.Review(), message) == []
+
+
+def test_a_limit_that_was_dropped_is_not_the_users_own_any_more():
+    # by a message that was read so, or by the button that drops the budget
+    dear = limited("20ドル以下のパズル", max_price=20, asked="tag:horror")
+    dropped = turn("もっと出せるよ", {"dropped": ["max_price"]}, asked="price:10")
+    tone = {"もっと出せるって言ったよね？": "complains", NOT_ASKED_FOR: "complains", "もっと出せるよ": "other"}
+    for amount in (20, 10):
+        misread = turn("うーん、どうだろう", {"max_price": amount}, {"key": f"price:{amount}", "answer": "yes"}, asked="tag:cute")
+        state = later(dear, dropped, misread, max_price=amount)
+        for message, money in (("もっと出せるって言ったよね？", "more"), (NOT_ASKED_FOR, "less")):
+            assert budget(complain(state, message, pending="tag:cute", money=money, tone=tone)) == (None, None), (amount, message)
+        # one that was named again since then is
+        state = later(dear, dropped, turn("やっぱり20ドル以下で", {"max_price": 20}), misread, max_price=amount)
+        assert budget(complain(state, NOT_ASKED_FOR, pending="tag:cute", money="less", tone=tone)) == (20, None)
+    # the other limit is not touched by it
+    state = later(limited("10ドルより上のパズル", min_price=10, asked="tag:horror"), dropped)
+    assert budget(complain(state, "安いのはいらないって", pending="tag:cute", money="more")) == (None, 10)
+    # each turn says what it dropped, and a limit that came back was not
+    state = limited("のんびりできるパズル", "うーん、どうだろう", asked="tag:cute", max_price=10)
+    assert complain(state, NOT_ASKED_FOR, pending="tag:cute").read.dropped == ["max_price"]
+    state = later(dear, turn("うーん、どうだろう", {"max_price": 10}, {"key": "price:10", "answer": "yes"}, asked="tag:cute"), max_price=10)
+    reading = complain(state, NOT_ASKED_FOR, pending="tag:cute", tone=tone)
+    assert budget(reading) == (20, None) and reading.read.dropped == []
+    assert complain(state, "ふーん", pending="tag:cute", tone="other").read.dropped == []
+
+
+def test_a_complaint_that_says_which_games_it_wants_is_read_as_that():
+    # the first message was read the wrong way round, or only in part
+    message = "20ドル以上って言ったじゃん！"
+    state = limited("20ドル以上のパズル", max_price=20, asked="tag:cute")
+    for raw in (dict(min_price=20), dict(max_price=20)):
+        reading = complain(state, message, pending="tag:cute", limit="at_least", amount="minimum", money="more", **raw)
+        assert budget(reading) == (None, 20)
+    # a rhetorical question sounds the same: the first message decides
+    message = "10ドルより高くていいなんて言った？"
+    for state in (limited("10ドル以下のパズル", max_price=10, asked="tag:cute"),
+                  later(limited("20ドル以上のパズル", max_price=20, asked="tag:horror"), turn("10ドルまで", {"max_price": 10}), max_price=10)):
+        reading = complain(state, message, pending="tag:cute", max_price=10, money="more", amount="minimum",
+                           limit={message: "at_least", "20ドル以上のパズル": "at_least", "10ドルまで": "at_most"})
+        assert budget(reading) == (10, None)
+    # with only a lower limit there is none to put right
+    reading = complain(limited("10ドル以上のパズル", min_price=10, asked="tag:cute"), "10ドル以上って言ったよね", pending="tag:cute",
+                       min_price=10, amount="minimum", limit="at_least", money="more")
+    assert budget(reading) == (None, 10)
+    state = limited("10ドルから20ドルのパズル", max_price=20, asked="tag:cute")
+    reading = complain(state, "10ドルから20ドルって言ったじゃん", pending="tag:cute", max_price=20, min_price=10, amount="can_pay", money="more")
+    assert budget(reading) == (20, 10)
+    # the amount on screen: "$10 or less?"
+    message = "だから10ドルまでって言ったじゃん"
+    for money in ("ok", "less"):
+        for q in ("yes", "unanswered"):
+            given = dict(pending="price:10", q=q, q_words=message if q == "yes" else "", max_price=10, limit="at_most", amount="at_most",
+                         money=money)
+            assert budget(complain(asked_budget("パズル"), message, **given)) == (10, None)
+        state = limited("20ドル以下のパズル", max_price=20, asked="price:10")
+        assert budget(complain(state, message, **{**given, "q": "yes", "q_words": message})) == (10, None)
+
+
+def test_an_amount_that_was_only_mentioned_is_not_the_users_own_limit():
+    first, message = "前に5ドルで買ったPortalみたいなパズル", "5ドル以下なんて頼んでないけど"
+    state = limited(first, max_price=5, asked="tag:cute")
+    for limit, said, after in (("none", "other", None), ("at_least", "too_little", None), ("at_most", "at_most", 5), (None, None, 5),
+                               ("none", "at_most", 5), ("at_most", "other", 5)):  # both questions must say so
+        reading = complain(state, message, pending="tag:cute", max_price=5, money="more", limit={first: limit},
+                           amount={first: said, message: "too_little"})
+        assert budget(reading) == (after, None), (limit, said)
+    # asked only when the complaint speaks against that amount
+    assert budget(complain(state, "予算もう言ったよね", pending="tag:cute", money="less", limit="none")) == (5, None) and limits == []
+    state = limited("10ドル以上のパズル", min_price=10, asked="tag:cute")
+    for limit, after in (("at_least", 10), ("at_most", None)):
+        reading = complain(state, "10ドル以上なんて言ってない", pending="tag:cute", max_price=10, money="other", amount="other",
+                           limit={"10ドル以上のパズル": limit})
+        assert budget(reading) == (None, after)
+
+
+def test_an_annoyed_yes_to_the_lower_budget_is_a_yes():
+    message = "だから5ドル以下がいいって言ってるじゃん"
+    state = limited("10ドル以下のパズル", max_price=10)
+    given = dict(q="yes", q_words=message, max_price=5, limit="at_most")
+    reading = complain(state, message, money="less", **given)
+    assert budget(reading) == (5, None) and reading.answered.answer == "yes"
+    # only when all of it says so
+    for other in (dict(money="more"), dict(money="less", max_price=10), dict(money="less", q="no")):
+        assert budget(complain(state, message, **{**given, **other})) == (10, None), other
+    assert budget(complain(state, "予算オーバーしてるよ", money="less", **{**given, "q_words": "予算オーバーしてるよ"})) == (10, None)
+
+
+def test_a_complaint_is_about_one_of_two_limits():
+    message = "5ドルより高いのなんて頼んでないけど"
+    state = limited("のんびりできるパズル", button=True, asked="price:5", max_price=20)
+    state = later(state, turn("寒いな今日", {"min_price": 5}, {"key": "price:5", "answer": "no"}, asked="tag:cute"),
+                  min_price=5)
+    assert budget(complain(state, message, pending="tag:cute", about="c2", money="other")) == (20, None)
+    assert budget(complain(state, message, pending="tag:cute", about="c1", money="more")) == (None, 5)
+    # what the review changes tells it while a budget question is on screen
+    assert budget(complain(state, message, pending="price:10", c2="drop", money="more")) == (20, None)
+    cheap = later(state, turn("安めがいい"))  # and that is no yes to the question
+    assert budget(complain(cheap, message, {"安めがいい": {"安いゲーム": "want"}}, pending="price:10", c2="drop", money="more")) == (20, None)
+    assert budget(complain(state, message, pending="price:10", money="more")) == (None, None)
+    # and the amount on screen, when the user agreed to the other
+    message = "5ドル以下なんて言ってないよ"
+    state = limited("のんびりできるパズル", button=True, max_price=10)
+    assert budget(complain(state, message, max_price=5, amount="too_much", money="more")) == (10, None)
+
+
+def test_a_budget_named_after_a_complaint_counts():
+    state = complain(limited("のんびりできるパズル", "うーん、どうだろう", asked="tag:cute", max_price=10), NOT_ASKED_FOR, pending="tag:cute").state
+    assert state.max_price is None and set(PRICE_QUESTIONS) <= set(state.asked)
+    reading, _ = reread(state, "20 dollars max is fine", {}, pending="tag:cute", max_price=20, limit="at_most")
+    assert budget(reading) == (20, None)

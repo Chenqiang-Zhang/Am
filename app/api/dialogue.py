@@ -44,7 +44,7 @@ from .chat_state import (
     ATTRIBUTE_KEY,
     APPID,
     MAX_ANCHORS,
-    MAX_RECENT,
+    MAX_KEPT,
     MAX_SEEN_GAMES,
     Answer,
     Candidate,
@@ -330,7 +330,11 @@ class DialogueEngine:
                 else reading.answered if reading is not None else None
             entry = RecentTurn(user=text or None, button=answered, read=_with_answer(read, button), asked=question,
                                offer=offer)
-            after = after.model_copy(update={"recent": (list(before.recent) + [entry])[-MAX_RECENT:]})
+            after = after.model_copy(update={"recent": (list(before.recent) + [entry])[-MAX_KEPT:]})
+        if request.clear_budget and after.recent:  # no turn of its own: a later message must not bring the limits back
+            last = after.recent[-1]
+            read = last.read.model_copy(update={"dropped": ["max_price", "min_price"]})
+            after = after.model_copy(update={"recent": [*after.recent[:-1], last.model_copy(update={"read": read})]})
         relax = self.relaxations(state) if not shown else []
         seconds = time.perf_counter() - start
 
@@ -382,9 +386,10 @@ class DialogueEngine:
                        "confirm": reading.info.get("confirm"), "confirm_failed": reading.info.get("confirm_failed"),
                        "reread": reading.info.get("reread"), "misread": reading.info.get("misread"),
                        "objects": reading.info.get("objects"), "sides": reading.info.get("sides"),
-                       "address": reading.info.get("address"), "money": reading.info.get("money"),
+                       "address": reading.info.get("address"), "tone": reading.info.get("tone"),
+                       "agreed": reading.info.get("agreed"), "money": reading.info.get("money"),
                        "limit": reading.info.get("limit"), "amount": reading.info.get("amount"),
-                       "about": reading.info.get("about"),
+                       "about": reading.info.get("about"), "earlier": reading.info.get("earlier"),
                        "offer_reply": reading.info.get("offer_reply"),
                        "changes": reading.changes,
                        "unmatched": reading.unmatched, "fallback": reading.fallback,

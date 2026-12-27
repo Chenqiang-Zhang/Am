@@ -4,7 +4,7 @@ The state's conditions are graph node IDs only, never names or free text, so eve
 function of them. Names are linked to IDs before they reach the state (chat_nlu.py), and the state comes back from
 the browser on every turn (ChatRequest.state), so it is validated as untrusted input: malformed keys are dropped,
 lists are capped, and `restricted_to` drops IDs the graph does not know. The one piece of free text is in `recent`,
-the last MAX_RECENT turns (what the user typed, cut to MAX_TURN_TEXT, or answered with a button, what was read from
+the last MAX_KEPT turns (what the user typed, cut to MAX_TURN_TEXT, or answered with a button, what was read from
 it and what was asked next), kept with `pending`, the question on screen, only to read the next message in their
 context (chat_context.py); no search reads them.
 
@@ -29,6 +29,7 @@ MAX_ANCHORS = 3
 MAX_SEEN_GAMES = 300
 MAX_ASKED = 30
 MAX_RECENT = 3  # the turns the next typed message is read with (chat_context.py)
+MAX_KEPT = 8  # the turns kept: where a budget came from is looked for in all of them
 MAX_TURN_TEXT = 300  # dialogue.MAX_TEXT, the longest message a turn takes
 MAX_OFFER_WORDS = 60  # the user's words an offer stands in for
 
@@ -68,7 +69,8 @@ def _key_or_none(value: Any) -> str | None:
 
 class RecentRead(BaseModel):
     """What one turn put into the state: the keys, anchors and prices its text was read as, with the effect of its
-    answer to the question (yes: the key in include, or max_price for a price band; no: exclude, or min_price)."""
+    answer to the question (yes: the key in include, or max_price for a price band; no: exclude, or min_price).
+    `dropped` has the limits that it took out of the state, or that a button without a turn of its own did after it."""
 
     include: list[str] = Field(default_factory=list)
     exclude: list[str] = Field(default_factory=list)
@@ -76,6 +78,12 @@ class RecentRead(BaseModel):
     relation: Relation | None = None
     max_price: float | None = Field(default=None, ge=0)
     min_price: float | None = Field(default=None, ge=0)
+    dropped: list[str] = Field(default_factory=list)
+
+    @field_validator("dropped", mode="before")
+    @classmethod
+    def _clean_dropped(cls, values: Any) -> list[str]:
+        return [kind for kind in ("max_price", "min_price") if isinstance(values, list) and kind in values]
 
     @field_validator("include", "exclude", mode="before")
     @classmethod
@@ -184,7 +192,7 @@ class ChatState(BaseModel):
     gave with a button, and `tentative_relation` says the same of the anchors' relation. A retriever may treat
     them as preferences instead of conditions (GraphRetriever with soft_weight); the others treat them as hard.
     `pending` is the question on screen after the last response (an attribute key, None when none), and `recent` the
-    last MAX_RECENT turns with text or an answer, oldest first: the next typed message is read in their context
+    last MAX_KEPT turns with text or an answer, oldest first: the next typed message is read in their context
     (chat_context.py). A state without them (an older client's) has its next message read as a first one.
     `offer` is set when `pending` is offered in place of words the graph has no tag for: a no then only declines it.
     """
@@ -240,7 +248,7 @@ class ChatState(BaseModel):
                 turns.append(RecentTurn.model_validate(value))
             except ValidationError:
                 continue
-        return turns[-MAX_RECENT:]
+        return turns[-MAX_KEPT:]
 
     @field_validator("shown", "rejected", mode="before")
     @classmethod
