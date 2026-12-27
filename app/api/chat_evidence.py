@@ -167,11 +167,12 @@ SENTENCES = re.compile(r".+?(?:[。!?！？\n]+|\.(?=\s)|$)\s*", re.DOTALL)  # e
 SENTENCE_END = re.compile(r"(?<=[。!?\n])|(?<=\.)\s+")
 
 
-def says_none_fit(intro: str) -> bool:
+def says_none_fit(intro: str, split: bool = True) -> bool:
     """Whether the reply's intro says that no game fits. A sentence about words that could not be read does not
-    count, unless it speaks of games too, and neither does one about the games that meet every condition or some."""
+    count, unless it speaks of games too, and neither does one about the games that meet every condition or some
+    when the facts count those (`split`). Without that count every game shown meets them all."""
     for sentence in SENTENCE_END.split(unicodedata.normalize("NFKC", intro)):
-        if NONE_FIT.search(sentence) and not PARTIAL.search(sentence) and \
+        if NONE_FIT.search(sentence) and not (split and PARTIAL.search(sentence)) and \
                 (ABOUT_GAMES.search(sentence) or not ABOUT_WORDS.search(sentence)):
             return True
     return False
@@ -198,12 +199,12 @@ def misstates(intro: str, avoided: list[str]) -> bool:
     return False
 
 
-def _true_part(intro: str, shown: int, avoided: list[str]) -> str:
+def _true_part(intro: str, shown: int, avoided: list[str], split: bool) -> str:
     """The intro without the sentences that are wrong on this screen. The rest stands: "インディーは引き続き希望条件として
     残しますね。…合うゲームが見つかりませんでした。" was written over ten games, and its first half answers the user. A
     question belongs in ask: with nothing read yet, the intro asked for a genre besides the question on screen."""
     parts = [part for part in SENTENCES.findall(intro) if not part.rstrip().endswith(("?", "？"))]
-    true = [part for part in parts if not (shown and says_none_fit(part)) and not misstates(part, avoided)]
+    true = [part for part in parts if not (shown and says_none_fit(part, split)) and not misstates(part, avoided)]
     if len(true) < len(parts):
         true = [part for part in true if not FILLER.search(part)]
     return "".join(true).strip()
@@ -515,7 +516,9 @@ class Explainer:
         for name, value in self._fields(messages, REPLY_SCHEMA):
             text = str(value or "")
             if name == "intro":
-                intro = _true_part(text, shown, avoided or [])[:MAX_TEXT]
+                full = TURN_WORDS[lang]["full"].split("{")[0]  # the line that counts the games meeting every condition
+                split = any(line.startswith(full) for line in lines)
+                intro = _true_part(text, shown, avoided or [], split)[:MAX_TEXT]
                 if not intro:
                     return
                 yield {"intro": intro, "ask": None}

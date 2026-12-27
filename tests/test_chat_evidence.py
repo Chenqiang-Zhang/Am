@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from app.api.chat_evidence import (MAX_ANCHOR_TAGS, Explainer, facts, misstates, says_none_fit,
+from app.api.chat_evidence import (MAX_ANCHOR_TAGS, TURN_WORDS, Explainer, facts, misstates, says_none_fit,
                                    written_fields)
 from app.api.chat_state import ChatState
 from app.api.dialogue import DialogueEngine, DialogueRequest
@@ -416,6 +416,14 @@ def test_a_reply_saying_no_game_fits_is_dropped_while_games_are_shown():
 def test_only_the_wrong_sentence_of_a_reply_is_left_out(intro, left):
     reply = Explainer(FakeComplete({"intro": intro, "ask": ""})).reply([], shown=10, avoided=["2D"])
     assert reply == (left and {"intro": left, "ask": None})
+
+
+def test_no_game_meets_every_condition_only_when_the_facts_count_those():
+    complete = FakeComplete({"intro": "インディー要素を外しました。1000 件中、すべて条件を満たすものは見つかりませんでした。", "ask": ""})
+    # written over ten games that meet them all
+    assert Explainer(complete).reply(["候補のゲーム：1000件以上。上位10件をカードで見せる"], shown=10)["intro"] == "インディー要素を外しました。"
+    full = TURN_WORDS["ja"]["full"].format(count=0, more="")
+    assert Explainer(complete).reply(["候補のゲーム：80件", full], shown=10)["intro"].endswith("見つかりませんでした。")
 
 
 def test_engine_tells_the_reply_what_a_later_message_dropped_and_drops_a_contradicting_sentence(tmp_path):
