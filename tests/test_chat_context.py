@@ -283,7 +283,7 @@ def test_a_drop_the_second_look_does_not_confirm_is_vetoed():
 
 
 def test_an_earlier_message_shows_a_withdrawal_only_when_this_one_answers_nothing():
-    earlier = {"c0": looks(withdraw="怖いのはだめ")}
+    earlier = {"c0": looks(withdraw="パズルっぽいの")}
     reading = read(TWO_MESSAGES, "え、それ関係ある？", pending="tag:cute", c0="drop", confirm=earlier)
     assert reading.changes["removed"] == ["tag:puzzle"]
     reading = read(TWO_MESSAGES, "結構好きかも", pending="tag:cute", c0="drop", q="want", q_words="結構好きかも", confirm=earlier)
@@ -1014,6 +1014,30 @@ def test_an_earlier_protest_shows_no_dislike_to_the_second_look():
     confirm = {"c0": {"dislike_words": "怖いのは疲れる", "dislikes": "yes", "withdraw_words": "", "wants": "no"}}
     reading, _ = reread(PUT_RIGHT, "怖いのは疲れる", words, c0="avoid", confirm=confirm, sides={("ホラー", PROTEST): "for"})
     assert reading.state.exclude == ["tag:horror"]
+
+
+def test_an_exclusion_stays_when_the_second_look_agrees_with_it():
+    # "ホラー嫌いって言ったよね？", once put into a plain sentence the wrong way round
+    state = ChatState(exclude=["tag:horror"], recent=[turn("怖いのは無理", {"exclude": ["tag:horror"]}, asked="tag:cute")])
+    words = {"怖いのは無理": {"ホラー": "avoid"}}
+    confirm = {"c0": {"dislike_words": "ホラー", "dislikes": "yes", "withdraw_words": "", "wants": "no"}}
+    reading, _ = reread(state, "ホラー嫌いって言ったよね？", words, c0="avoid", confirm=confirm, sides={"ホラー": "for"})
+    assert reading.state.exclude == ["tag:horror"]
+
+
+def test_words_about_another_condition_take_nothing_back():
+    # the message that racing was read from is no longer among the recent ones
+    state = ChatState(include=["tag:racing"], exclude=["tag:horror"], recent=[
+        turn("ホラーは苦手なんだよね", {"exclude": ["tag:horror"]}, asked="tag:cute"), turn("もっと新しいのがいい", {})])
+    for quotes in ({"dislike_words": "", "dislikes": "no", "withdraw_words": "ホラーは苦手なんだよね"},
+                   {"dislike_words": "ホラーは苦手なんだよね", "dislikes": "yes", "withdraw_words": ""}):
+        reading, _ = reread(state, "ホラー嫌いって言ったよね？", {}, c0="drop", c1="avoid",
+                            confirm={"c0": {**quotes, "wants": "no"}}, sides={"ホラー": "against"})
+        assert reading.state.include == ["tag:racing"] and reading.state.exclude == ["tag:horror"]
+    # the user's newest words still take it back
+    confirm = {"c0": {"dislike_words": "", "dislikes": "no", "withdraw_words": "もうなんでもいい", "wants": "no"}}
+    reading, _ = reread(state, "もうなんでもいいよ", {}, c0="drop", c1="avoid", confirm=confirm)
+    assert reading.state.include == []
 
 
 def test_a_protest_is_no_wish_for_what_it_denies():

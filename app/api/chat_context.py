@@ -728,8 +728,9 @@ def read_confirm(raw, items: list[Item], message: str, said: list[str], review: 
     words for it the item stays: for a dislike, words of any message (`said`: all of them so far) that say more than
     the item's name; for a withdrawal, words of any message too, but when this message answers the question on screen
     only its words beside the answer ("うーん、パスで" takes nothing else back), unless they name the item. An
-    earlier message that speaks for the item (`defended`, by item id: "インディー嫌だなんて言った？") shows neither. An
-    exclusion turns into a wish only when the review said so too."""
+    earlier message shows neither when it speaks for the item (`defended`, by item id: "インディー嫌だなんて言った？"), nor
+    when the item was not read from it and it does not name it: after "ホラー嫌いって言ったよね？" the second look gave
+    "ホラーは苦手なんだよね" as the words that take adventure back. An exclusion turns into a wish only when the review said so too."""
     answered = review.answer != "none"
     # an answer about the budget without its words: the message is about the budget
     answer = review.quote or (message if (pending or "").startswith("price:") else "")
@@ -738,7 +739,8 @@ def read_confirm(raw, items: list[Item], message: str, said: list[str], review: 
     wished = review.answer == "yes" and not (pending or "").startswith("price:")
 
     def heard(item: Item) -> list[str]:
-        return [text for text in said if text == message or text not in (defended or {}).get(item.id, [])]
+        about = [text for text in said if item.kind not in PRESENT or text in item.origin or names_item(item.labels, text)]
+        return [message] + [text for text in about if text not in (defended or {}).get(item.id, [])]
 
     def withdraws(gone: str, item: Item) -> bool:
         if not answered:
@@ -759,9 +761,12 @@ def read_confirm(raw, items: list[Item], message: str, said: list[str], review: 
         if item.kind == "new":  # an exclusion the message states: only a clear wish, with its words, speaks against it
             found[item.id] = "remove" if wants and not dislikes and quoted(gone, message) else "keep"
             continue
+        agrees = item.kind == "exclude" and dislikes and not wants  # with the exclusion: that needs no words
         dislikes = dislikes and any(quoted(quote, text) for text in heard(item))
         if not answers:
             stance = "want" if item.kind == "include" else "avoid"
+        elif agrees and not withdraws(gone, item):
+            stance = "avoid"
         elif dislikes and not wants and _says_more(quote, item.labels):
             stance = "avoid"
         elif wants:
