@@ -109,6 +109,7 @@ REPLY_PROMPT = {
 
 - intro：ユーザへの返事を1〜2文。今回わかったこと（読み取った条件、ユーザの答えや操作）を受け止め、合うゲームの数を伝える。ゲームの中身や名前の一覧は書かない（カードに出る）。
 - 「条件から外した」「欲しい条件に変えた」「避ける条件に変えた」「基準のゲームから外した」「予算の条件を外した」があれば、それを短く伝える。名前は事実のとおりに書き、外した条件を、いまの条件として書かない。
+- 「変えていない」とあれば、その条件は前からそのまま（欲しい、または避けたい）だと短く伝える。外した、変えた、いま加えた、とは書かない。
 - 「答えは読み取らなかった」とあれば、ユーザが質問に答えたことにしない。
 - 「うまく読み取れなかった」とあれば、そう伝え、条件は変えていないと言う。
 - 合うゲームがないときは、そう伝え、外せる条件があれば1つ例に挙げる。
@@ -126,6 +127,8 @@ conversation facts say.
 - If conditions were dropped or changed (dropped from the conditions, changed from avoided to wanted or from
   wanted to avoided, no longer searched from, the budget dropped), say so briefly, naming them as the facts do. Do
   not present a dropped condition as a current one.
+- If the facts say that something was wanted or avoided all along, say briefly that it still is. Do not say that it was
+  dropped, changed or just added.
 - If the facts say that no answer to the question was read, do not say that the user answered it.
 - If the message could not be read, say so, and that the conditions are unchanged.
 - If no game fits, say so and name one condition that could be dropped, if any.
@@ -198,7 +201,9 @@ TURN_WORDS = {
            "read_budget": "読み取った予算：${price:g} まで{yen}", "read_min_budget": "読み取った予算：${price:g} より上",
            "fallback": "この発言はうまく読み取れなかった。条件は変えていない",
            # "取り消した条件：2D" alone read to qwen3.5:9b as if the user's "3D" were dropped and 2D kept
-           "removed": "ユーザの言葉に合わせて条件から外した：{items}（いまは条件にしていない）",
+           "removed_include": "ユーザの言葉に合わせて欲しい条件から外した：{items}（いまは条件にしていない）",
+           "removed_exclude": "ユーザの言葉に合わせて避けたい条件から外した：{items}（いまは条件にしていない）",
+           "kept_include": "前から欲しい条件で、変えていない：{items}", "kept_exclude": "前から避けたい条件で、変えていない：{items}",
            "reversed_in": "避ける条件から欲しい条件に変えた：{items}", "reversed_out": "欲しい条件から避ける条件に変えた：{items}",
            "dropped_anchor": "基準のゲームから外した：{items}", "cleared_budget": "予算の条件を外した",
            "answer": "ユーザの答え：「{label}」→ {answer}", "typed_answer": "ユーザの答え（文章から読んだ）：「{label}」→ {answer}",
@@ -220,7 +225,9 @@ TURN_WORDS = {
            "read_exclude": "Conditions to avoid read: {items}", "read_anchor": "Games read: {items} ({relation})",
            "read_budget": "Budget read: up to ${price:g}{yen}", "read_min_budget": "Budget read: more than ${price:g}",
            "fallback": "Could not read this message; the conditions are unchanged",
-           "removed": "Dropped from the conditions as the user said: {items} (no longer conditions)",
+           "removed_include": "Dropped from the wanted conditions as the user said: {items} (no longer conditions)",
+           "removed_exclude": "Dropped from the conditions to avoid as the user said: {items} (no longer conditions)",
+           "kept_include": "Wanted all along, unchanged: {items}", "kept_exclude": "Avoided all along, unchanged: {items}",
            "reversed_in": "Changed from avoided to wanted: {items}", "reversed_out": "Changed from wanted to avoided: {items}",
            "dropped_anchor": "No longer searching from: {items}", "cleared_budget": "Dropped the budget",
            "answer": 'The user\'s answer: "{label}" -> {answer}',
@@ -271,8 +278,11 @@ def turn_facts(turn: dict, actions: list[str], lang: Lang = "ja", total: int | N
             lines.append(w["said"].format(text=user["text"]))
         if user.get("fallback"):
             lines.append(w["fallback"])
-        if user.get("removed"):
-            lines.append(w["removed"].format(items=labels(user["removed"])))
+        for name in ("removed", "kept"):
+            for side in ("include", "exclude"):  # the side is said: the model took it from the user's 嫌 or 好き
+                items = [item for item in user.get(name) or [] if item["side"] == side]
+                if items:
+                    lines.append(w[f"{name}_{side}"].format(items=labels(items)))
         for now, key in (("include", "reversed_in"), ("exclude", "reversed_out")):
             turned = [item for item in user.get("reversed") or [] if item.get("now") == now]
             if turned:

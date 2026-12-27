@@ -101,7 +101,8 @@ export interface UserTurn {
   exclude: Attribute[];
   anchors: GameRef[];
   relation: Relation | null;
-  removed?: Attribute[]; // conditions dropped as the message said
+  removed?: SidedAttribute[]; // conditions dropped as the message said
+  kept?: SidedAttribute[]; // conditions the message spoke for that were there before: nothing changed
   reversed?: ReversedAttribute[]; // conditions the message turned from wanted to avoided, or back
   dropped_anchors?: GameRef[]; // reference games dropped as the message said
   cleared_budget?: boolean; // the message dropped the budget
@@ -109,6 +110,10 @@ export interface UserTurn {
   answer?: { question: Attribute; answer: Answer | null; typed?: boolean } | null;
   unanswered?: Attribute | null; // a question was pending and the message did not answer it
   fallback?: boolean; // the server could not read the message; the conditions are unchanged
+}
+
+export interface SidedAttribute extends Attribute {
+  side: "include" | "exclude"; // the side it was on before the turn
 }
 
 export interface ReversedAttribute extends Attribute {

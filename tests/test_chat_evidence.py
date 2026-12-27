@@ -331,21 +331,26 @@ def test_turn_facts_say_what_a_later_message_took_back_turned_round_and_answered
 
     tag = lambda key, label: {"key": key, "kind": "tag", "label": label}  # noqa: E731
     user = {**TURN["user"], "text": "ゾンビはやっぱり平気、協力はなしで", "include": [tag("tag:zombies", "ゾンビ")],
-            "unmatched": [], "removed": [tag("tag:horror", "ホラー")],
+            "unmatched": [], "removed": [{**tag("tag:horror", "ホラー"), "side": "exclude"}],
+            "kept": [{**tag("tag:indie", "インディー"), "side": "include"}, {**tag("tag:war", "戦争"), "side": "exclude"}],
             "reversed": [{**tag("tag:zombies", "ゾンビ"), "now": "include"}, {**tag("tag:co_op", "協力プレイ"), "now": "exclude"}],
             "dropped_anchors": [{"appid": "400", "name": "Portal"}], "cleared_budget": True, "min_price": 5.0,
             "answer": {"question": tag("tag:multiplayer", "マルチプレイ"), "answer": "no", "typed": True}}
     turn = {**TURN, "user": user, "state": {**TURN["state"], "max_price": None, "min_price": 5.0}}
     lines = turn_facts(turn, [], "ja", total=53)
-    assert lines[:9] == [
-        "ユーザの発言：「ゾンビはやっぱり平気、協力はなしで」", "ユーザの言葉に合わせて条件から外した：ホラー（いまは条件にしていない）",
+    # which side a condition was on is said: asked "インディー嫌だなんて言った？" about a wanted one, the model wrote that
+    # it had been taken off the avoided ones
+    assert lines[:11] == [
+        "ユーザの発言：「ゾンビはやっぱり平気、協力はなしで」", "ユーザの言葉に合わせて避けたい条件から外した：ホラー（いまは条件にしていない）",
+        "前から欲しい条件で、変えていない：インディー", "前から避けたい条件で、変えていない：戦争",
         "避ける条件から欲しい条件に変えた：ゾンビ", "欲しい条件から避ける条件に変えた：協力プレイ", "基準のゲームから外した：Portal",
         "予算の条件を外した", "読み取った欲しい条件：ゾンビ", "読み取った予算：$5 より上",
         "ユーザの答え（文章から読んだ）：「マルチプレイ」→ いいえ"]
     assert "いまの予算：$5 より上" in lines and not any("まで" in line for line in lines if "予算" in line)
     lines = turn_facts(turn, [], "en", total=53)
-    assert lines[1:9] == [
-        "Dropped from the conditions as the user said: ホラー (no longer conditions)",
+    assert lines[1:11] == [
+        "Dropped from the conditions to avoid as the user said: ホラー (no longer conditions)",
+        "Wanted all along, unchanged: インディー", "Avoided all along, unchanged: 戦争",
         "Changed from avoided to wanted: ゾンビ", "Changed from wanted to avoided: 協力プレイ",
         "No longer searching from: Portal", "Dropped the budget", "Wanted conditions read: ゾンビ",
         "Budget read: more than $5", 'The user\'s answer (read from text): "マルチプレイ" -> no']
@@ -359,9 +364,9 @@ def test_turn_facts_say_what_a_later_message_took_back_turned_round_and_answered
     unread = {**TURN["user"], "include": [], "unmatched": [], "fallback": True}
     assert turn_facts({**TURN, "user": unread}, [], "en")[:2] == [
         'The user said: "協力プレイのホラー、猫"', "Could not read this message; the conditions are unchanged"]
-    for words in ("「条件から外した」", "「答えは読み取らなかった」", "「うまく読み取れなかった」"):
+    for words in ("「条件から外した」", "「答えは読み取らなかった」", "「うまく読み取れなかった」", "「変えていない」"):
         assert words in REPLY_PROMPT["ja"]
-    for words in ("dropped or changed", "no answer to the question was read", "could not be read"):
+    for words in ("dropped or changed", "no answer to the question was read", "could not be read", "all along"):
         assert words in REPLY_PROMPT["en"]
     assert "読み違え" not in REPLY_PROMPT["ja"] and "misread" not in REPLY_PROMPT["en"]
 
@@ -417,7 +422,7 @@ def test_engine_tells_the_reply_what_a_later_message_dropped_and_drops_a_contrad
     state = ChatState(exclude=["tag:action"], turn=1, pending="tag:co_op",
                       recent=[{"user": "動きの速いのは苦手", "read": {"exclude": ["tag:action"]}, "asked": "tag:co_op"}])
     response = engine.turn(DialogueRequest(state=state, text="苦手とは言ってないけど？"))
-    assert "- ユーザの言葉に合わせて条件から外した：Action（いまは条件にしていない）" in complete.facts
+    assert "- ユーザの言葉に合わせて避けたい条件から外した：Action（いまは条件にしていない）" in complete.facts
     assert "- 質問「Co-op」への答えは読み取らなかった" in complete.facts and "いまの避けたい条件" not in complete.facts
     assert response["turn"]["candidates"] and response["turn"]["reply"] is None
 

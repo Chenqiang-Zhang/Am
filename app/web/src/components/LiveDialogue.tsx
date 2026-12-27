@@ -366,10 +366,10 @@ function AnswerView({ turn, asking, writing, latest, devMode, onAnswer, onCard, 
               onAction={latest ? (action) => onCard(game, action) : undefined} />
   ));
   const user = turn.user;
-  // a condition added, dropped or turned round, a budget named or dropped, or the message read as the answer
+  // a condition added, dropped, turned round or spoken for, a budget named or dropped, or the message read as the answer
   const readSomething =
     user.include.length + user.exclude.length + user.anchors.length + (user.removed?.length ?? 0)
-      + (user.reversed?.length ?? 0) + (user.dropped_anchors?.length ?? 0) > 0
+      + (user.kept?.length ?? 0) + (user.reversed?.length ?? 0) + (user.dropped_anchors?.length ?? 0) > 0
     || user.max_price != null || user.min_price != null || !!user.cleared_budget || !!user.answer;
   const reply = turn.reply;
   const fallback = !reply && !!user.fallback; // the server could not read the message: nothing changed

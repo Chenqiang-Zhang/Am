@@ -2,8 +2,8 @@
 
 A first message (no recent turns and no question on screen) is read by chat_nlu.py's parser alone (dialogue.py).
 From the second message on, a typed message is read with the conversation in view, in a few LLM calls on
-DIALOGUE_CONTEXT_MODEL (three at most, a short one for each message read again, and one more when it replies to an
-offer):
+DIALOGUE_CONTEXT_MODEL (three at most, a short one for each message read again and for each condition it names or
+would change, and one more when it replies to an offer):
 
 1. review (one call): the LLM sees the last turns (what the user typed or pressed, what the system read, what it
    asked), the current conditions as a numbered ledger (c0, c1, ..., each with the turn it came from) and the
@@ -20,8 +20,11 @@ offer):
    or not speak of it? A protest ("I said I can't, didn't I?") seldom says what was misread, but the words it is about
    do: when they say the opposite of the condition, the system had it backwards and it turns round. When the
    review took the message for no protest at all, one more question must confirm that it is one (OBJECTION_PROMPT),
-   so that small talk turns nothing round. The new message is asked about what it would exclude in the same way:
-   "やっぱり一人用がいい" rules co-op out, and the review took it for a dislike of both.
+   so that small talk turns nothing round. The same protest can be about a condition that was read right
+   ("インディー嫌だなんて言った？" while indie games are wanted): which side the message speaks on is asked with the
+   message put into a plain sentence first (SIDE_PROMPT), and what it speaks for stays. The new message is asked
+   about what it would exclude in the same way as the old ones: "やっぱり一人用がいい" rules co-op out, and the review
+   took it for a dislike of both.
 4. second look (only when the review would drop or turn round a condition, or the message excludes something new):
    for just those conditions, whether the user dislikes it and whether the user still wants it, each with the user's
    own words that show it. The review finds what changes; asked for all in one choice, it takes "I never asked for
@@ -45,7 +48,9 @@ messages read right from 135 to 154 of 187 and the harmful misreadings from 23 t
 answer (read_confirm) comes from simulated dialogues: without it "うーん、パスで" to a tag question also dropped the
 base game. With 47 more (protests that name nothing, "やっぱり△△がいい"), the reread and the review's rule on another wish
 took them from 191 to 218 of 246 and the harmful misreadings from 18 to 10; over 301 conditions that simulated users'
-messages were rightly read into, the reread said the opposite once.
+messages were rightly read into, the reread said the opposite once. With 14 more (mostly protests about a
+condition that was read right), the side a message speaks on took them from 219 to 231 of 260 and the harmful
+misreadings from 18 to 11; on 96 messages written apart from the prompt 88 and then 90 were read right.
 """
 
 from __future__ import annotations
@@ -234,6 +239,19 @@ objects:
 - "no": システムの質問への答え、新しい希望、気が変わったこと、感想、雑談。同じ希望をふつうに言い直しただけのときも同じ"""
 OBJECTION_SCHEMA = {"type": "object", "properties": {"objects": {"type": "string", "enum": ["yes", "no"]}},
                     "required": ["objects"]}
+
+# Which side of one thing a message speaks on. Put into a plain sentence first: "インディー嫌だなんて言った？" says that
+# indie games are not disliked, and asked without that step the model goes by the word 嫌.
+SIDE_PROMPT = """ゲームを探しているユーザの発言と、「あるもの」（ジャンル、遊び方、雰囲気など）を渡します。その発言が、それに賛成の側か、反対の側かを答えてください。
+
+plain: 発言のうち「あるもの」について言いたいことを、ふつうの文に直す。反語や聞き返しは、本当に言いたいことにする（「〇〇なんて言った？」→「〇〇とは言っていない」、「なんで〇〇するの？」→「〇〇しないでほしい」、「〇〇じゃないと嫌」「なんで〇〇じゃないの？」→「〇〇がいい」、「〇〇はいいや」「〇〇じゃなくてもいい」→「〇〇でなくていい」）。
+side: plain から判断する。
+- "for": それが欲しい、好き、あっていい、嫌ではない、嫌いとは言っていない、外さないでほしい、それがないのは困る
+- "against": それは欲しくない、苦手、避けたい、もういい、なくていい、好きとは言っていない、頼んでいない、出さないでほしい、別のもののほうがいい
+- "none": どちらでもない。どちらでもいい、もう気にしない、それについての質問、ほかの人の話"""
+SIDES = ["for", "against", "none"]
+SIDE_SCHEMA = {"type": "object", "properties": {"plain": {"type": "string"}, "side": {"type": "string", "enum": SIDES}},
+               "required": ["plain", "side"]}
 
 CONFIRM_PROMPT = """ゲームを探しているユーザとシステムの会話です。システムはユーザの言葉から条件を読み取って覚えますが、読み違えることがあります。
 条件ごとに、ユーザ本人の気持ちについての質問に答えてください。根拠はユーザ自身の言葉だけです。システムの読み取りや質問は根拠になりません。
@@ -579,6 +597,8 @@ def new_exclusions(linked: dict, state: ChatState, pending: str | None, message:
 STANCES = ["want", "avoid", "none"]
 PRESENT = {"include": "want", "anchor": "want", "exclude": "avoid"}  # what the words of a condition should say
 AGAINST = {"include": "avoid", "anchor": "avoid", "exclude": "want"}
+SIDE_OF = {"include": "for", "anchor": "for", "exclude": "against"}  # the side (SIDES) a condition stands on
+OTHER_SIDE = {"include": "against", "anchor": "against", "exclude": "for"}
 
 
 def reread_schema(count: int) -> dict:
@@ -597,11 +617,28 @@ def reread_text(message: str, labels: list[list[str]]) -> str:
     return "\n".join(lines)
 
 
+def speaks_of(item: Item, message: str, links: list[dict], asked: list[str]) -> bool:
+    """Whether the message speaks of the item: a mention was linked to it, or its name is in the words beside those
+    of the other mentions and of what was asked (`asked`: its names): "オンライン協力プレイ" does not name co-op.
+    Without a mention two kanji of the name in a row will do ("協力できないやつ" of 協力プレイ)."""
+    if any(item.value in link["ids"] for link in links):
+        return True
+    rest = _plain(message)
+    kanji = [run[i:i + 2] for label in item.labels for run in re.findall(r"[\u4e00-\u9fff]+", label)
+             for i in range(len(run) - 1)]
+    if not links and any(pair in rest for pair in kanji):
+        return True
+    for words in [link["text"] for link in links] + [name for name in asked if name not in item.labels]:
+        rest = rest.replace(_plain(words), " ") if words else rest
+    return names_item(item.labels, rest)
+
+
 def objection_text(item: Item, question: list[str], message: str) -> str:
     """The user message of the question whether `message` objects to the reading of `item`; `question` has the label
     of what the system asked last, or nothing."""
-    taken = "が欲しい" if item.kind == "include" else "は避けたい"
-    lines = [f"ユーザの前の発言: 「{item.origin[0]}」", f"システムの受け取り方: 「{item.labels[0]}」{taken}"]
+    taken = "は避けたい" if item.kind == "exclude" else "が欲しい"
+    lines = [f"ユーザの前の発言: 「{text}」" for text in item.origin[:1]]
+    lines += [f"システムの受け取り方: 「{item.labels[0]}」{taken}"]
     lines += [f"システムの質問: 「{label}」のゲームがいいですか？" for label in question]
     return "\n".join([*lines, f"ユーザの最新の発言: 「{message}」"])
 
@@ -667,6 +704,13 @@ def _within(quote: str, words: str) -> bool:
     return bool(quote) and quote in words
 
 
+def _other_number(labels: list[str], text: str) -> bool:
+    """Whether the text says another number of the same thing than the names do (3D of 2D; no price), and not theirs."""
+    named, said = frozenset().union(*map(nlu.number_words, labels)), nlu.number_words(text)
+    kinds = {re.sub(r"\d", "", word) for word in named} - {""}
+    return not named & said and any(re.sub(r"\d", "", word) in kinds for word in said)
+
+
 def quoted(quote: str, text: str) -> bool:
     """Whether a quote is the text's: as written, or most of its letter pairs are (the model writes "金に糸目を付けない"
     for "金に糸目はつけない"). Stricter than `grounded`, which is for a mention of a word or two."""
@@ -704,7 +748,8 @@ def read_confirm(raw, items: list[Item], message: str, said: list[str], review: 
         wants, dislikes = answers.get("wants") == "yes", answers.get("dislikes") == "yes"
         quote, gone = str(answers.get("dislike_words") or ""), str(answers.get("withdraw_words") or "")
         if item.kind in ("anchor", "max_price", "min_price"):
-            found[item.id] = "remove" if answers.get("wants") == "no" and withdraws(gone, item) else "keep"
+            found[item.id] = "remove" if answers.get("wants") == "no" and withdraws(gone, item) and \
+                _says_more(gone, item.labels) else "keep"
             continue
         if item.kind == "new":  # an exclusion the message states: only a clear wish, with its words, speaks against it
             found[item.id] = "remove" if wants and not dislikes and quoted(gone, message) else "keep"
@@ -900,7 +945,7 @@ class ContextReading:
     - read: what the message put into the state, the effect of its answer to the question included
     - answered: the question the message answered (yes / no / no_preference), or None
     - changes: reconcile's changes (removed, reversed, dropped_anchors, cleared, answer, added, relation, the
-      stated prices; and for the log vetoed, answer_vetoed, ungrounded)
+      stated prices), the conditions it speaks for that were there before (kept); and for the log vetoed, answer_vetoed, ungrounded
     - unmatched: the wishes no tag can hold and the mentions nothing was linked to, to say they were not read
     - fallback: why the message could not be read (the state is then unchanged), or None
     - info: for the log (path, meaning, the raw review, the links, the prompt's length, the calls' timings)
@@ -978,6 +1023,8 @@ class ContextReader:
             pending_names.append(offer.words)
         after, changes = reconcile(state, pending, items, review, linked, message,
                                    confirmed, pending_names, decided is not None)
+        changes["kept"] = [i.value for i in items if i.id in info.get("agrees", []) and i.kind in ("include", "exclude")
+                           and i.value in getattr(after, i.kind)]
         read, answered = _what_was_read(state, pending, changes)
         return ContextReading(state=after, read=read, answered=answered, changes=changes,
                               unmatched=list(linked["unmatched"]), info=info)
@@ -1013,6 +1060,18 @@ class ContextReader:
         return [answer.get("stance") if isinstance(answer, dict) and answer.get("stance") in STANCES else ""
                 for answer in answers]
 
+    def _side(self, name: str, message: str, info: dict) -> str:
+        """The side of the thing that the message alone speaks on ("for", "against" or "none"); "" when the call
+        fails."""
+        try:
+            raw = self.complete([{"role": "system", "content": SIDE_PROMPT},
+                                 {"role": "user", "content": f"あるもの: 「{name}」\n発言: 「{message}」"}], SIDE_SCHEMA)
+        except (OSError, ValueError) as error:
+            raw = repr(error)
+        info.setdefault("sides", {})[name] = raw
+        side = raw.get("side") if isinstance(raw, dict) else None
+        return side if side in SIDES else ""
+
     def _objects(self, item: Item, question: list[str], message: str, info: dict) -> bool:
         """Whether the message objects to the reading of the item; no when the call fails."""
         try:
@@ -1041,11 +1100,24 @@ class ContextReader:
           studio that does not name it, or a condition said once more: this can be a protest it did not take for one,
           or small talk. So a condition the user's words speak against turns round only when the message, asked about
           alone (OBJECTION_PROMPT), objects to how the system took them.
+        - A condition the message speaks of (speaks_of), against the side the message alone takes (SIDE_PROMPT). The
+          review sees 嫌 in "インディー嫌だなんて言った？" and drops the wish it defends: that stays when the message objects to
+          something (OBJECTION_PROMPT) and speaks for the condition as it is. (Not for a budget: qwen3.5:9b puts
+          "10ドルより高くていいなんて言った？" into a plain sentence the wrong way round.) And one that the review leaves although
+          the message speaks against it goes if the second look agrees.
         - A thing the message is said to rule out, or to turn round: when the message alone wants it, it is wanted.
           "やっぱり一人用がいい" gives up co-op, and the review took it for a dislike of both."""
         changing = {item.id for item in items if review.verdicts.get(item.id, "keep") != "keep"}
-        links = [link for link in linked.get("links") or [] if link["ids"] and not link["ids"][0].isdigit()
-                 and grounded(link["text"], link.get("english", ""), message)]
+        sides: dict[str, str] = {}
+
+        def side(item: Item) -> str:
+            if item.id not in sides:
+                sides[item.id] = self._side(item.labels[0], message, info)
+            return sides[item.id]
+
+        said = [link for link in linked.get("links") or [] if link["ids"]
+                and grounded(link["text"], link.get("english", ""), message)]
+        links = [link for link in said if not link["ids"][0].isdigit()]
         asked = [_label(self.names, pending, "ja"), _label(self.names, pending, "en")] if pending else []
         named = names_item(asked, review.quote) or any(grounded(name, "", review.quote) for name in asked)
         beside_question = review.answer == "no" and not named and not (pending or "").startswith("price:")
@@ -1053,6 +1125,15 @@ class ContextReader:
         standing = {(item.kind, item.value) for item in items}
         others = [link for link in linked.get("links") or [] if link["ids"] and pending not in link["ids"]
                   and not any((link["polarity"], key) in standing for key in link["ids"])]
+        spoken = {item.id for item in items if item.kind in PRESENT and speaks_of(item, message, said, asked)}
+        for item in items:  # not a base game: one that the message names goes without a second look (_confirm)
+            if item.kind == "anchor" or item.id not in spoken - changing:
+                continue
+            if side(item) == OTHER_SIDE[item.kind]:
+                review.verdicts[item.id] = "remove"  # if the second look agrees
+                changing.add(item.id)
+            elif side(item) == SIDE_OF[item.kind]:  # for the reply: said again, not new
+                info.setdefault("agrees", []).append(item.id)
         quiet = not changing and not decided and not others and (review.answer == "none" or beside_question)
         known: dict[str, str] = {}
         unsaid: set[str] = set()
@@ -1061,7 +1142,8 @@ class ContextReader:
         for source in dict.fromkeys(text for item in asked_of for text in item.origin):
             read = [item for item in items if source in item.origin]
             for item, stance in zip(read, self._stances(source, [item.labels for item in read], info)):
-                seen[item.id].append(stance)
+                # "3Dゲームが苦手です" says nothing of 2D
+                seen[item.id].append("none" if _other_number(item.labels, source) else stance)
         # against the present status, and no message of the user speaks for it
         wrong = {item.id: item for item in asked_of if AGAINST[item.kind] in seen[item.id]
                  and PRESENT[item.kind] not in seen[item.id]}
@@ -1074,24 +1156,34 @@ class ContextReader:
             for item in games:
                 if agreed.get(item.id) != "remove":
                     del wrong[item.id]
+        question = asked[:1] if pending and not pending.startswith("price:") else []
         if quiet:  # nothing else says that the message is a protest, so that is asked
-            question = asked[:1] if pending and not pending.startswith("price:") else []
             for item in [item for item in wrong.values() if item.kind != "anchor"]:
                 if not self._objects(item, question, message, info):
                     del wrong[item.id]
         known.update({i: "remove" if item.kind == "anchor" else "reverse" for i, item in wrong.items()})
-        for item in asked_of:
-            if item.id in wrong or item.id not in changing:
+        # "インディー嫌だなんて言った？" of one that is wanted: it was right all along. Not so one that the user's words never
+        # spoke of, nor when the message is no protest ("推理系は昨日クリアして満足した")
+        changed = [item for item in asked_of if item.id in changing and item.id not in wrong]
+        stays = [item for item in changed if item.id in spoken and set(seen[item.id]) != {"none"}
+                 and side(item) == SIDE_OF[item.kind]
+                 and self._objects(item, question, message, info)]
+        for item in changed:
+            if item in stays:
                 continue
             if set(seen[item.id]) == {"none"} and names_item(item.labels, message):
                 unsaid.add(item.id)
-            elif PRESENT[item.kind] in seen[item.id] and not names_item(item.labels, message) and any(
-                    set(item.origin) & set(other.origin) for other in wrong.values()):
+            # one that was read right and that the message does not speak of stays when it is a protest about another
+            # of the same words, or when it takes another back and says nothing against this one
+            elif PRESENT[item.kind] in seen[item.id] and item.id not in spoken and (
+                    any(set(item.origin) & set(other.origin) for other in [*wrong.values(), *stays])
+                    or any(other.id in spoken for other in changed) and side(item) != OTHER_SIDE[item.kind]):
                 known[item.id] = "keep"
         review.verdicts.update(known)
-        if known:
+        if wrong:
             info["misread"] = {"quiet": quiet, "items": dict(known)}
-        if known and not decided and review.answer != "none" and not named:
+        about_kept = any(speaks_of(item, review.quote, [], []) for item in stays)  # its words are no answer
+        if (wrong or about_kept) and not decided and review.answer != "none" and not named:
             review.answer = "none"
             info["answer_of_protest"] = True
             if pending:  # the asked thing was only taken from the question, not from the words
@@ -1102,6 +1194,9 @@ class ContextReader:
                               "exclude": [k for k in linked["exclude"] if k != pending]}
                     links = [link for link in links if link in own]
 
+        for item in stays:
+            known[item.id] = review.verdicts[item.id] = "keep"
+            info.setdefault("agrees", []).append(item.id)
         if known:  # the words of the protest name the misread condition, not a new one beside it ("ストーリー")
             settled = [item for item in items if item.id in known]
             beside = [link for link in links if not set(link["ids"]) & {item.value for item in settled} and any(
@@ -1109,6 +1204,9 @@ class ContextReader:
             # nor do they put it back on the side it was wrongly on ("インディーは別に嫌じゃないよ？")
             beside += [link for link in linked["links"] if any(item.value in link["ids"] and item.kind == link["polarity"]
                                                               for item in settled if known[item.id] == "reverse")]
+            # nor do they say anything new of one that stays ("協力嫌いって言ったっけ？", linked to online co-op too)
+            beside += [link for link in linked["links"] if any(item.value in link["ids"] and (
+                item.kind != "anchor" or link["polarity"] == "exclude") for item in stays)]
             gone = {key for link in beside for key in link["ids"]}
             linked = {**linked, "links": [link for link in linked["links"] if link not in beside],
                       "include": [k for k in linked["include"] if k not in gone],
@@ -1121,6 +1219,9 @@ class ContextReader:
         if in_doubt:
             labels = [[_label(self.names, link["ids"][0], "ja"), _label(self.names, link["ids"][0], "en")] for link in links]
             wanted = [link for link, stance in zip(links, self._stances(message, labels, info)) if stance == "want"]
+            # "ホラーが好きなんて言った？" of a condition is no wish for it
+            wanted = [link for link in wanted if link not in in_doubt or not set(link["ids"]) & set(held)
+                      or self._side(link["text"], message, info) != "against"]
             keys = {key for link in wanted if link in in_doubt for key in link["ids"]}
             for item in items:
                 if item.id not in known and item.kind in ("include", "exclude") and item.value in keys:

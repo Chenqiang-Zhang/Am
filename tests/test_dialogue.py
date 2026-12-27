@@ -218,8 +218,8 @@ class FakeParser:
 def changes(**given):
     """reconcile's changes: nothing, but what is given."""
     added = {"include": [], "exclude": [], "anchors": [], **given.pop("added", {})}
-    return {"vetoed": [], "answer_vetoed": False, "ungrounded": [], "removed": [], "reversed": [], "dropped_anchors": [],
-            "cleared": [], "answer": "none", "added": added, "relation": None, "max_price": None, "min_price": None,
+    return {"vetoed": [], "answer_vetoed": False, "ungrounded": [], "removed": [], "kept": [], "reversed": [],
+            "dropped_anchors": [], "cleared": [], "answer": "none", "added": added, "relation": None, "max_price": None, "min_price": None,
             **given}
 
 
@@ -387,7 +387,7 @@ def test_the_response_says_what_a_later_message_took_back_turned_round_and_answe
         DialogueRequest(state=before, text="..."))["turn"]["user"]
     labels = lambda items: [item["label"] for item in items]  # noqa: E731
     assert labels(user["include"]) == ["Co-op", "Action"] and user["exclude"] == []  # Action once
-    assert labels(user["removed"]) == ["Horror"]
+    assert user["removed"] == [{"key": "tag:horror", "kind": "tag", "label": "Horror", "side": "include"}]
     assert user["reversed"] == [{"key": "tag:action", "kind": "tag", "label": "Action", "now": "include"}]
     assert user["dropped_anchors"] == [{"appid": "4", "name": "Game 4"}]
     assert user["cleared_budget"] and user["min_price"] == 5.0 and user["max_price"] is None
@@ -402,7 +402,16 @@ def test_the_response_says_what_a_later_message_took_back_turned_round_and_answe
         DialogueRequest(state=before, text="どこの会社でもいい"))["turn"]["user"]
     assert user["answer"] == {"question": {"key": "studio:valve", "kind": "studio", "label": "Valve"},
                               "answer": "no_preference", "typed": True}
-    assert user["unanswered"] is None and user["removed"] == []
+    assert user["unanswered"] is None and user["removed"] == [] and user["kept"] == []
+
+    # a condition that a protest agrees with, and one said once more: neither is new
+    def agreed(state, pending, text):
+        return ContextReading(state=state, changes=changes(kept=["tag:horror"], added={"exclude": ["tag:action"]}))
+
+    user = engine(FakeParser(), tmp_path, FakeContext(agreed)).turn(
+        DialogueRequest(state=before, text="ホラー嫌だなんて言った？アクションは嫌だけど"))["turn"]["user"]
+    assert [(item["label"], item["side"]) for item in user["kept"]] == [("Horror", "include"), ("Action", "exclude")]
+    assert user["include"] == [] and user["exclude"] == []
 
 
 def test_the_log_says_how_the_text_was_read(tmp_path):
@@ -422,7 +431,8 @@ def test_the_log_says_how_the_text_was_read(tmp_path):
     assert log[0]["context"] == {"path": "first", "unmatched": ["夜に"]}
     assert log[1]["context"] == {"path": "review", "meaning": "m", "raw": {"q": "unanswered"}, "links": [],
                                  "confirm": {"c0": {"wants": "no"}}, "confirm_failed": None,
-                                 "reread": None, "misread": None, "objects": None, "offer_reply": None, "changes": changes(), "unmatched": ["夜中"], "fallback": None, "prompt_chars": 1234,
+                                 "reread": None, "misread": None, "objects": None, "sides": None,
+                                 "offer_reply": None, "changes": changes(), "unmatched": ["夜中"], "fallback": None, "prompt_chars": 1234,
                                  "calls": [{"model": "x", "seconds": 1.0}]}
     assert log[2]["context"] is None and "correction" not in log[2]
 

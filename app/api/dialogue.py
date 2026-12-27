@@ -230,7 +230,7 @@ class DialogueEngine:
             return None, unread, None
         suggestion = self.suggest(state, user, unread, lang)
         settled = {"include": set(state.include), "exclude": set(state.exclude)}
-        handled = {item["key"] for name in ("removed", "reversed") for item in user[name]}
+        handled = {item["key"] for name in ("removed", "reversed", "kept") for item in user[name]}
         idle, chosen = set(suggestion.idle), None
         for offer in suggestion.offers:
             if offer.key in handled or offer.key in settled[offer.side]:
@@ -380,7 +380,7 @@ class DialogueEngine:
                        "raw": reading.info.get("raw"), "links": reading.info.get("links"),
                        "confirm": reading.info.get("confirm"), "confirm_failed": reading.info.get("confirm_failed"),
                        "reread": reading.info.get("reread"), "misread": reading.info.get("misread"),
-                       "objects": reading.info.get("objects"),
+                       "objects": reading.info.get("objects"), "sides": reading.info.get("sides"),
                        "offer_reply": reading.info.get("offer_reply"),
                        "changes": reading.changes,
                        "unmatched": reading.unmatched, "fallback": reading.fallback,
@@ -410,13 +410,15 @@ class DialogueEngine:
         """The response's turn.user: what the turn read from the text and did with it (app/web/src/types/dialogue.ts
         UserTurn, and turn_facts for the reply). A first message gives what the parser read. A later one gives in
         include / exclude / anchors and the prices what it added (new conditions, the keys it turned round, the
-        amounts it stated), its answer to the question in `answer` (typed), and what it took back apart: removed,
-        reversed (with the side each is on now), dropped_anchors, cleared_budget. `unanswered` is the question on
-        screen when the message did not answer it, `fallback` whether it could not be read (nothing changed)."""
+        amounts it stated), its answer to the question in `answer` (typed), and what it took back apart: removed
+        (with the side each was on), reversed (with the side each is on now), dropped_anchors, cleared_budget. `kept`
+        has the conditions it spoke for that were there before (with their side): said again, or defended in a
+        protest. `unanswered` is the question on screen when the message did not answer it, `fallback` whether it
+        could not be read (nothing changed)."""
         attribute = lambda key: self.names.attribute(key, lang)  # noqa: E731
         user = {"text": text or None, "include": [], "exclude": [], "anchors": [], "relation": None, "max_price": None,
-                "min_price": None, "unmatched": unmatched, "removed": [], "reversed": [], "dropped_anchors": [],
-                "cleared_budget": False, "answer": None, "unanswered": None, "fallback": False}
+                "min_price": None, "unmatched": unmatched, "removed": [], "kept": [], "reversed": [],
+                "dropped_anchors": [], "cleared_budget": False, "answer": None, "unanswered": None, "fallback": False}
         if parsed is not None:
             user.update(include=[attribute(k) for k in parsed.include], exclude=[attribute(k) for k in parsed.exclude],
                         anchors=[self.names.game(a) for a in parsed.anchors], relation=parsed.relation,
@@ -426,6 +428,9 @@ class DialogueEngine:
         elif reading is not None:
             changes = reading.changes
             added, turned = changes["added"], changes["reversed"]
+            on_side = lambda k: {**attribute(k), "side": "include" if k in before.include else "exclude"}  # noqa: E731
+            again = [k for side in ("include", "exclude") for k in added[side] if k in getattr(before, side)]
+            added = {**added, **{side: [k for k in added[side] if k not in again] for side in ("include", "exclude")}}
             # a key turned round is usually also a new mention (the review restates it on its new side): once
             include = dict.fromkeys(added["include"] + [k for k in turned if k in before.exclude])
             exclude = dict.fromkeys(added["exclude"] + [k for k in turned if k in before.include])
@@ -433,7 +438,8 @@ class DialogueEngine:
                 include=[attribute(k) for k in include], exclude=[attribute(k) for k in exclude],
                 anchors=[self.names.game(a) for a in added["anchors"]], relation=changes.get("relation"),
                 max_price=changes["max_price"], min_price=changes["min_price"],
-                removed=[attribute(k) for k in changes["removed"]],
+                removed=[on_side(k) for k in changes["removed"]],
+                kept=[on_side(k) for k in dict.fromkeys(changes["kept"] + again)],
                 reversed=[{**attribute(k), "now": "include" if k in before.exclude else "exclude"} for k in turned],
                 dropped_anchors=[self.names.game(a) for a in changes["dropped_anchors"]],
                 cleared_budget=bool(changes["cleared"]),
