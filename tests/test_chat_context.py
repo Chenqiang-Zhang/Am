@@ -1494,7 +1494,11 @@ def test_a_first_message_can_name_the_least_to_pay():
     never = lambda messages, schema: pytest.fail("no amount to ask about")  # noqa: E731
     # of two amounts the parser read the most to pay
     assert cc.with_limit("10ドル以上30ドル以下のRPG", TurnUpdate(include=["tag:rpg"], max_price=30), never).max_price == 30
-    assert cc.with_limit("安いRPG", parsed, never) == parsed
+    # "安めのパズル" came back as 500 yen, "金欠だけど長く遊べるやつ" as 0: the next question can ask for the amount
+    for made_up in (10, 0):
+        put = cc.with_limit("安いRPG", TurnUpdate(include=["tag:rpg"], max_price=made_up), never)
+        assert (put.max_price, put.include) == (None, ["tag:rpg"])
+    assert cc.with_limit("無料のRPG", TurnUpdate(max_price=0), never).max_price == 0
     assert cc.with_limit("10ドルのRPG", TurnUpdate(include=["tag:rpg"]), never).max_price is None
 
     def down(messages, schema):

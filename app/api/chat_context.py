@@ -324,7 +324,8 @@ AMOUNTS = {"too_much": "at_most", "at_most": "at_most", "can_pay": "can_pay",
            "too_little": "at_least", "minimum": "at_least", "other": "none"}
 # a number (not that of "3D"), or a word for no price at all
 WRITTEN_AMOUNT = re.compile(r"\d(?!\.?\d*d(?![a-z]))|[一二三四五六七八九十百千万]\s*(?:円|ドル)|ワンコイン|無料|タダ|\bfree\b|"
-                            r"\b(?:five|ten|fifteen|twenty|thirty|forty|fifty|sixty|hundred)\b.*\b(?:dollars?|bucks?)\b")
+                            r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten|twelve|fifteen|twenty|thirty|forty|fifty|sixty|"
+                            r"seventy|eighty|ninety|hundred)\b.*\b(?:dollars?|bucks?)\b")
 AMOUNT_WORDS = re.compile(r"\d[\d,.]*(?=\s*(?:円|ドル|dollars?|bucks?))|(?<=\$)\s*\d[\d,.]*")
 
 CONFIRM_PROMPT = """ゲームを探しているユーザとシステムの会話です。システムはユーザの言葉から条件を読み取って覚えますが、読み違えることがあります。
@@ -766,11 +767,13 @@ def limit_of(message: str, complete: Complete, info: dict, amount: str = "") -> 
 
 def with_limit(message: str, parsed, complete: Complete):
     """A first message's reading (chat_nlu's Parse, which knows only a maximum price) with the amount as the least to
-    pay when the message means that: "10ドル以上のRPG"."""
+    pay when the message means that ("10ドル以上のRPG"), and without one that the message does not write."""
     text = _plain(message)
+    if parsed.max_price is not None and not WRITTEN_AMOUNT.search(text):  # "安めのパズル" came back as 500 yen
+        return parsed.model_copy(update={"max_price": None})
     if len(set(AMOUNT_WORDS.findall(text))) > 1:  # "10ドル以上30ドル以下": the parser read the most to pay
         return parsed
-    if parsed.max_price and WRITTEN_AMOUNT.search(text) and limit_of(message, complete, {}) == "at_least":
+    if parsed.max_price and limit_of(message, complete, {}) == "at_least":
         return parsed.model_copy(update={"max_price": None, "min_price": parsed.max_price})
     return parsed
 
