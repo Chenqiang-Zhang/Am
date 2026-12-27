@@ -1,8 +1,9 @@
 """Reading a later message of the dialogue in its context: a review of the conditions as a ledger.
 
 A first message (no recent turns and no question on screen) is read by chat_nlu.py's parser alone (dialogue.py).
-From the second message on, a typed message is read with the conversation in view, in at most three LLM calls on
-DIALOGUE_CONTEXT_MODEL, and one more when it replies to an offer:
+From the second message on, a typed message is read with the conversation in view, in a few LLM calls on
+DIALOGUE_CONTEXT_MODEL (three at most, a short one for each message read again, and one more when it replies to an
+offer):
 
 1. review (one call): the LLM sees the last turns (what the user typed or pressed, what the system read, what it
    asked), the current conditions as a numbered ledger (c0, c1, ..., each with the turn it came from) and the
@@ -14,7 +15,13 @@ DIALOGUE_CONTEXT_MODEL, and one more when it replies to an offer:
    LLM never writes a key, nor which key to drop.
 2. link (only when there are new tag / game / studio mentions): chat_nlu's candidates, link call and the rules
    after it (Parser.link_mentions, the second half of a first message's parse), on the same model.
-3. second look (only when the review would drop or turn round a condition, or the message excludes something new):
+3. reread (only when the review would change a condition, makes nothing of the message or excludes something new):
+   the message a condition was read from, alone and without the conversation: does the user want it, want none of it,
+   or not speak of it? A protest ("I said I can't, didn't I?") seldom says what was misread, but the words it is about
+   do: when they say the opposite of the condition, the system had it backwards and it turns round. The new message
+   is asked about what it would exclude in the same way: "やっぱり一人用がいい" rules co-op out, and the review took it for
+   a dislike of both.
+4. second look (only when the review would drop or turn round a condition, or the message excludes something new):
    for just those conditions, whether the user dislikes it and whether the user still wants it, each with the user's
    own words that show it. The review finds what changes; asked for all in one choice, it takes "I never asked for
    that" for "I dislike that", and a new wish that rules an old one out names no condition.
@@ -35,7 +42,9 @@ messages from 16 to 9 of 134; notes on number words, spelled-out options for the
 did not help and are not here. With 53 harder messages added (pushbacks, changes of mind), the second look took the
 messages read right from 135 to 154 of 187 and the harmful misreadings from 23 to 11. Its rule on the words of an
 answer (read_confirm) comes from simulated dialogues: without it "うーん、パスで" to a tag question also dropped the
-base game.
+base game. With 47 more (protests that name nothing, "やっぱり△△がいい"), the reread and the review's rule on another wish
+took them from 191 to 217 of 246 and the harmful misreadings from 18 to 10; over 301 conditions that simulated users'
+messages were rightly read into, the reread said the opposite once.
 """
 
 from __future__ import annotations
@@ -44,7 +53,7 @@ import re
 import unicodedata
 from collections.abc import Callable
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from pydantic import ValidationError
 
@@ -76,6 +85,8 @@ MENTION_FLIP_NEEDS_VERDICT = True  # a new mention turns an existing key round o
 WITHDRAWAL_IS_NO_OPPOSITE = True  # the words that take a condition back do not also exclude a tag near it
 NUMBER_WORD_NAMES = True  # a 2-letter word with a digit ("2d", "4x") of an item's label names it, as a whole word
 CONFIRM_EXCLUSIONS = True  # a newly read exclusion is confirmed too
+REREAD = True  # the user's own words are read again, alone, before a condition changes
+ONE_NAME_ONE_TAG = True  # "Single-player" and "Singleplayer" are one condition
 TRIES = 2  # each call of this module, and one more when its output was no JSON object
 
 
@@ -126,7 +137,8 @@ currency: "USD"（ドル）/ "JPY"（円）/ null
 - 読み違いの指摘（「？」「え？」「なんで〇〇？」「〇〇って言ったよね」など）: ユーザが避けたいと言ったのに「欲しい」になっている条件は "avoid"。ユーザが言っていない条件は "drop"。
 - "avoid" と "want" の入れ替えは、ユーザがそのもの自体を避けたい・欲しいとはっきり言ったときだけ。そのときは mentions にもその言葉を新しい向き（polarity）で書く。そうでなければ "drop" か、いまの状態のまま。
 - 「〇〇じゃなくて△△」: 〇〇は "drop"（嫌いと言っていなければ "avoid" にしない）。△△は mentions に入れる。
-- 気が変わった・取り消した（「やっぱり〇〇はいい」「〇〇じゃなくてもいい」「〇〇はもういい」）: その条件は "drop"。逆の希望に変えたなら逆の状態。
+- 取り消した（「〇〇じゃなくてもいい」「〇〇はもういいや」「やっぱり〇〇はなしで」）: その条件は "drop"。
+- 別の希望に変えた（「やっぱり△△がいい」「△△のほうがいい」「△△にする」）: △△は欲しいものなので、mentions に "include" で書く。いまの条件のうち、△△と両立しないものはどれも "drop"、両立するものはそのまま。
 - 同じことの言い直しは、いまの状態のまま。mentions にも書かない。
 - 二重否定: 「嫌いじゃない」「苦手じゃない」は避けない（避ける条件なら "drop"、質問なら "either"）。「〇〇じゃないと嫌」は〇〇が欲しい。「〇〇すぎない」は〇〇を避ける。
 - 友達・家族・レビューなど他人の話は、ユーザ自身が欲しい・避けたいと言っている部分だけを条件にする。
@@ -192,6 +204,27 @@ OFFER_REPLIES = ["accept", "decline", "other"]
 OFFER_REPLY_SCHEMA = {"type": "object", "properties": {"reply": {"type": "string", "enum": OFFER_REPLIES}},
                       "required": ["reply"]}
 
+# The reread's system prompt: one message on its own, and what the system read from it.
+REREAD_PROMPT = """ゲームを探している人の発言と、システムがそこから読み取ったもの（ジャンル、遊び方、雰囲気など。p0, p1, …）を渡します。それぞれについて、その人がそれを求めているのか、避けたいのかを、発言だけから判断します。システムは求めているのか避けたいのかを逆に読むことがあるので、発言をよく読んでください。
+
+stance:
+- "want": それを求めている。ゲームの特徴として挙げただけのときも、それがないと困ると言うときも同じ（「〇〇のゲーム」「〇〇っぽいの」「〇〇がないと始まらない」）
+- "avoid": それを避けたい、苦手、合わない、いらない、もう十分、それ以外がいい、それ抜きがいい
+- "none": 発言はそれとは別のものの話で、それについては何も言っていない。または、嫌ではない、あってもかまわない、と言っているだけ
+
+それの名前が出てこなくても、同じことを別の言葉で言っていれば、その言葉で判断します。1つの発言の中で、あるものは求め、別のものは避けていることもあります。
+words: 判断のもとになった部分を、発言からそのまま書き抜く。なければ ""。
+
+例:
+- 「釣りは眠くなるんだよなあ」と「釣り」→ {"words": "眠くなるんだよなあ", "stance": "avoid"}
+- 「釣り抜きの田舎暮らし」と「釣り」→ {"words": "釣り抜き", "stance": "avoid"}。「田舎暮らし」→ {"words": "田舎暮らし", "stance": "want"}
+- 「釣り以外のスポーツ」と「スポーツ」→ {"words": "スポーツ", "stance": "want"}。「釣り」→ {"words": "釣り以外", "stance": "avoid"}
+- 「釣りができなきゃ買わない」と「釣り」→ {"words": "できなきゃ買わない", "stance": "want"}
+- 「魚をとってのんびり暮らすの」と「釣り」→ {"words": "魚をとって", "stance": "want"}
+- 「お城が出てくるやつ」と「釣り」→ {"words": "", "stance": "none"}
+- 「釣りが嫌とは言ってない」と「釣り」→ {"words": "嫌とは言ってない", "stance": "none"}
+- 「景色がよければ釣りもありかな」と「釣り」→ {"words": "釣りもありかな", "stance": "none"}"""
+
 CONFIRM_PROMPT = """ゲームを探しているユーザとシステムの会話です。システムはユーザの言葉から条件を読み取って覚えますが、読み違えることがあります。
 条件ごとに、ユーザ本人の気持ちについての質問に答えてください。根拠はユーザ自身の言葉だけです。システムの読み取りや質問は根拠になりません。
 
@@ -231,6 +264,8 @@ class Item:
     value: str | float
     text: str
     labels: list[str] = field(default_factory=list)  # its names (ja, en), to see whether a message names it
+    # the typed messages it was read from (none for a button, or for an answer to a question)
+    origin: tuple[str, ...] = ()
 
 
 def same_words(text: str, labels: list[str]) -> bool:
@@ -319,15 +354,21 @@ def _read_text(read: dict, names, lang: str) -> str:
 def ledger(state: ChatState, names, lang: str, history: list[dict]) -> list[Item]:
     """The state's conditions as numbered items, each with where it came from (the latest turn that put it)."""
 
-    def origin(test) -> str:
-        """Where the item came from, as written in the ledger."""
+    def origin(test) -> tuple[str, tuple[str, ...]]:
+        """Where the item came from, as written in the ledger, and the messages it was read from: the latest first,
+        up to a button or an answer that put it there."""
+        where, sources = "", []
         for number in range(len(history), 0, -1):
             turn = history[number - 1]
             found = test(turn)
-            if found:
-                words = f"「{turn['user']}」" if turn.get("user") else ""
-                return f"（[{number}]の{found.replace('発言', '発言' + words, 1)}）"
-        return ""
+            if not found:
+                continue
+            words = f"「{turn['user']}」" if turn.get("user") else ""
+            where = where or f"（[{number}]の{found.replace('発言', '発言' + words, 1)}）"
+            if found != "発言から" or not turn.get("user"):
+                break
+            sources.append(turn["user"])
+        return where, tuple(sources)
 
     def from_turn(key: str, side: str):
         def test(turn):
@@ -341,17 +382,17 @@ def ledger(state: ChatState, names, lang: str, history: list[dict]) -> list[Item
 
     items: list[Item] = []
     for key in state.include:
-        where = origin(from_turn(key, "include"))
-        items.append(Item("", "include", key, f"「{_label(names, key, lang)}」いま: 欲しい" + where))
+        where, source = origin(from_turn(key, "include"))
+        items.append(Item("", "include", key, f"「{_label(names, key, lang)}」いま: 欲しい" + where, origin=source))
     for key in state.exclude:
-        where = origin(from_turn(key, "exclude"))
-        items.append(Item("", "exclude", key, f"「{_label(names, key, lang)}」いま: 避ける" + where))
+        where, source = origin(from_turn(key, "exclude"))
+        items.append(Item("", "exclude", key, f"「{_label(names, key, lang)}」いま: 避ける" + where, origin=source))
     for appid in state.anchors:
         relation = state.relation or "similar"
         text = "基準のゲーム: " + RELATION_WORDS["ja"][relation].format(name=names.game(appid)["name"])
-        items.append(Item("", "anchor", appid, text + origin(
-            lambda turn, a=appid: "発言から" if a in [str(x) for x in (turn.get("read") or {}).get("anchors") or []]
-            else None)))
+        where, source = origin(lambda turn, a=appid: "発言から" if a in [
+            str(x) for x in (turn.get("read") or {}).get("anchors") or []] else None)
+        items.append(Item("", "anchor", appid, text + where, origin=source))
     for kind in ("max_price", "min_price"):
         amount = getattr(state, kind)
         if amount is not None:
@@ -363,7 +404,7 @@ def ledger(state: ChatState, names, lang: str, history: list[dict]) -> list[Item
                         return "ボタンの答え" if not turn.get("user") else "発言を質問への答えとして"
                     return "発言から"
                 return None
-            items.append(Item("", kind, float(amount), _price_text(kind, float(amount), "ja") + origin(test)))
+            items.append(Item("", kind, float(amount), _price_text(kind, float(amount), "ja") + origin(test)[0]))
     for number, item in enumerate(items):
         item.id = f"c{number}"
         if item.kind in ("include", "exclude"):
@@ -525,6 +566,43 @@ def new_exclusions(linked: dict, state: ChatState, pending: str | None, message:
             and not set(link["ids"]) & known and grounded(link["text"], link.get("english", ""), message)]
 
 
+STANCES = ["want", "avoid", "none"]
+PRESENT = {"include": "want", "anchor": "want", "exclude": "avoid"}  # what the words of a condition should say
+AGAINST = {"include": "avoid", "anchor": "avoid", "exclude": "want"}
+
+
+def reread_schema(count: int) -> dict:
+    one = {"type": "object", "properties": {"words": {"type": "string"}, "stance": {"type": "string", "enum": STANCES}},
+           "required": ["words", "stance"]}
+    ids = [f"p{number}" for number in range(count)]
+    return {"type": "object", "properties": {i: one for i in ids}, "required": ids}
+
+
+def reread_text(message: str, labels: list[list[str]]) -> str:
+    """The reread's user message: a message of the user and the names (ja, en) of what was read from it."""
+    lines = [f"発言: 「{message}」", "読み取ったもの:"]
+    for number, (name, *english) in enumerate(labels):
+        other = [text for text in english if _plain(text) != _plain(name)]
+        lines.append(f"p{number}: {name}" + (f"（{other[0]}）" if other else ""))
+    return "\n".join(lines)
+
+
+def one_name(linked: dict, keys: list[str], names) -> dict:
+    """The links with each tag that has the name of one of `keys` (spaces, marks and case aside) put as that key: the
+    graph has "Single-player" and "Singleplayer", and a wish for the one must not leave the other excluded."""
+    def plain(key: str) -> str:
+        return re.sub(r"[\W_]+", "", _plain(_label(names, key, "en")))
+
+    known = {plain(key): key for key in reversed(keys) if key.startswith("tag:")}
+
+    def put(ids: list[str]) -> list[str]:
+        return list(dict.fromkeys(i if i in keys or not i.startswith("tag:") else known.get(plain(i), i) for i in ids))
+
+    include = put(linked["include"])
+    return {**linked, "include": include, "exclude": [k for k in put(linked["exclude"]) if k not in include],
+            "links": [{**link, "ids": put(link["ids"])} for link in linked.get("links") or []]}
+
+
 YES_NO = {"type": "string", "enum": ["yes", "no"]}
 WORDS = {"type": "string"}
 
@@ -591,11 +669,14 @@ def read_confirm(raw, items: list[Item], message: str, said: list[str], review: 
     # an answer about the budget without its words: the message is about the budget
     answer = review.quote or (message if (pending or "").startswith("price:") else "")
 
+    # a wish for the asked thing can rule an old one out ("一人用がいい" and co-op); a no or a shrug cannot
+    wished = review.answer == "yes" and not (pending or "").startswith("price:")
+
     def withdraws(gone: str, item: Item) -> bool:
         if not answered:
             return any(quoted(gone, text) for text in said)
         return quoted(gone, message) and (
-            not (_within(gone, answer) or _within(answer, gone)) or names_item(item.labels, gone))
+            wished or not (_within(gone, answer) or _within(answer, gone)) or names_item(item.labels, gone))
 
     found = {}
     for item in items:
@@ -855,13 +936,21 @@ class ContextReader:
                 linked = self.parser.link_mentions(message, review.mentions)
             except (OSError, ValueError) as error:
                 return _unchanged(state, info, repr(error))
+            if ONE_NAME_ONE_TAG:
+                linked = one_name(linked, state.include + state.exclude + ([pending] if pending else []), self.names)
             decided = self._offer_reply(offer, message, lang, info) if offer else None
             if decided:
                 review.answer = {"accept": BUTTON_TO_ANSWER[offer.answer("yes")],
                                  "decline": BUTTON_TO_ANSWER[offer.answer("no")], "other": "none"}[decided]
                 if decided != "other" and not grounded(review.quote, "", message):
                     review.quote = message
-            confirmed = self._confirm(state, pending, history, items, review, linked, message, lang, info)
+            known, unsaid = {}, set()
+            if REREAD:
+                linked, known, unsaid = self._reread(state, pending, history, items, review, linked, message, lang,
+                                                     decided, info)
+            confirmed = known | self._confirm(state, pending, history, [i for i in items if i.id not in known], review,
+                                              linked, message, lang, info)
+            confirmed |= {i: "remove" for i in unsaid if confirmed.get(i, "keep") == "keep"}
         finally:
             TIMINGS.reset(token)
         info["links"] = linked["links"]
@@ -890,6 +979,122 @@ class ContextReader:
             return None
         info["offer_reply"] = reply = raw.get("reply") if isinstance(raw, dict) else None
         return reply if reply in OFFER_REPLIES else None
+
+    def _stances(self, message: str, labels: list[list[str]], info: dict) -> list[str]:
+        """For each of the things, whether the message alone wants it ("want"), wants none of it ("avoid") or neither
+        ("none"); "" when the call fails."""
+        try:
+            raw = self.complete([{"role": "system", "content": REREAD_PROMPT},
+                                 {"role": "user", "content": reread_text(message, labels)}],
+                                reread_schema(len(labels)))
+        except (OSError, ValueError) as error:
+            raw = repr(error)
+        info.setdefault("reread", []).append({"message": message, "of": [names[0] for names in labels], "raw": raw})
+        answers = [raw.get(f"p{number}") if isinstance(raw, dict) else None for number in range(len(labels))]
+        return [answer.get("stance") if isinstance(answer, dict) and answer.get("stance") in STANCES else ""
+                for answer in answers]
+
+    def _reread(self, state: ChatState, pending: str | None, history: list[dict], items: list[Item], review: Review,
+                linked: dict, message: str, lang: str, decided: str | None,
+                info: dict) -> tuple[dict, dict[str, str], set[str]]:
+        """Reads the user's own words again, one message at a time and without the conversation, and compares: the
+        links with the polarity put right, the conditions this settles (item id -> "reverse" / "remove" / "keep"),
+        and those that at least go.
+
+        - A condition the review would change, against the messages it was read from. When one says the opposite and
+          none speaks for it, the system had misread it, whatever the review makes of the protest: it turns round (a
+          base game goes), and what was read right from the same message stays. When they say nothing of the condition
+          and the user now objects to it by name, it goes. The words of such a protest do not also answer the
+          question on screen, unless they name it.
+          A base game also needs the second look to agree.
+        - Every condition, when the review makes nothing of the message or only a no to the question about a tag or
+          studio that does not name it: this can be a protest it did not take for one, or small talk. So the second
+          look must see the misreading too; one wrong reread would turn a right condition round.
+        - A thing the message is said to rule out, or to turn round: when the message alone wants it, it is wanted.
+          "やっぱり一人用がいい" gives up co-op, and the review took it for a dislike of both."""
+        changing = {item.id for item in items if review.verdicts.get(item.id, "keep") != "keep"}
+        links = [link for link in linked.get("links") or [] if link["ids"] and not link["ids"][0].isdigit()
+                 and grounded(link["text"], link.get("english", ""), message)]
+        asked = [_label(self.names, pending, "ja"), _label(self.names, pending, "en")] if pending else []
+        named = names_item(asked, review.quote) or any(grounded(name, "", review.quote) for name in asked)
+        beside_question = review.answer == "no" and not named and not (pending or "").startswith("price:")
+        others = [link for link in linked.get("links") or [] if link["ids"] and pending not in link["ids"]]
+        quiet = not changing and not decided and not others and (review.answer == "none" or beside_question)
+        known: dict[str, str] = {}
+        unsaid: set[str] = set()
+        seen: dict[str, list[str]] = {item.id: [] for item in items}
+        asked_of = [item for item in items if item.kind in PRESENT and (item.id in changing or quiet)]
+        for source in dict.fromkeys(text for item in asked_of for text in item.origin):
+            read = [item for item in items if source in item.origin]
+            for item, stance in zip(read, self._stances(source, [item.labels for item in read], info)):
+                seen[item.id].append(stance)
+        # against the present status, and no message of the user speaks for it
+        wrong = {item.id: item for item in asked_of if AGAINST[item.kind] in seen[item.id]
+                 and PRESENT[item.kind] not in seen[item.id]}
+        # nothing else says that the message is a protest, or the reread is of a game ("Rustっぽいの" came back as
+        # "avoid"): the second look must agree
+        unsure = [item for item in wrong.values() if quiet or item.kind == "anchor"]
+        if unsure:
+            # read as a protest, not as an answer, whose words would count for the question only
+            as_protest = replace(review, answer="none", verdicts={item.id: "reverse" for item in unsure})
+            agreed = self._confirm(state, pending, history, unsure, as_protest, {}, message, lang, info)
+            for item in unsure:
+                if agreed.get(item.id) != ("remove" if item.kind == "anchor" else "reverse"):
+                    del wrong[item.id]
+        known.update({i: "remove" if item.kind == "anchor" else "reverse" for i, item in wrong.items()})
+        for item in asked_of:
+            if item.id in wrong or item.id not in changing:
+                continue
+            if set(seen[item.id]) == {"none"} and names_item(item.labels, message):
+                unsaid.add(item.id)
+            elif PRESENT[item.kind] in seen[item.id] and not names_item(item.labels, message) and any(
+                    set(item.origin) & set(other.origin) for other in wrong.values()):
+                known[item.id] = "keep"
+        review.verdicts.update(known)
+        if known:
+            info["misread"] = {"quiet": quiet, "items": dict(known)}
+        if known and not decided and review.answer != "none" and not named:
+            review.answer = "none"
+            info["answer_of_protest"] = True
+            if pending:  # the asked thing was only taken from the question, not from the words
+                own = [link for link in linked["links"] if pending not in link["ids"] or names_item(asked, link["text"])
+                       and quoted(link["text"], message)]
+                if len(own) < len(linked["links"]):
+                    linked = {**linked, "links": own, "include": [k for k in linked["include"] if k != pending],
+                              "exclude": [k for k in linked["exclude"] if k != pending]}
+                    links = [link for link in links if link in own]
+
+        if known:  # the words of the protest name the misread condition, not a new one beside it ("ストーリー")
+            settled = [item for item in items if item.id in known]
+            beside = [link for link in links if not set(link["ids"]) & {item.value for item in settled} and any(
+                same_words(words, item.labels) for item in settled for words in (link["text"], link.get("english", "")))]
+            # nor do they put it back on the side it was wrongly on ("インディーは別に嫌じゃないよ？")
+            beside += [link for link in links if any(item.value in link["ids"] and item.kind == link["polarity"]
+                                                     for item in settled if known[item.id] == "reverse")]
+            gone = {key for link in beside for key in link["ids"]}
+            linked = {**linked, "links": [link for link in linked["links"] if link not in beside],
+                      "include": [k for k in linked["include"] if k not in gone],
+                      "exclude": [k for k in linked["exclude"] if k not in gone]}
+            links = [link for link in links if link not in beside]
+        held = {item.value: item for item in items if item.kind in ("include", "exclude") and item.id not in known}
+        settled_no = {item.value for item in items if item.kind == "exclude"} | {pending}
+        in_doubt = [link for link in links if link["polarity"] == "exclude" and not set(link["ids"]) & settled_no or any(
+            held[key].id in changing and held[key].kind == "exclude" for key in link["ids"] if key in held)]
+        if in_doubt:
+            labels = [[_label(self.names, link["ids"][0], "ja"), _label(self.names, link["ids"][0], "en")] for link in links]
+            wanted = [link for link, stance in zip(links, self._stances(message, labels, info)) if stance == "want"]
+            keys = {key for link in wanted if link in in_doubt for key in link["ids"]}
+            for item in items:
+                if item.id not in known and item.kind in ("include", "exclude") and item.value in keys:
+                    known[item.id] = "keep" if item.kind == "include" else "reverse"
+                    review.verdicts[item.id] = known[item.id]
+            if keys:
+                new = [{**link, "polarity": "include"} if set(link["ids"]) & keys else link for link in linked["links"]]
+                include = list(dict.fromkeys(linked["include"] + [k for k in linked["exclude"] if k in keys]))
+                linked = {**linked, "links": new, "include": include,
+                          "exclude": [k for k in linked["exclude"] if k not in keys]}
+                info["wished"] = sorted(keys)
+        return linked, known, unsaid
 
     def _confirm(self, state: ChatState, pending: str | None, history: list[dict], items: list[Item], review: Review,
                  linked: dict, message: str, lang: str, info: dict) -> dict[str, str]:

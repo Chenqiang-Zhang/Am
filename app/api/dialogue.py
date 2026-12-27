@@ -347,6 +347,7 @@ class DialogueEngine:
             context = {"path": reading.info.get("path", "review"), "meaning": reading.info.get("meaning"),
                        "raw": reading.info.get("raw"), "links": reading.info.get("links"),
                        "confirm": reading.info.get("confirm"), "confirm_failed": reading.info.get("confirm_failed"),
+                       "reread": reading.info.get("reread"), "misread": reading.info.get("misread"),
                        "offer_reply": reading.info.get("offer_reply"),
                        "changes": reading.changes,
                        "unmatched": reading.unmatched, "fallback": reading.fallback,
