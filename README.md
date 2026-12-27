@@ -16,6 +16,7 @@
 ├── utils/                 バックエンドと評価で共有する部品
 │   ├── settings.py        環境変数の読み込み
 │   ├── llm_client.py      LLM クライアント
+│   ├── ollama.py          Ollama の呼び出し（JSON スキーマ付き、7.6 で使う）
 │   └── graph_reader.py    Neo4j の読み出し（Cypher はここだけ）
 ├── kg/                    グラフの構築（5節）
 │   ├── build.py           実行（--graph ucsd|live）
@@ -411,8 +412,17 @@ LLM（既定は `qwen3.5:9b`）が、ユーザ情報から好みを読み、グ�
 - Ollama につながらないとき、時間内に答えないとき、答えが使えないときは、条件なしの共プレイにする（`default`）。
 - 共プレイのクエリは、LLM が考えている間に実行しておく。
 - 選んだ経路は 1 時間覚えておき、同じ人にもう一度聞かない（API を再起動すると消える）。
-- 評価では、`recommend_home()` に隠すゲームを `hidden_appids` で渡す。そのゲームは、LLM に渡す情報にも、クエリにも入らない。1 回ごとに LLM を 1 回呼ぶ。
-- モデルと待ち時間は、環境変数 `HOME_PATH_MODEL` と `HOME_PATH_TIMEOUT`（秒、既定は 45）で変えられる。
+- 評価では、`recommend_home()` に隠すゲームを `hidden_appids` で渡す。そのゲームは、LLM に渡す情報にも、クエリにも入らない。1 回ごとに LLM を 1 回呼ぶ。温度 0、シード固定でも、同じ人への答え（選ぶタグなど）がたまに変わる。
+- モデル、Ollama の URL、待ち時間は、`.env` の `HOME_PATH_MODEL`、`HOME_PATH_BASE_URL`（既定は `http://ollama:11434`。`/v1` は付けない）、`HOME_PATH_TIMEOUT`（秒、既定は 45）で変えられる。
+
+使う前に、Ollama を起動してモデルを取得する。
+
+```bash
+docker compose --profile llm up -d ollama                       # GPU を使う場合は 2 節
+docker compose --profile llm exec ollama ollama pull qwen3.5:9b   # モデルの取得（初回のみ）
+```
+
+動作を確かめたのは、Mac の Ollama 0.40.25。2 節の `0.11.11` は qwen3.5 が出る前の版なので、その版を使うサーバでは、`HOME_PATH_MODEL` に別のモデルを指定する（ほかのモデルでの精度は測っていない）。
 
 ## 8. オフライン評価
 

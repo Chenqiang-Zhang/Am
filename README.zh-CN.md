@@ -16,6 +16,7 @@
 ├── utils/                 后端与评估共用的部件
 │   ├── settings.py        读取环境变量
 │   ├── llm_client.py      LLM 客户端
+│   ├── ollama.py          调用 Ollama（带 JSON 模式，7.6 使用）
 │   └── graph_reader.py    Neo4j 读取（Cypher 只写在这里）
 ├── kg/                    图的构建（第 5 节）
 │   ├── build.py           运行（--graph ucsd|live）
@@ -410,8 +411,17 @@ LLM（默认 `qwen3.5:9b`）从用户信息中读出喜好，决定沿图上的�
 - 连不上 Ollama、未在时限内回答或回答无法使用时，采用不带条件的共玩（`default`）。
 - 共玩的查询在 LLM 思考期间就先执行。
 - 选定的路径保留 1 小时，期间不再为同一个人询问 LLM（重启 API 后清空）。
-- 评估时，把被隐藏的游戏通过 `hidden_appids` 传给 `recommend_home()`。这些游戏既不进入传给 LLM 的信息，也不进入查询。每次评估调用 1 次 LLM。
-- 模型和等待时间可用环境变量 `HOME_PATH_MODEL` 和 `HOME_PATH_TIMEOUT`（秒，默认 45）修改。
+- 评估时，把被隐藏的游戏通过 `hidden_appids` 传给 `recommend_home()`。这些游戏既不进入传给 LLM 的信息，也不进入查询。每次评估调用 1 次 LLM。即使温度为 0、种子固定，对同一个人的回答（所选标签等）偶尔也会变化。
+- 模型、Ollama 的 URL 和等待时间可用 `.env` 中的 `HOME_PATH_MODEL`、`HOME_PATH_BASE_URL`（默认 `http://ollama:11434`，不加 `/v1`）、`HOME_PATH_TIMEOUT`（秒，默认 45）修改。
+
+使用前先启动 Ollama 并获取模型。
+
+```bash
+docker compose --profile llm up -d ollama                       # 使用 GPU 时见第 2 节
+docker compose --profile llm exec ollama ollama pull qwen3.5:9b   # 获取模型（仅首次）
+```
+
+确认可用的环境是 Mac 上的 Ollama 0.40.25。第 2 节的 `0.11.11` 早于 qwen3.5 的发布，使用该版本的服务器请在 `HOME_PATH_MODEL` 中指定其他模型（未测过其他模型的精度）。
 
 ## 8. 离线评估
 
