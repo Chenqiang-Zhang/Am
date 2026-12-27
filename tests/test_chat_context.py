@@ -193,6 +193,10 @@ def test_the_prompt_is_the_measured_one():
         "fa771bdce3af90a125ff665f9bf9cb6ef91a21d17cf1c8a5576acf30d0ec2c43"
     assert hashlib.sha256(cc.REREAD_PROMPT.encode()).hexdigest() == \
         "4dcd732f20c7aabfd4cbc3302f29a4950402e024211c7573b4b9d691035ed75c"
+    assert hashlib.sha256(cc.ADDRESS_PROMPT.encode()).hexdigest() == \
+        "bb5b4f3e9300f34fe680819a699a00d922977a2191db5f0455ce38e2340739d8"
+    assert hashlib.sha256(cc.TOPIC_PROMPT.encode()).hexdigest() == \
+        "d49779e599768b8bc4e9290dd389532da107301b421a00db316509513759be91"
     assert hashlib.sha256(cc.SIDE_PROMPT.encode()).hexdigest() == \
         "b7b1391a6d9d49e4ccd3a4c08fac936e0eaf43589381d8d2a1551e1edf6f96d1"
     assert list(cc.SIDE_SCHEMA["properties"]) == ["plain", "side"]  # the plain sentence before the side
@@ -595,7 +599,7 @@ def test_a_link_call_that_fails_changes_nothing():
 
 
 def test_an_output_cut_off_at_the_token_cap_is_asked_for_once_more():
-    outputs = [{}, {"meaning": "", "q_words": "うん", "q": "want", "mentions": []}]
+    outputs = [{}, {"meaning": "", "q_words": "うん", "q": "want", "mentions": []}, {"to": "question"}]
     reading = cc.ContextReader(Linker(), NAMES, lambda messages, schema: outputs.pop(0)).read(
         ChatState(recent=[turn("何か面白いの", {}, asked="tag:cute")]), "tag:cute", "うん", "ja")
     assert reading.fallback is None and reading.answered == RecentAnswer(key="tag:cute", answer="yes") and not outputs
@@ -732,19 +736,27 @@ def test_the_price_question_on_screen_may_name_the_amount():
 
 # ---- the reread: the user's own words again, one message at a time ----
 
-def reread(state, message, stances, pending=None, links=(), confirm=None, objects=None, sides=None, **raw):
+def reread(state, message, stances, pending=None, links=(), confirm=None, objects=None, sides=None, to=None,
+           about=None, **raw):
     """`read`, with the reread's answers: {message: {label: stance}} ("none" for the rest), whether the message
     objects to the reading ("yes" / "no"; without it, that call fails), and the side it speaks on: {label: side}, or
-    {(label, message): side} for one message (that call fails for the rest). Also gives what was asked of the reread: [(message, labels)]."""
+    {(label, message): side} for one message (that call fails for the rest); `to`: whom it speaks to while a question
+    is on the screen, `about`: what it is about (without them, those calls fail). Also gives what was asked of the reread: [(message, labels)]."""
     review = {"meaning": "", "mentions": [], "relation": None, "max_price": None, "min_price": None, "currency": None,
               **({"q": "unanswered"} if pending else {}), **raw}
     asked = []
+    addressed.clear()
 
     def complete(messages, schema):
         if "meaning" in schema["properties"]:
             return review
         if messages[0]["content"] == cc.OBJECTION_PROMPT:
             return {"objects": objects} if objects else {}
+        if messages[0]["content"] == cc.ADDRESS_PROMPT:
+            addressed.append(messages[1]["content"])
+            return {"to": to} if to else {}
+        if messages[0]["content"] == cc.TOPIC_PROMPT:
+            return {"about": about} if about else {}
         if messages[0]["content"] == cc.SIDE_PROMPT:
             thing, said = (line.split("「", 1)[1][:-1] for line in messages[1]["content"].split("\n"))
             side = (sides or {}).get((thing, said), (sides or {}).get(thing))
@@ -758,6 +770,9 @@ def reread(state, message, stances, pending=None, links=(), confirm=None, object
                 for i, label in enumerate(labels)}
 
     return cc.ContextReader(Linker(links), NAMES, complete).read(state, pending, message, "ja"), asked
+
+
+addressed: list[str] = []  # what the last `reread` asked with ADDRESS_PROMPT
 
 
 MISREAD = ChatState(include=["tag:horror", "tag:puzzle"], recent=[
@@ -984,6 +999,102 @@ def test_the_answer_beside_a_protest_counts_unless_its_words_are_the_protest():
     message = "ホラー嫌だなんて言った？"
     reading, _ = reread(RIGHT, message, RIGHT_WORDS, q="avoid", q_words=message, **given)
     assert (reading.state.include, reading.state.exclude) == (["tag:horror", "tag:puzzle"], [])
+
+
+def test_a_protest_is_no_answer_to_the_question_on_screen():
+    words = {"怖くないパズル": {"ホラー": "avoid", "パズル": "want"}}
+    protest = "え、逆なんだけど"  # the review took it for a no to the budget: "more than $10"
+    for amounts in ({}, {"min_price": 10}, {"max_price": 10}):
+        reading, _ = reread(MISREAD, protest, words, pending="price:10", to="reading", objects="yes", about="none",
+                            sides={("ホラー", "怖くないパズル"): "against"}, q="no", q_words=protest, **amounts)
+        assert reading.state.min_price is None and reading.state.max_price is None and reading.answered is None
+        # and heard as a protest, it puts the misread condition right
+        assert reading.state.exclude == ["tag:horror"] and reading.state.include == ["tag:puzzle"]
+    assert addressed == ["ユーザの前の発言: 「怖くないパズル」\nシステムの受け取り方: 欲しい: ホラー、パズル\n"
+                         "システムの質問: 「予算は $10 以下でいいですか？」\nユーザの最新の発言: 「え、逆なんだけど」"]
+    # the review drops what was right: the misread one turns round all the same, and the other stays
+    reading, _ = reread(MISREAD, protest, words, pending="price:10", to="reading", objects="yes", about="none",
+                        sides={("ホラー", "怖くないパズル"): "against"}, q="no", q_words=protest, c1="drop",
+                        confirm={"c1": {"wants": "no", "withdraw_words": protest, "want_words": ""}})
+    assert reading.state.exclude == ["tag:horror"] and reading.state.include == ["tag:puzzle"]
+    # about a condition that is right: only the asked thing goes from what the review linked
+    reading, _ = reread(RIGHT, "怖いのがいいなんて言ってないけど", RIGHT_WORDS, pending="tag:cute", to="other", objects="yes",
+                        about="c0", links=[link("怖いの", ["tag:cute"], "exclude", "Cute")], q="avoid",
+                        q_words="怖いのがいいなんて言ってないけど")
+    assert reading.state.exclude == [] and reading.answered is None
+
+
+def test_an_answer_that_sounds_like_a_protest_counts():
+    message = "それはちょっと"
+    for to, objects, about in (("question", "yes", "c0"), ("both", "yes", "c0"), ("reading", "no", "c0"),
+                               ("other", None, "c0"), (None, "yes", "c0"), ("reading", "yes", None),
+                               ("reading", "yes", "q"), ("other", "yes", "none")):
+        reading, _ = reread(RIGHT, message, RIGHT_WORDS, pending="tag:cute", to=to, objects=objects, about=about,
+                            q="avoid", q_words=message)
+        assert reading.state.exclude == ["tag:cute"], (to, objects, about)
+    # not asked when the words name the question
+    for pending, message, answer in (("tag:cute", "かわいいのはちょっと", "avoid"), ("price:10", "10ドルより高くていい", "no")):
+        reading, _ = reread(RIGHT, message, RIGHT_WORDS, pending=pending, to="reading", objects="yes", about="c0",
+                            q=answer, q_words=message)
+        assert addressed == [] and reading.answered.answer == "no"
+
+
+def test_a_protest_shaped_answer_must_go_the_way_the_message_does():
+    message = "そう書いたよね？"  # "I wrote so": a wish said once more, which the review took for a no
+    for q, side, include, exclude in (("avoid", "for", [], []), ("avoid", "against", [], ["tag:cute"]),
+                                      ("want", "for", ["tag:cute"], []), ("want", "against", [], [])):
+        reading, _ = reread(RIGHT, message, RIGHT_WORDS, pending="tag:cute", to="reading", objects="yes", about="q",
+                            sides={("かわいい", message): side}, q=q, q_words=message)
+        assert reading.state.exclude == exclude and reading.state.include == [*RIGHT.include, *include], (q, side)
+    # which side is unsure of a budget: a no that points out a misreading is none
+    for q, to, prices in (("no", "reading", (None, None)), ("no", "other", (None, 10)), ("yes", "reading", (10, None))):
+        reading, _ = reread(RIGHT, message, RIGHT_WORDS, pending="price:10", to=to, objects="yes", about="q", q=q,
+                            q_words=message)
+        assert (reading.state.max_price, reading.state.min_price) == prices, (q, to)
+
+
+def test_an_answer_beside_a_protest_counts():
+    words = {"怖くないパズル": {"ホラー": "avoid", "パズル": "want"}}
+    message = "いらない。あと怖くないって書いたけど"
+    for to, exclude in (("both", ["tag:horror", "tag:cute"]), (None, ["tag:horror"])):
+        reading, _ = reread(MISREAD, message, words, pending="tag:cute", to=to, c0="avoid", q="avoid", q_words="いらない",
+                            sides={("ホラー", "怖くないパズル"): "against"})
+        assert sorted(reading.state.exclude) == sorted(exclude) and reading.state.include == ["tag:puzzle"], to
+
+
+def test_a_protest_takes_back_only_what_it_is_about():
+    state = ChatState(include=["tag:horror", "tag:puzzle"], max_price=20.0, recent=[
+        turn("怖くないの", {"include": ["tag:horror"]}, asked="tag:co_op"),
+        turn("パズルがいい", {"include": ["tag:puzzle"]}, asked="tag:cute")])
+    words = {"怖くないの": {"ホラー": "avoid"}, "パズルがいい": {"パズル": "want"}}
+    message = "え、逆なんだけど"
+    gone = {"wants": "no", "withdraw_words": message, "want_words": ""}
+    reading, _ = reread(state, message, words, pending="tag:cute", to="reading", objects="yes", about="none",
+                        sides={("ホラー", "怖くないの"): "against"}, c1="drop", c2="drop", q="avoid", q_words=message,
+                        confirm={"c1": gone, "c2": gone})
+    assert reading.state.include == ["tag:puzzle"] and reading.state.exclude == ["tag:horror"]
+    assert reading.state.max_price == 20
+
+
+def test_a_repeated_answer_counts_beside_a_misread_condition():
+    words = {"怖くないパズル": {"ホラー": "avoid", "パズル": "want"}}
+    message = "え、かわいくなくていいって書いたんだけど"
+    reading, _ = reread(MISREAD, message, words, pending="tag:cute", to="reading", objects="yes", about="q", q="avoid",
+                        q_words=message, sides={("ホラー", "怖くないパズル"): "against", ("かわいい", message): "against"})
+    assert reading.answered == RecentAnswer(key="tag:cute", answer="no") and "tag:cute" in reading.state.exclude
+
+
+def test_an_amount_that_a_protest_writes_is_kept():
+    message = "いや、20までって書いたよね？"  # no word about price, and not the $10 of the question
+    reading, _ = reread(RIGHT, message, RIGHT_WORDS, pending="price:10", to="reading", objects="yes", about="q", q="no",
+                        q_words=message, max_price=20)
+    assert reading.state.max_price == 20 and reading.state.min_price is None
+
+
+def test_the_question_whom_a_message_speaks_to_shows_the_budget():
+    state = RIGHT.model_copy(update={"max_price": 10.0})
+    text = cc.address_text([], cc.ledger(state, NAMES, "ja", []), NAMES, "tag:cute", "え、逆なんだけど")
+    assert "システムの受け取り方: 欲しい: ホラー、パズル / 予算: $10 以下\n" in text and "「「かわいい」のゲームがいいですか？」" in text
 
 
 PROTEST = "ホラー嫌だなんて言った？"

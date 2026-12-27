@@ -381,6 +381,7 @@ class DialogueEngine:
                        "confirm": reading.info.get("confirm"), "confirm_failed": reading.info.get("confirm_failed"),
                        "reread": reading.info.get("reread"), "misread": reading.info.get("misread"),
                        "objects": reading.info.get("objects"), "sides": reading.info.get("sides"),
+                       "address": reading.info.get("address"),
                        "offer_reply": reading.info.get("offer_reply"),
                        "changes": reading.changes,
                        "unmatched": reading.unmatched, "fallback": reading.fallback,

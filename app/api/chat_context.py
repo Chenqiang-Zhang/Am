@@ -20,7 +20,9 @@ would change, and one more when it replies to an offer):
    or not speak of it? A protest ("I said I can't, didn't I?") seldom says what was misread, but the words it is about
    do: when they say the opposite of the condition, the system had it backwards and it turns round. When the
    review took the message for no protest at all, one more question must confirm that it is one (OBJECTION_PROMPT),
-   so that small talk turns nothing round. The same protest can be about a condition that was read right
+   so that small talk turns nothing round. An answer to the question on screen that does not name it must not be such
+   a protest either ("え、逆なんだけど" is no "more than $5"): whom the message speaks to is asked (ADDRESS_PROMPT),
+   whether it objects, and what it is about (TOPIC_PROMPT). The same protest can be about a condition that was read right
    ("インディー嫌だなんて言った？" while indie games are wanted): which side the message speaks on is asked with the
    message put into a plain sentence first (SIDE_PROMPT), and what it speaks for stays. The new message is asked
    about what it would exclude in the same way as the old ones: "やっぱり一人用がいい" rules co-op out, and the review
@@ -51,7 +53,9 @@ took them from 191 to 218 of 246 and the harmful misreadings from 18 to 10; over
 messages were rightly read into, the reread said the opposite once. With 21 more (mostly protests about a
 condition that was read right, and what is said after a protest), the side a message speaks on took them from 219 to
 238 of 267 and the harmful misreadings from 25 to 11; on 96 messages written apart from the prompt 88 and then 90 were
-read right.
+read right. With 13 more (protests while a question is on the screen, answers that sound like one), whom a message
+speaks to took them from 244 to 249 of 280 and the harmful misreadings from 17 to 11, and changed none of 256 replayed
+turns of simulated users.
 """
 
 from __future__ import annotations
@@ -240,6 +244,24 @@ objects:
 - "no": システムの質問への答え、新しい希望、気が変わったこと、感想、雑談。同じ希望をふつうに言い直しただけのときも同じ"""
 OBJECTION_SCHEMA = {"type": "object", "properties": {"objects": {"type": "string", "enum": ["yes", "no"]}},
                     "required": ["objects"]}
+
+# Whom a message speaks to while a question is on the screen: the review takes "え、逆なんだけど" for a no to the budget it
+# asked about. (Put into a plain sentence first, as in SIDE_PROMPT, the message takes on the words of the question.)
+ADDRESS_PROMPT = """ゲームを探しているユーザと、条件を聞き取るシステムの会話です。システムが画面で質問を1つしたあとの、ユーザの最新の発言を読みます。
+
+to: 最新の発言は、どちらに向けたものか。
+- "question": システムの質問への返事。短い返事（「うん」「いらない」「それはちょっと」「微妙」「どっちでも」）、聞き返しや文句の形の返事（「え、いらないけど」「なんで？興味ないよ」）も、質問されたものについて言っているならこれ
+- "reading": システムの受け取り方に向けた、違う・逆だ・そうは言っていない・前に言ったとおりだ、という指摘。質問されたものではなく、いまの条件のものについて言っているときもこれ
+- "both": 質問への返事と、受け取り方への指摘の両方
+- "other": 新しい希望、感想、雑談"""
+ADDRESSED = ["question", "reading", "both", "other"]
+
+# Which of the conditions, or the asked thing (q), a message is about, in whatever words ("怖いの" of horror). Without the
+# asked thing in the list, "重たいのは疲れる" to "Dark?" went to the nearest condition. Asked for the words first, the model
+# finds only the names.
+TOPIC_PROMPT = """ゲームを探しているユーザの発言が、一覧のどれのことを言っているのかを選びます。
+
+about: 一覧の記号を1つ。別の言葉で言っていても、同じもののことならそれ（「釣り」のことを「魚とるやつ」と言うなど）。好き・嫌い、欲しい・要らないのどちらでもかまいません。「それ」「そういうの」のように何のことか言っていないか、一覧にないものの話なら "none"。"""
 
 # Which side of one thing a message speaks on. Put into a plain sentence first: "インディー嫌だなんて言った？" says that
 # indie games are not disliked, and asked without that step the model goes by the word 嫌.
@@ -642,6 +664,20 @@ def objection_text(item: Item, question: list[str], message: str) -> str:
     lines += [f"システムの受け取り方: 「{item.labels[0]}」{taken}"]
     lines += [f"システムの質問: 「{label}」のゲームがいいですか？" for label in question]
     return "\n".join([*lines, f"ユーザの最新の発言: 「{message}」"])
+
+
+def address_text(history: list[dict], items: list[Item], names, pending: str, message: str) -> str:
+    """The user message of the question whom `message` speaks to: what the user typed, how the system took it (all of
+    the conditions), what it asked and the message."""
+    budget = [_price_text(item.kind, item.value, "ja") for item in items if item.kind in ("max_price", "min_price")]
+    typed = "".join(f"「{turn['user']}」" for turn in history if turn.get("user"))
+    kinds = {"include": "欲しい", "exclude": "避けたい", "anchor": "基準のゲーム"}
+    taken = [f"{name}: " + "、".join(item.labels[0] for item in items if item.kind == kind)
+             for kind, name in kinds.items() if any(item.kind == kind for item in items)]
+    asked = f"予算は ${float(pending.split(':', 1)[1]):g} 以下でいいですか？" if pending.startswith("price:") else \
+        f"「{_label(names, pending, 'ja')}」のゲームがいいですか？"
+    return "\n".join([f"ユーザの前の発言: {typed or 'なし'}", f"システムの受け取り方: {' / '.join(taken + budget) or 'なし'}",
+                      f"システムの質問: 「{asked}」", f"ユーザの最新の発言: 「{message}」"])
 
 
 def one_name(linked: dict, keys: list[str], names) -> dict:
@@ -1093,6 +1129,49 @@ class ContextReader:
         info.setdefault("objects", {})[item.id] = raw
         return isinstance(raw, dict) and raw.get("objects") == "yes"
 
+    def _protests(self, pending: str, answer: str, history: list[dict], items: list[Item], message: str, info: dict,
+                  misread: Callable[[], bool]) -> bool:
+        """Whether the message, which the review took for this answer to the question on screen, is no answer but a
+        protest about how the system took the user. No when a call fails. It must not speak to the question
+        (ADDRESS_PROMPT), and it must object (OBJECTION_PROMPT); and as "なんでそんなケチらなきゃいけないの" to "$10 or less?" does
+        that too, one of these as well:
+        - There is something to object to: the message is about one of the conditions (TOPIC_PROMPT), or about nothing it
+          names while one of them was `misread`.
+        - The answer goes the wrong way: "友達とって書いたよね？" to "Co-op?" repeats a wish, and the review heard a no. For a
+          tag or a studio, the side the message speaks on (SIDE_PROMPT) says so. That is unsure of a budget
+          ("安いのって言ったよね？"), where a no that points out a misreading is taken for one."""
+        price = pending.startswith("price:")
+        about = [(item.id, item.labels if item.kind in PRESENT else [_price_text(item.kind, item.value, "ja")])
+                 for item in items if item.kind in PRESENT or not price]
+        asked = ["予算、値段"] if price else [_label(self.names, pending, lang) for lang in ("ja", "en")]
+        listed = "\n".join(f"{key}: {'／'.join(dict.fromkeys(labels))}"
+                           for key, labels in [*about, ("q", asked)])
+        text = address_text(history, items, self.names, pending, message)
+        found = info["address"] = {}
+
+        def ask(name: str, prompt: str, user: str, values: list[str]) -> str:
+            schema = {"type": "object", "properties": {name: {"type": "string", "enum": values}}, "required": [name]}
+            try:
+                raw = self.complete([{"role": "system", "content": prompt}, {"role": "user", "content": user}], schema)
+            except (OSError, ValueError) as error:
+                raw = {name: repr(error)}
+            found[name] = raw.get(name) if isinstance(raw, dict) else None
+            return found[name] if found[name] in values else ""
+
+        to = ask("to", ADDRESS_PROMPT, text, ADDRESSED)
+        if to not in ("reading", "other") or ask("objects", OBJECTION_PROMPT, text, ["yes", "no"]) != "yes":
+            return False
+        topic = ask("about", TOPIC_PROMPT, f"一覧:\n{listed}\n発言: 「{message}」",
+                    [key for key, _ in about] + ["q", "none"])
+        if not topic:
+            return False
+        if topic not in ("q", "none") or topic == "none" and misread():
+            return True
+        if price:
+            return answer == "no" and to == "reading"
+        found["side"] = self._side(asked[0], message, info)
+        return found["side"] == {"no": "for", "yes": "against"}.get(answer)
+
     def _reread(self, state: ChatState, pending: str | None, history: list[dict], items: list[Item], review: Review,
                 linked: dict, message: str, lang: str, decided: str | None,
                 info: dict) -> tuple[dict, dict[str, str], set[str]]:
@@ -1107,6 +1186,9 @@ class ContextReader:
           question on screen, unless they name it.
           A base game goes only when the second look agrees. That a message says the opposite needs two answers: the
           reread, and the side it speaks on (SIDE_PROMPT), which hears the protests among the earlier messages.
+        - An answer that does not name the question, before anything else: the review takes "え、逆なんだけど" for a no to the
+          budget on screen ("more than $5"). When it is a protest (_protests), it answers nothing, and what it protests
+          about is looked for as after any other message the review makes nothing of.
         - Every condition, when the review makes nothing of the message, or only a no to the question about a tag or
           studio that does not name it, or a condition said once more: this can be a protest it did not take for one,
           or small talk. So a condition the user's words speak against turns round only when the message, asked about
@@ -1120,17 +1202,53 @@ class ContextReader:
           "やっぱり一人用がいい" gives up co-op, and the review took it for a dislike of both."""
         changing = {item.id for item in items if review.verdicts.get(item.id, "keep") != "keep"}
         sides: dict[str, str] = {}
+        sources: dict[str, dict[str, str]] = {}
 
         def side(item: Item) -> str:
             if item.id not in sides:
                 sides[item.id] = self._side(item.labels[0], message, info)
             return sides[item.id]
 
-        said = [link for link in linked.get("links") or [] if link["ids"]
-                and grounded(link["text"], link.get("english", ""), message)]
-        links = [link for link in said if not link["ids"][0].isdigit()]
+        def heard(source: str) -> dict[str, str]:
+            """What an earlier message says of each condition read from it, read once."""
+            if source not in sources:
+                read = [item for item in items if source in item.origin]
+                sources[source] = {}
+                for item, stance in zip(read, self._stances(source, [item.labels for item in read], info)):
+                    if _other_number(item.labels, source):  # "3Dゲームが苦手です" says nothing of 2D
+                        stance = "none"
+                    # an earlier protest that put the condition right ("インディー嫌だなんて言った？") reads here like the dislike
+                    # it denies, and the next message turned the condition round again
+                    elif item.kind in PRESENT and stance == AGAINST[item.kind] and self._side(
+                            item.labels[0], source, info["reread"][-1]) == SIDE_OF[item.kind]:
+                        stance = PRESENT[item.kind]
+                        info.setdefault("defended", {}).setdefault(item.id, []).append(source)
+                    sources[source][item.id] = stance
+            return sources[source]
+
+        def misread(some: list[Item]) -> list[Item]:
+            """Those that a message of the user says the opposite of, while none speaks for them."""
+            stances = {item.id: [heard(source)[item.id] for source in item.origin] for item in some if item.kind in PRESENT}
+            return [item for item in some if item.id in stances and AGAINST[item.kind] in stances[item.id]
+                    and PRESENT[item.kind] not in stances[item.id]]
+
+        def grounded_links() -> tuple[list[dict], list[dict]]:
+            """The links whose words are in the message, and those of them that are no games."""
+            said = [link for link in linked.get("links") or [] if link["ids"]
+                    and grounded(link["text"], link.get("english", ""), message)]
+            return said, [link for link in said if not link["ids"][0].isdigit()]
+
+        said, links = grounded_links()
+        protest = False
         asked = [_label(self.names, pending, "ja"), _label(self.names, pending, "en")] if pending else []
         named = names_item(asked, review.quote) or any(grounded(name, "", review.quote) for name in asked)
+        if review.answer != "none" and not decided and review.quote and not (names_item(asked, message)
+                or pending.startswith("price:") and nlu.is_price(review.quote)) \
+                and self._protests(pending, review.answer, history, items, message, info,
+                                   lambda: bool(misread(items))):
+            protest = True
+            linked = self._unanswered(review, linked, pending, [], message, info)
+            said, links = grounded_links()
         beside_question = review.answer == "no" and not named and not (pending or "").startswith("price:")
         # a condition named as it stands: said once more, or "インディー嫌だなんて言った？" of one that is excluded
         standing = {(item.kind, item.value) for item in items}
@@ -1145,26 +1263,20 @@ class ContextReader:
                 changing.add(item.id)
             elif side(item) == SIDE_OF[item.kind]:  # for the reply: said again, not new
                 info.setdefault("agrees", []).append(item.id)
+        if protest:  # the words of the protest take back only what they are about
+            about = spoken | {info["address"]["about"]}
+            for item in items:
+                if item.id in changing - about and not (item.kind.endswith("_price") and nlu.is_price(message)):
+                    review.verdicts[item.id] = "keep"
+                    changing.discard(item.id)
         quiet = not changing and not decided and not others and (review.answer == "none" or beside_question)
         known: dict[str, str] = {}
         unsaid: set[str] = set()
         seen: dict[str, list[str]] = {item.id: [] for item in items}
-        asked_of = [item for item in items if item.kind in PRESENT and (item.id in changing or quiet)]
-        for source in dict.fromkeys(text for item in asked_of for text in item.origin):
-            read = [item for item in items if source in item.origin]
-            for item, stance in zip(read, self._stances(source, [item.labels for item in read], info)):
-                if _other_number(item.labels, source):  # "3Dゲームが苦手です" says nothing of 2D
-                    stance = "none"
-                # an earlier protest that put the condition right ("インディー嫌だなんて言った？") reads here like the dislike it
-                # denies, and the next message turned the condition round again
-                elif stance == AGAINST[item.kind] and self._side(
-                        item.labels[0], source, info["reread"][-1]) == SIDE_OF[item.kind]:
-                    stance = PRESENT[item.kind]
-                    info.setdefault("defended", {}).setdefault(item.id, []).append(source)
-                seen[item.id].append(stance)
-        # against the present status, and no message of the user speaks for it
-        wrong = {item.id: item for item in asked_of if AGAINST[item.kind] in seen[item.id]
-                 and PRESENT[item.kind] not in seen[item.id]}
+        asked_of = [item for item in items if item.kind in PRESENT and (item.id in changing or quiet or protest)]
+        for item in asked_of:
+            seen[item.id] = [heard(source)[item.id] for source in item.origin]
+        wrong = {item.id: item for item in misread(asked_of)}
         # one wrong answer must not turn a right condition round. Of a game the reread is less sure ("Rustっぽいの"
         # came back as "avoid"): the second look must agree
         games = [item for item in wrong.values() if item.kind == "anchor"]
@@ -1201,17 +1313,10 @@ class ContextReader:
         if wrong:
             info["misread"] = {"quiet": quiet, "items": dict(known)}
         about_kept = any(speaks_of(item, review.quote, [], []) for item in stays)  # its words are no answer
-        if (wrong or about_kept) and not decided and review.answer != "none" and not named:
-            review.answer = "none"
-            info["answer_of_protest"] = True
-            if pending:  # the asked thing was only taken from the question, not from the words
-                own = [link for link in linked["links"] if pending not in link["ids"] or names_item(asked, link["text"])
-                       and quoted(link["text"], message)]
-                if len(own) < len(linked["links"]):
-                    linked = {**linked, "links": own, "include": [k for k in linked["include"] if k != pending],
-                              "exclude": [k for k in linked["exclude"] if k != pending]}
-                    links = [link for link in links if link in own]
-
+        if (wrong or about_kept) and not decided and review.answer != "none" and not named \
+                and info.get("address", {}).get("to") != "both":
+            linked = self._unanswered(review, linked, pending, asked, message, info)
+            links = grounded_links()[1]
         for item in stays:
             known[item.id] = review.verdicts[item.id] = "keep"
             info.setdefault("agrees", []).append(item.id)
@@ -1252,6 +1357,30 @@ class ContextReader:
                           "exclude": [k for k in linked["exclude"] if k not in keys]}
                 info["wished"] = sorted(keys)
         return linked, known, unsaid
+
+    def _unanswered(self, review: Review, linked: dict, pending: str | None, names: list[str], message: str,
+                    info: dict) -> dict:
+        """The links when the message, a protest, answers nothing: without the asked thing, which the review took from
+        the question, unless the message has its words (one of `names`). An amount that the message does not write is
+        the question's too."""
+        review.answer = "none"
+        info["answer_of_protest"] = True
+        if not pending:
+            return linked
+        if pending.startswith("price:") and not nlu.is_price(message):
+            written = {float(number) for number in re.findall(r"\d+(?:\.\d+)?", _plain(message))}
+            review.max_price, review.min_price = (amount if amount in written else None
+                                                  for amount in (review.max_price, review.min_price))
+        links = []
+        for link in linked["links"]:
+            if pending in link["ids"] and not (names_item(names, link["text"]) and quoted(link["text"], message)):
+                link = {**link, "ids": [key for key in link["ids"] if key != pending]}
+                if not link["ids"]:
+                    continue
+            links.append(link)
+        kept = {key for link in links for key in link["ids"]}
+        return {**linked, "links": links, "include": [k for k in linked["include"] if k != pending or k in kept],
+                "exclude": [k for k in linked["exclude"] if k != pending or k in kept]}
 
     def _confirm(self, state: ChatState, pending: str | None, history: list[dict], items: list[Item], review: Review,
                  linked: dict, message: str, lang: str, info: dict) -> dict[str, str]:
