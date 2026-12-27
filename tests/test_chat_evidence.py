@@ -404,13 +404,27 @@ def test_a_reply_saying_no_game_fits_is_dropped_while_games_are_shown():
     assert Explainer(complete).reply(["候補のゲーム：1000件以上"], "ja", shown=10) is None
 
 
-def test_engine_tells_the_reply_what_a_later_message_dropped_and_drops_a_contradicting_reply(tmp_path):
+@pytest.mark.parametrize("intro, left", [
+    # written over ten games after "インディー嫌だなんて言った？": the first half answers the user
+    ("インディーは引き続き希望条件として残しますね。今回は 1000 件中、条件に合うゲームが見つかりませんでした。",
+     "インディーは引き続き希望条件として残しますね。"),
+    ("2D のゲームを探します。協力プレイは条件のままです。", "協力プレイは条件のままです。"),
+    ("申し訳ありません。合うゲームが見つかりませんでした。", None), ("2D のゲームを探しますね。", None),
+    ("Indie stays as it was. Unfortunately I had trouble. I couldn't find any games.", "Indie stays as it was."),
+    ("協力プレイは条件のままです。申し訳ありません、猫は使えませんでした。", "協力プレイは条件のままです。申し訳ありません、猫は使えませんでした。"),
+])
+def test_only_the_wrong_sentence_of_a_reply_is_left_out(intro, left):
+    reply = Explainer(FakeComplete({"intro": intro, "ask": ""})).reply([], shown=10, avoided=["2D"])
+    assert reply == (left and {"intro": left, "ask": None})
+
+
+def test_engine_tells_the_reply_what_a_later_message_dropped_and_drops_a_contradicting_sentence(tmp_path):
     from app.api.chat_context import ContextReading
     from tests.test_dialogue import FakeParse, changes
 
     def complete(messages, schema):
         complete.facts = messages[1]["content"]
-        return {"intro": "Action を避けます。合うゲームは見つかりませんでした。", "ask": "協力プレイは欲しいですか？"}
+        return {"intro": "Action を条件から外しました。合うゲームは見つかりませんでした。", "ask": "協力プレイは欲しいですか？"}
 
     def context(state, pending, text, lang):
         after = state.model_copy(update={"exclude": [], "asked": state.asked + ["tag:action"]})
@@ -424,7 +438,7 @@ def test_engine_tells_the_reply_what_a_later_message_dropped_and_drops_a_contrad
     response = engine.turn(DialogueRequest(state=state, text="苦手とは言ってないけど？"))
     assert "- ユーザの言葉に合わせて避けたい条件から外した：Action（いまは条件にしていない）" in complete.facts
     assert "- 質問「Co-op」への答えは読み取らなかった" in complete.facts and "いまの避けたい条件" not in complete.facts
-    assert response["turn"]["candidates"] and response["turn"]["reply"] is None
+    assert response["turn"]["candidates"] and response["turn"]["reply"]["intro"] == "Action を条件から外しました。"
 
 
 @pytest.mark.parametrize("intro, avoided", [

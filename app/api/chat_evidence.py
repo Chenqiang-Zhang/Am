@@ -160,6 +160,9 @@ ABOUT_GAMES = re.compile(r"ゲーム|作品|候補|タイトル|\bgames?\b|\btit
 # facts say when the tentative conditions split the list (turn_facts "full"), and the prompt asks for that number
 PARTIAL = re.compile(r"すべて|全て|全部|一部|\bevery condition|\ball (of )?(the |your )?conditions"
                      r"|\bsome of (the |your )?conditions|\bpart(ly|ially)\b", re.IGNORECASE)
+# a sentence that says nothing on its own: an apology (for what is not so), or only "承知いたしました。"
+FILLER = re.compile(r"申し訳|すみません|ごめん|残念|\bsorry\b|\bunfortunately\b|\bapolog"
+                    r"|^\s*(承知|了解|かしこまり|わかりました|分かりました|got it|okay|sure|understood)[^、,]*$", re.IGNORECASE)
 SENTENCES = re.compile(r".+?(?:[。!?！？\n]+|\.(?=\s)|$)\s*", re.DOTALL)  # each with its end mark
 SENTENCE_END = re.compile(r"(?<=[。!?\n])|(?<=\.)\s+")
 
@@ -193,6 +196,17 @@ def misstates(intro: str, avoided: list[str]) -> bool:
         if SOUGHT.search(compact) and not AVOIDING.search(compact) and any(label in compact for label in labels):
             return True
     return False
+
+
+def _true_part(intro: str, shown: int, avoided: list[str]) -> str:
+    """The intro without the sentences that are wrong on this screen. The rest stands: "インディーは引き続き希望条件として
+    残しますね。…合うゲームが見つかりませんでした。" was written over ten games, and its first half answers the user. A
+    question belongs in ask: with nothing read yet, the intro asked for a genre besides the question on screen."""
+    parts = [part for part in SENTENCES.findall(intro) if not part.rstrip().endswith(("?", "？"))]
+    true = [part for part in parts if not (shown and says_none_fit(part)) and not misstates(part, avoided)]
+    if len(true) < len(parts):
+        true = [part for part in true if not FILLER.search(part)]
+    return "".join(true).strip()
 
 
 TURN_WORDS = {
@@ -481,9 +495,10 @@ class Explainer:
 
     def reply(self, lines: list[str], lang: Lang = "ja", shown: int = 0,
               avoided: list[str] | None = None) -> dict | None:
-        """The system's reply {"intro", "ask"} from the turn's facts, or None if the call fails, if the intro says
-        that no game fits while `shown` games are on the screen, or if it looks for a condition of `avoided`
-        (labels) (misstates). The screen then keeps its template sentences, which give the count."""
+        """The system's reply {"intro", "ask"} from the turn's facts, or None if the call fails or nothing is left of
+        the intro: a sentence that says that no game fits while `shown` games are on the screen, or that looks for a
+        condition of `avoided` (labels), is left out (_true_part). Without a reply the screen keeps its template
+        sentences, which give the count."""
         reply = None
         for reply in self.reply_parts(lines, lang, shown, avoided):
             pass
@@ -500,11 +515,8 @@ class Explainer:
         for name, value in self._fields(messages, REPLY_SCHEMA):
             text = str(value or "")
             if name == "intro":
-                # a question belongs in ask: with nothing read yet, the intro asked for a genre besides the question
-                # on screen
-                intro = "".join(part for part in SENTENCES.findall(text)
-                                if not part.rstrip().endswith(("?", "？"))).strip()[:MAX_TEXT]
-                if not intro or (shown and says_none_fit(intro)) or misstates(intro, avoided or []):
+                intro = _true_part(text, shown, avoided or [])[:MAX_TEXT]
+                if not intro:
                     return
                 yield {"intro": intro, "ask": None}
             elif name == "ask" and intro and (ask := text.strip()[:MAX_TEXT]):
