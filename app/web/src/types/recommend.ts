@@ -33,6 +33,7 @@ export interface RecommendResponse {
 
 export interface ReviewItem {
   text: string;
+  text_ja?: string | null; // a machine translation, where there is one
   recommended: boolean | null;
   votes_up: number | null;
   created_at: string | null;

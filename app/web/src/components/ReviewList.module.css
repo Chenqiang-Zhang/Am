@@ -160,6 +160,11 @@
   border-radius: 999px;
 }
 
+.against {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.16);
+}
+
 .helpful {
   font-size: 11px;
   color: var(--color-text-muted);
@@ -193,4 +198,24 @@
   margin: 0;
   font-size: 12px;
   color: var(--color-text-muted);
+}
+
+/* under a translated review: that it is one, and the way to the original */
+.translated {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+.switchText {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--color-primary-hover);
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }

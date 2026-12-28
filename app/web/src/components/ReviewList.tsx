@@ -101,17 +101,29 @@ export default function ReviewList({ appid, reviewCount, autoLoad = false }: Pro
 }
 
 function ReviewRow({ review }: { review: ReviewItem }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const [original, setOriginal] = useState(false);
+  const japanese = lang === "ja" ? review.text_ja : null;
   return (
     <li className={styles.item}>
       <div className={styles.itemHead}>
         {review.recommended != null && (
-          <span className={styles.badge}>{review.recommended ? t.recommended : t.notRecommended}</span>
+          <span className={review.recommended ? styles.badge : `${styles.badge} ${styles.against}`}>
+            {review.recommended ? t.recommended : t.notRecommended}
+          </span>
         )}
         {review.hours != null && <span className={styles.helpful}>{t.played(review.hours)}</span>}
         {(review.votes_up ?? 0) > 0 && <span className={styles.helpful}>{t.votesUp(review.votes_up!)}</span>}
       </div>
-      <p className={styles.reviewText}>{review.text}</p>
+      <p className={styles.reviewText}>{japanese && !original ? japanese : review.text}</p>
+      {japanese && (
+        <p className={styles.translated}>
+          {original ? t.originalText : t.machineTranslated}
+          <button type="button" className={styles.switchText} onClick={() => setOriginal(!original)}>
+            {original ? t.showTranslation : t.showOriginal}
+          </button>
+        </p>
+      )}
     </li>
   );
 }

@@ -59,6 +59,7 @@ class ChatResponse(BaseModel):
 
 class ReviewItem(BaseModel):
     text: str
+    text_ja: str | None = None  # a machine translation, where there is one (reviews_ja.py)
     recommended: bool | None
     votes_up: int | None
     created_at: str | None

@@ -145,7 +145,7 @@ class GraphReader:
             "OPTIONAL MATCH (r)<-[:WROTE]-(:Player)-[pl:PLAYED]->(g) "
             "RETURN r.text AS text, r.recommended AS recommended, r.votes_up AS votes_up, "
             "toString(r.created_at) AS created_at, pl.hours AS hours "
-            "ORDER BY r.votes_up DESC, r.review_id ASC LIMIT $limit",
+            "ORDER BY coalesce(r.votes_up, 0) DESC, r.review_id ASC LIMIT $limit",  # null would come first
             appid=appid,
             limit=limit,
         )

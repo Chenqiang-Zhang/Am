@@ -34,12 +34,18 @@ from .models import (
     SamplePlayer,
     SamplePlayersResponse,
 )
+from .reviews_ja import ReviewTranslations
 from .static_recommend import recommend_games
 
 
 @cache
 def get_graph_reader() -> GraphReader:
     return GraphReader()
+
+
+@cache
+def get_translations() -> ReviewTranslations:
+    return ReviewTranslations()
 
 
 @cache
@@ -278,6 +284,8 @@ def get_sample_players(
 
 @app.get("/games/{appid}/reviews", response_model=ReviewsResponse)
 def get_game_reviews(
-    appid: str, limit: int = Query(default=100, ge=1, le=5000), reader: GraphReader = Depends(get_graph_reader)
+    appid: str, limit: int = Query(default=100, ge=1, le=5000), reader: GraphReader = Depends(get_graph_reader),
+    japanese: ReviewTranslations = Depends(get_translations)
 ) -> ReviewsResponse:
-    return ReviewsResponse(appid=appid, reviews=[ReviewItem(**row) for row in reader.top_reviews(appid, limit)])
+    return ReviewsResponse(appid=appid, reviews=[ReviewItem(**row, text_ja=japanese.of(row["text"]))
+                                                 for row in reader.top_reviews(appid, limit)])

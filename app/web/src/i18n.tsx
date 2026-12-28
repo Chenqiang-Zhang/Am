@@ -148,6 +148,10 @@ interface Dict {
   noReviews: string;
   reviewsShown: (shown: number, total: number) => string;
   reviewsPartial: string;
+  machineTranslated: string;
+  originalText: string;
+  showOriginal: string;
+  showTranslation: string;
   recommended: string;
   notRecommended: string;
   played: (hours: number) => string;
@@ -187,6 +191,10 @@ const ja: Dict = {
   noReviews: "レビューがありません",
   reviewsShown: (shown, total) => `${shown}件表示 / 取り込み済み${total.toLocaleString()}件`,
   reviewsPartial: "※ 取り込み済みのレビューのうち一部を表示しています",
+  machineTranslated: "機械翻訳",
+  originalText: "原文",
+  showOriginal: "原文を見る",
+  showTranslation: "日本語訳に戻す",
   recommended: "おすすめする",
   notRecommended: "おすすめしない",
   played: (hours) => `プレイ時間 ${hours.toFixed(1)}時間`,
@@ -378,6 +386,10 @@ const en: Dict = {
   noReviews: "No reviews",
   reviewsShown: (shown, total) => `${shown} shown / ${total.toLocaleString()} imported`,
   reviewsPartial: "※ Showing only some of the imported reviews",
+  machineTranslated: "Machine translation",
+  originalText: "Original",
+  showOriginal: "Show the original",
+  showTranslation: "Back to the translation",
   recommended: "Recommended",
   notRecommended: "Not recommended",
   played: (hours) => `${hours.toFixed(1)} h played`,
