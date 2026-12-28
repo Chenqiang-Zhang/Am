@@ -5,7 +5,7 @@ import type { Answer, Attribute, Offer, Relation } from "./types/dialogue";
 interface DialogueDict {
   modeLive: string;
   modeReplay: string;
-  welcomeTitle: string;
+  welcomeTitle: string; // said by the concierge
   welcomeBody: string;
   examplesLabel: string;
   livePlaceholder: string;
@@ -197,7 +197,7 @@ const ja: Dict = {
   dialogue: {
     modeLive: "話してみる",
     modeReplay: "評価の記録を再生",
-    welcomeTitle: "どんなゲームを探しましょう？",
+    welcomeTitle: "どんなゲームをお探しですか？",
     welcomeBody:
       "ジャンルや遊び方、予算、似ているゲームを文章で伝えてください。ゲームどうしのつながり（グラフ）から候補を探し、質問しながら一緒に絞り込みます。",
     examplesLabel: "たとえば",
@@ -387,7 +387,7 @@ const en: Dict = {
   dialogue: {
     modeLive: "Talk",
     modeReplay: "Replay an evaluation",
-    welcomeTitle: "What shall we look for?",
+    welcomeTitle: "What kind of game are you looking for?",
     welcomeBody:
       "Tell me a genre, how you like to play, a budget or a game you liked. I search the links between games (a graph) and narrow the list down with you by asking questions.",
     examplesLabel: "For example",

@@ -3,13 +3,13 @@ import face from "../assets/pixel-runner-v2.png";
 import sheet from "../assets/runner-sheet.png";
 import styles from "./Mascot.module.css";
 
-// The splash screen's runner, as the concierge: its face beside the system's words, the whole runner on the
+// The splash screen's runner, as the concierge: its face beside the system's words, standing on the
 // welcome screen, and running on a track while a turn is worked out.
 type Variant = "avatar" | "hero" | "run";
 
 interface Props {
   variant: Variant;
-  entering?: boolean; // hero only: runs in from the left, as if from the splash screen
+  entering?: boolean; // hero only: runs in from the left, as if from the splash screen, then turns to the user
   className?: string;
 }
 
@@ -31,7 +31,8 @@ export default function Mascot({ variant, entering = false, className = "" }: Pr
     <span className={`${styles.hero} ${entering ? styles.enter : ""} ${className}`} style={sprites} aria-hidden="true">
       <span className={styles.halo} />
       <span className={styles.shadow} />
-      <span className={styles.heroRunner} />
+      {/* the key: standing began behind the splash screen, and an animation that goes on keeps its old start */}
+      <span key={entering ? "enter" : "stand"} className={styles.heroRunner} />
     </span>
   );
 }

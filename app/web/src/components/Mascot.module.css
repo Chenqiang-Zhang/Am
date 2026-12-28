@@ -14,20 +14,22 @@
   box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.08);
 }
 
-/* a frame of the sheet is 40 x 50 pixels of the art, --s times as large here; the first six are the run */
+/* a frame of the sheet is 40 x 50 pixels of the art, --s times as large here. 0-5: the run, 6: a jump, 7: standing and
+   facing the user, 8: breathing, 9: blinking, 10 and 11: waving */
 .sprite {
   width: calc(40px * var(--s));
   height: calc(50px * var(--s));
-  background: var(--sheet) 0 0 / calc(280px * var(--s)) auto no-repeat;
+  --frame: calc(-40px * var(--s));
+  background: var(--sheet) 0 0 / calc(480px * var(--s)) auto no-repeat;
   image-rendering: pixelated;
-  animation: run 0.6s steps(6, end) infinite;
 }
 
 @keyframes run {
-  to { background-position-x: calc(-240px * var(--s)); }
+  from { background-position-x: 0; }
+  to { background-position-x: calc(6 * var(--frame)); }
 }
 
-/* the whole runner, running in place */
+/* the whole figure, standing and facing the user */
 .hero {
   position: relative;
   display: inline-grid;
@@ -49,6 +51,26 @@
   --s: 3;
   position: absolute;
   bottom: -6px;
+  background-position-x: calc(7 * var(--frame));
+  animation: idle 4.6s step-end infinite;
+}
+
+/* runs in, stops, turns to the user and waves */
+.enter .heroRunner {
+  animation: run 0.55s steps(6, end) 2, greet 1.1s step-end 1.1s, idle 4.6s step-end 2.2s infinite;
+}
+
+@keyframes greet {
+  0% { background-position-x: calc(7 * var(--frame)); transform: translateY(-9px); }
+  8% { background-position-x: calc(7 * var(--frame)); transform: none; }
+  24%, 56%, 88% { background-position-x: calc(10 * var(--frame)); }
+  40%, 72% { background-position-x: calc(11 * var(--frame)); }
+}
+
+@keyframes idle {
+  0%, 30%, 60%, 76% { background-position-x: calc(7 * var(--frame)); }
+  15%, 45%, 85% { background-position-x: calc(8 * var(--frame)); }
+  72% { background-position-x: calc(9 * var(--frame)); }
 }
 
 .shadow {
@@ -60,9 +82,9 @@
   background: rgba(0, 0, 0, 0.45);
 }
 
-/* the run in moves the whole figure; the steps stay on the runner */
+/* the run in moves the whole figure; the steps stay on the runner. As long as two rounds of the run */
 .enter {
-  animation: runIn 0.8s ease-out both;
+  animation: runIn 1.1s cubic-bezier(0.3, 0.5, 0.6, 1) both;
 }
 
 @keyframes runIn {
@@ -83,6 +105,7 @@
 .runner {
   composes: sprite;
   --s: 1;
+  animation: run 0.6s steps(6, end) infinite;
   position: absolute;
   left: 20px;
   bottom: 2px;

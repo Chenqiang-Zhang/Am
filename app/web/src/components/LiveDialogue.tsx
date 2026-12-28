@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ApiError, dialogueStream } from "../api/client";
 import type {
   Answer,
@@ -250,8 +250,8 @@ export default function LiveDialogue({ devMode, heroEntrance = false, modes }: P
         <section className={styles.conversation} aria-live="polite">
           {!started ? (
             <div className={styles.welcome}>
+              <Speech text={d.welcomeTitle} typed={heroEntrance} />
               <Mascot variant="hero" entering={heroEntrance} />
-              <h2 className={styles.welcomeTitle}>{d.welcomeTitle}</h2>
               <p className={styles.welcomeBody}>{d.welcomeBody}</p>
               <p className={styles.examplesLabel}>{d.examplesLabel}</p>
               <div className={styles.examples}>
@@ -321,6 +321,19 @@ export default function LiveDialogue({ devMode, heroEntrance = false, modes }: P
         </div>
       </form>
     </>
+  );
+}
+
+// What the concierge says on the welcome screen. After it has run in, the words appear one letter at a time.
+function Speech({ text, typed }: { text: string; typed: boolean }) {
+  return (
+    <h2 className={`${styles.speech} ${typed ? styles.speechTyped : ""}`} aria-label={text}>
+      <span aria-hidden="true">
+        {typed
+          ? [...text].map((letter, i) => <span key={i} style={{ "--i": i } as CSSProperties}>{letter}</span>)
+          : text}
+      </span>
+    </h2>
   );
 }
 
