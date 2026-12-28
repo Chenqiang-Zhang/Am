@@ -20,6 +20,7 @@ from .chat_state import ChatState, tag_key
 from .dialogue import TIER_WEIGHT, DialogueEngine, DialogueRequest, ParserUnavailable, RETRIEVER_MODE
 from .dialogue_cover import Coverer
 from .dialogue_reading import CheckedParser, ReplyReader
+from .dialogue_select import Selector
 from .dialogue_view import Names, game_info
 from .dialogue_words import DialogueWriter
 from .models import (
@@ -48,6 +49,8 @@ def get_llm_client() -> LlmClient:
 # "checked" reads with qwen3.5:9b, a check of each linked tag and typed replies in context (dialogue_reading.py);
 # "frozen" is the parser as evaluated (chat_nlu.py, NLU_MODEL)
 READER_MODE = os.environ.get("DIALOGUE_READER", "checked")
+# "llm": the LLM picks the first three games among the retriever's 20 (dialogue_select.py); "formula": its order
+SELECT_MODE = os.environ.get("DIALOGUE_SELECT", "llm")
 READER_MODEL = os.environ.get("DIALOGUE_READER_MODEL", "qwen3.5:9b")
 
 
@@ -113,7 +116,8 @@ def _load_engine() -> DialogueEngine:
                           explainer=DialogueWriter(_explain_complete)
                           if os.environ.get("DIALOGUE_EXPLAIN", "1") != "0" else None,
                           reader=ReplyReader(_read_complete) if checked else None,
-                          coverer=Coverer(catalog, names.tag, _read_complete, features) if checked else None)
+                          coverer=Coverer(catalog, names.tag, _read_complete, features) if checked else None,
+                          selector=Selector(reader, _read_complete) if SELECT_MODE == "llm" else None)
 
 
 WARM_TRIES = 12

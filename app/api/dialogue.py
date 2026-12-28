@@ -16,6 +16,9 @@ session; the state is validated as untrusted input. One turn:
 4. The response carries the new state and what the screen shows (dialogue_view.py). With an explainer, the LLM
    writes the acknowledgement and the question's wording; counts and what could not be read are the program's
    sentences (dialogue_words.py).
+   At the same time the LLM picks the TOP games to show first from the retriever's first POOL
+   (dialogue_select.py, DIALOGUE_SELECT=formula turns it off). The question and the counts come from the
+   retriever's own list, so they are what the evaluations measured whatever the LLM picks.
 5. The LLM writes the top games' reasons from their graph evidence only. That is the longest step, so `stream`
    gives the turn first, naming the games whose reason is still to come (`explaining`), and the reasons after it.
 
@@ -33,6 +36,7 @@ import os
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -61,6 +65,7 @@ from .chat_state import (
 )
 from .dialogue_cover import Coverer
 from .dialogue_reading import AVOIDING, Instead, Reading, ReplyReader
+from .dialogue_select import MAX_WISHES, POOL, Selector, Wish
 from .dialogue_view import Names, candidate_view, question_why, state_view
 from .dialogue_words import acknowledgement_facts, compose
 from .models import Lang
@@ -111,6 +116,7 @@ class DialogueRequest(BaseModel):
     state: ChatState | None = None
     text: str | None = Field(default=None, max_length=MAX_TEXT)
     last: LastTurn | None = None
+    wishes: list[Wish] = Field(default_factory=list, max_length=MAX_WISHES)  # as the last response gave them
     answer: AnswerInput | None = None
     confirm: list[str] = Field(default_factory=list)  # tentative keys the user confirmed
     confirm_relation: bool = False  # the user confirmed the anchors' relation read from free text
@@ -122,6 +128,8 @@ class DialogueRequest(BaseModel):
 
 
 Parse = Callable[[str], TurnUpdate]
+RELATION_WORDS = {"similar": "「{name}」に似たゲーム", "same_developer": "「{name}」と同じ開発元のゲーム",
+                  "co_played": "「{name}」を遊んだ人がよく遊ぶゲーム"}  # for the selector's Japanese prompt
 CONDITIONS = ("include", "exclude", "anchors", "relation", "max_price", "min_price", "tentative", "tentative_relation")
 
 
@@ -147,7 +155,7 @@ class DialogueEngine:
                  game_info: Callable[[list[str]], dict[str, dict]], parse: Parse | None,
                  mode: str = RETRIEVER_MODE, log_root: Path | None = LOG_ROOT,
                  explainer: Explainer | None = None, reader: ReplyReader | None = None,
-                 coverer: Coverer | None = None) -> None:
+                 coverer: Coverer | None = None, selector: Selector | None = None) -> None:
         self.retriever = retriever
         self.catalog = catalog
         self.questioner = EntropyQuestioner(catalog)
@@ -159,6 +167,7 @@ class DialogueEngine:
         self.explainer = explainer
         self.reader = reader
         self.coverer = coverer
+        self.selector = selector
 
     def conditions(self, state: ChatState, before: ChatState, lang: Lang) -> list[str]:
         """The conditions `state` has and `before` has not, in words."""
@@ -198,6 +207,33 @@ class DialogueEngine:
             if keys:
                 covered.append((item.word, keys))
         return covered
+
+    def wishes(self, request: DialogueRequest, understood: dict) -> list[Wish]:
+        """The user's typed wishes so far, this turn's last; a taken-back one is dropped. A wish counts even when
+        the parser read nothing in it ("something cheap"), but not a bare "that is wrong"."""
+        wishes = list(request.wishes)
+        if understood["undone"] is not None and wishes and request.last and wishes[-1].text in request.last.said:
+            wishes.pop()
+        parsed = understood.get("parsed")
+        if parsed is not None and not understood["repeated"] and (
+                understood["reading"] != "correction" or understood["update"] != TurnUpdate()
+                or understood["unmatched"] or understood["instead"]):
+            avoided = set(getattr(parsed, "avoided", []))
+            english = getattr(parsed, "english", {})
+            wanted = [word for word in understood["unmatched"] if word not in avoided]
+            wishes.append(Wish(text=understood["wish"][:MAX_TEXT], wanted=wanted[:10],
+                               avoided=[word for word in understood["unmatched"] if word in avoided][:10],
+                               english=[english[word] for word in wanted if word in english][:10]))
+        return wishes[-MAX_WISHES:]
+
+    def select(self, candidates: list[Candidate], state: ChatState, wishes: list[Wish], first: bool) -> list[str]:
+        """The selector's picks. `first`: the conditions are only what this one wish said, so it speaks for them."""
+        info = self.game_info([candidate.appid for candidate in candidates])
+        views = [candidate_view(c, state, self.catalog, self.names, info, "ja") for c in candidates]
+        conditions = [] if first else self.conditions(
+            state.model_copy(update={"anchors": []}), ChatState(), "ja") + [
+            RELATION_WORDS[state.relation or "similar"].format(name=self.names.game(a)["name"]) for a in state.anchors]
+        return self.selector.select(views, wishes, conditions)
 
     def read(self, text: str, last: LastTurn, state: ChatState) -> Reading:
         """The typed text against the last turn, in Japanese as the parser's prompts are."""
@@ -241,7 +277,7 @@ class DialogueEngine:
             if wish:
                 parsed = self.parse(wish)
                 update = TurnUpdate(**parsed.model_dump(include=set(TurnUpdate.model_fields)))
-                understood.update(update=update, unmatched=list(getattr(parsed, "unmatched", []) or []),
+                understood.update(parsed=parsed, wish=wish, update=update, unmatched=list(getattr(parsed, "unmatched", []) or []),
                                   instead=list(getattr(parsed, "instead", []) or []))
                 last = request.last
                 kept = [key for key in last.covered if key in state.exclude] if last is not None and last.instead else []
@@ -335,7 +371,13 @@ class DialogueEngine:
         before = request.state or ChatState()
         base, updates, understood = self.updates(request, before)
         state = self.apply(base, request, updates)
-        shown = self.retriever.retrieve(state, LIST_SIZE)
+        found = self.retriever.retrieve(state, POOL if self.selector else LIST_SIZE)
+        shown = found[:LIST_SIZE]
+        wishes = self.wishes(request, understood)
+        beside = ThreadPoolExecutor(max_workers=1)  # the selector starts as early as it can: it is the slowest part
+        first = before == ChatState() and len(wishes) == 1
+        picking = beside.submit(self.select, found, state, wishes, first) if self.selector and shown else None
+        beside.shutdown(wait=False)
         after = record_shown(state, [candidate.appid for candidate in shown])
         pool: list[Candidate] = self.retriever.retrieve(after, POOL_SIZE) if shown else []
         taken = set(after.include) | set(after.exclude) | set(after.asked)
@@ -352,13 +394,12 @@ class DialogueEngine:
         seconds = time.perf_counter() - start
 
         lang = request.lang
-        info = self.game_info([candidate.appid for candidate in shown])
-        views = [candidate_view(c, state, self.catalog, self.names, info, lang) for c in shown]
         parsed_update: TurnUpdate | None = understood.get("update")
         response = {
             "dialogue_id": dialogue_id,
             "retriever": self.mode,
-            "state": after.model_dump(),
+            "state": None,  # filled in below, with the games: they wait for the selector
+            "wishes": [wish.model_dump() for wish in wishes],
             "turn": {
                 "turn": state.turn,
                 "user": {
@@ -375,7 +416,8 @@ class DialogueEngine:
                     "repeated": understood["repeated"],
                 },
                 "state": state_view(state, self.names, lang),
-                "candidates": views,
+                "candidates": [],
+                "selected": [],  # the games the LLM put first
                 "question": self.names.attribute(question, lang) if question else None,
                 "instead": instead.word if instead else None,
                 "covered": [{"word": word, "tags": [self.names.attribute(key, lang) for key in keys]}
@@ -390,20 +432,29 @@ class DialogueEngine:
             },
         }
         explain_start = time.perf_counter()
-        response["turn"]["explaining"] = []
+        actions = self.action_lines(request, lang)
+        written = self.explainer.reply(acknowledgement_facts(response["turn"], actions, lang), lang) \
+            if self.explainer is not None else None
+        picks = picking.result() if picking else []
+        by_appid = {candidate.appid: candidate for candidate in found}
+        counted = [c.appid for c in shown] + [c.appid for c in pool]
+        shown = ([by_appid[appid] for appid in picks] + [c for c in found if c.appid not in picks])[:LIST_SIZE]
+        after = after.model_copy(update={"shown": record_shown(state, [c.appid for c in shown]).shown})
+        info = self.game_info([candidate.appid for candidate in shown])
+        views = [candidate_view(c, state, self.catalog, self.names, info, lang) for c in shown]
+        response["state"] = after.model_dump()
+        response["turn"].update(candidates=views, selected=picks, explaining=[])
         for view in views:
             view["explanation"] = None
         if self.explainer is not None:
-            appids = [c.appid for c in shown] + [c.appid for c in pool]
-            fully_met = sum(all(self.catalog.has(appid, key) for key in state.tentative) for appid in appids)
+            fully_met = sum(all(self.catalog.has(appid, key) for key in state.tentative) for appid in counted)
             capped = len(pool) >= POOL_SIZE
-            actions = self.action_lines(request, lang)
-            written = self.explainer.reply(acknowledgement_facts(response["turn"], actions, lang), lang)
             response["turn"]["explaining"] = [v["appid"] for v in views[:self.explainer.top] if facts(v, lang)]
             response["turn"]["reply"] = compose(
-                written, response["turn"], actions, lang, POOL_SIZE if capped else len(appids),
+                written, response["turn"], actions, lang, POOL_SIZE if capped else len(counted),
                 fully_met if state.tentative else None, capped, understood["undone"],
-                instead.word if instead else None, last.instead if last else None, understood["repeated"])
+                instead.word if instead else None, last.instead if last else None, understood["repeated"],
+                considered=bool(picks))
         reply_seconds = time.perf_counter() - explain_start
         reply, explaining = response["turn"]["reply"], bool(response["turn"]["explaining"])
         explanations: dict = {}
@@ -417,7 +468,7 @@ class DialogueEngine:
         finally:
             self.log(dialogue_id, request, before, state, shown, len(pool), question, seconds, relax,
                      explanations, reply_seconds + reasons_seconds, reply, understood["reading"],
-                     understood["covered"], reply_seconds)
+                     understood["covered"], reply_seconds, picks, [c.appid for c in found])
         if explaining:
             yield {"explanations": explanations}
 
@@ -438,7 +489,8 @@ class DialogueEngine:
             shown: list[Candidate], pool_size: int, question: str | None, seconds: float,
             relax: list[dict] | None = None, explanations: dict | None = None,
             explain_seconds: float = 0.0, reply: dict | None = None, reading: str | None = None,
-            covered: list | None = None, reply_seconds: float = 0.0) -> None:
+            covered: list | None = None, reply_seconds: float = 0.0,
+            selected: list[str] | None = None, found: list[str] | None = None) -> None:
         """One JSON line per turn, to see later how often G-tier falls back to a lower tier on real input, and
         what the LLM wrote as reasons from which facts (for E4)."""
         if self.log_root is None:
@@ -463,7 +515,9 @@ class DialogueEngine:
             "reading": reading,
             "covered": covered or [],
             "explain_seconds": round(explain_seconds, 3),  # the reply and the reasons
-            "reply_seconds": round(reply_seconds, 3),
+            "reply_seconds": round(reply_seconds, 3),  # with the selector, which runs beside the reply
+            "selected": selected or [],
+            "found": found or [],  # what the selector chose from, in the retriever's order
         }
         path = self.log_root / f"{now:%Y-%m-%d}.jsonl"
         try:

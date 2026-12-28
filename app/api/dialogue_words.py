@@ -10,6 +10,7 @@ under the games stay Explainer's, with the prompt E4 measured.
 import re
 
 from .chat_evidence import MAX_TEXT, REPLY_SCHEMA, Explainer, turn_facts
+from .dialogue_select import TOP
 from .models import Lang
 
 PROMPT = {
@@ -46,7 +47,9 @@ WORDS = {
            "yes": "「{label}」を条件に加えました。", "no": "「{label}」は避けて探します。",
            "no_preference": "「{label}」にはこだわらずに探します。", "price_yes": "予算を {label} までにしました。",
            "price_open": "予算は条件にせずに探します。",
-           "unmatched": "「{items}」は、条件にできませんでした。", "sep": "」「",
+           "unmatched": "「{items}」は、条件にできませんでした。",
+           "considered": "「{items}」というタグはないので絞り込みには使えませんが、上の{top}件を選ぶときに考えに入れました。",
+           "considered_all": "はっきりした条件は読み取れませんでしたが、上の{top}件を選ぶときに考えに入れました。", "sep": "」「",
            "none": "条件に合うゲームは見つかりませんでした。",
            "no_conditions": "まだ条件がないので、よく遊ばれているゲームから出しています。",
            "all": "条件に合うゲームは{count}件{more}あります。",
@@ -63,7 +66,10 @@ WORDS = {
            "yes": 'I added "{label}".', "no": 'I will avoid "{label}".',
            "no_preference": 'I will not mind "{label}" either way.', "price_yes": "I set the budget to {label}.",
            "price_open": "I will leave the budget open.",
-           "unmatched": 'I could not use "{items}" as a condition.', "sep": '", "',
+           "unmatched": 'I could not use "{items}" as a condition.',
+           "considered": 'There is no tag for "{items}", so it cannot narrow the list, but I weighed it for the first '
+                         "{top} games.",
+           "considered_all": "I found no clear condition in that, but I weighed it for the first {top} games.", "sep": '", "',
            "none": "No game fits these conditions.",
            "no_conditions": "There are no conditions yet, so these are widely played games.",
            "all": "{count}{more} games fit.", "partly": "{count} games fit every condition.",
@@ -135,11 +141,12 @@ def answered(user: dict, declined_instead: bool, lang: Lang) -> str:
 
 def compose(written: dict | None, turn: dict, actions: list[str], lang: Lang, total: int, fully_met: int | None,
             capped: bool, undone: list[str] | None, instead: str | None, last_instead: str | None = None,
-            repeated: bool = False) -> dict:
+            repeated: bool = False, considered: bool = False) -> dict:
     """The reply on screen. `undone` are the taken-back conditions in words (None: no correction this turn),
     `instead` the word this turn's question offers an alternative to, `last_instead` the last one's, `fully_met` how
     many games meet every tentative condition (None without tentative conditions), `repeated` whether the user only
-    said the last turn's avoided word again. The tags avoided for a word (turn["covered"]) are all named, as they
+    said the last turn's avoided word again, `considered` whether the LLM chose the first games, which weighs the
+    words without a tag too. The tags avoided for a word (turn["covered"]) are all named, as they
     are the system's choice and not the user's."""
     w, user, state = WORDS[lang], turn["user"], turn["state"]
     written = written or {}
@@ -158,7 +165,10 @@ def compose(written: dict | None, turn: dict, actions: list[str], lang: Lang, to
             tag["label"] for tag in item["tags"])
         parts.append(w["still_covered" if repeated else "covered"].format(word=item["word"], tags=tags))
     if user.get("unmatched"):
-        parts.append(w["unmatched"].format(items=w["sep"].join(user["unmatched"])))
+        parts.append(w["considered" if considered else "unmatched"].format(items=w["sep"].join(user["unmatched"]), top=TOP))
+    elif considered and user.get("text") and not (learned(turn, actions) or user.get("answer") or turn.get("covered")
+                                                  or undone is not None or repeated):
+        parts.append(w["considered_all"].format(top=TOP))
     more = w["more"] if capped else ""
     if not turn["candidates"]:
         parts.append(w["none"])

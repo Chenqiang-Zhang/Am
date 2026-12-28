@@ -45,6 +45,7 @@ def test_an_opposite_tag_is_dropped_and_offered_instead():
     assert parsed.exclude == [] and parsed.include == []
     assert parsed.unmatched == ["3D"]
     assert parsed.instead == [Instead(word="3D", key="tag:2d")]
+    assert parsed.avoided == ["3D"] and parsed.english == {"3D": "3D"}
     assert parser.parse("3Dゲームが苦手です").instead == [Instead(word="3D", key="tag:2d")]  # not piled up
 
 

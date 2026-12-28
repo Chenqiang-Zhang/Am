@@ -26,7 +26,7 @@ const FIRST_CARDS = 3; // the games with reasons; the rest open on demand, so th
 const EXAMPLE_ICONS = ["👻", "🧩", "💰"];
 const EMPTY_STATE: DialogueState = { include: [], exclude: [], anchors: [], relation: null, max_price: null, min_price: null };
 
-type Input = Omit<DialogueTurnRequest, "lang" | "state" | "dialogue_id" | "last">;
+type Input = Omit<DialogueTurnRequest, "lang" | "state" | "wishes" | "dialogue_id" | "last">;
 
 interface LiveTurn {
   said: string; // the user's bubble: what they typed, or what their button means
@@ -61,6 +61,7 @@ export default function LiveDialogue({ devMode, heroEntrance = false, modes }: P
   const [serverState, setServerState] = useState<unknown>(undefined);
   // the state before the last turn: the server goes back to it when the user says it was misread
   const [stateBefore, setStateBefore] = useState<unknown>(undefined);
+  const [wishes, setWishes] = useState<unknown>(undefined); // what the user typed so far, kept for the server too
   const [dialogueId, setDialogueId] = useState<string | undefined>(undefined);
   const [pending, setPending] = useState<Pending | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -123,11 +124,12 @@ export default function LiveDialogue({ devMode, heroEntrance = false, modes }: P
         state: stateBefore ?? null,
       };
       const { response: res, reasons } = await dialogueTurn(
-        { ...body, state: serverState, dialogue_id: dialogueId, last, lang }, stream);
+        { ...body, state: serverState, wishes, dialogue_id: dialogueId, last, lang }, stream);
       // after a correction the conditions are those of `stateBefore` again; the misread ones must not come back. The
       // same word said again is still the last turn's, so a later correction must go back to before it.
       if (!res.turn.user.undone && !res.turn.user.repeated) setStateBefore(serverState);
       setServerState(res.state);
+      setWishes(res.wishes);
       setDialogueId(res.dialogue_id);
       setRetriever(res.retriever);
       setTurns((prev) => {
@@ -160,6 +162,7 @@ export default function LiveDialogue({ devMode, heroEntrance = false, modes }: P
     setTurns([]);
     setServerState(undefined);
     setStateBefore(undefined);
+    setWishes(undefined);
     setDialogueId(undefined);
     setError(null);
     setInput("");

@@ -124,6 +124,7 @@ export interface DialogueTurn {
   why: QuestionWhy | null;
   hit_rank: number | null;
   relax?: Relaxation[]; // live dialogues, when nothing fits: conditions to drop and the games there would then be
+  selected?: string[]; // live dialogues: games the LLM put first, among those the graph found
   explaining?: string[]; // live dialogues: games whose reason the LLM is still writing
   reply?: Reply | null; // live dialogues: the system's words, the LLM's acknowledgement and the program's counts
 }
@@ -157,6 +158,7 @@ export type CardActionKind = "similar" | "same_developer" | "reject";
 export interface DialogueTurnRequest {
   dialogue_id?: string;
   state?: unknown;
+  wishes?: unknown; // the last response's, sent back as they came
   text?: string;
   last?: { said: string; question: string | null; instead: string | null; covered: string[]; state: unknown }; // the turn before, to read a typed reply against
   answer?: { key: string; answer: Answer };
@@ -173,5 +175,6 @@ export interface DialogueTurnResponse {
   dialogue_id: string;
   retriever: "tier" | "hard";
   state: unknown;
+  wishes: unknown;
   turn: DialogueTurn;
 }

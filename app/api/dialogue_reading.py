@@ -54,6 +54,8 @@ class Instead(BaseModel):
 
 class CheckedParse(Parse):
     instead: list[Instead] = Field(default_factory=list)
+    avoided: list[str] = Field(default_factory=list)  # the words of `unmatched` the user wants to avoid
+    english: dict[str, str] = Field(default_factory=dict)  # `unmatched` words in English, where the LLM gave it
 
 
 class CheckedParser(Parser):
@@ -73,6 +75,7 @@ class CheckedParser(Parser):
         return [raw.get(key) if raw.get(key) in RELATIONS else "same" for key in keys]
 
     def link(self, text: str, mentions: list[Mention], candidates: list[list[Entry]]) -> dict[int, list[Entry]]:
+        self._found.mentions = mentions
         chosen = super().link(text, mentions, candidates)
         doubtful = [i for i, m in enumerate(mentions) if m.kind == "tag" and chosen.get(i)
                     and named_entry(candidates[i], m.english, "tag") is None]
@@ -87,10 +90,13 @@ class CheckedParser(Parser):
         return chosen
 
     def parse(self, text: str) -> CheckedParse:
-        self._found.instead = []
+        self._found.instead, self._found.mentions = [], []
         parsed = super().parse(text)
         parsed.unmatched = [word for word in parsed.unmatched if word.strip() not in REACTIONS]
-        return CheckedParse(**parsed.model_dump(), instead=self._found.instead)
+        own = [m for m in self._found.mentions if m.text in parsed.unmatched]
+        return CheckedParse(**parsed.model_dump(), instead=self._found.instead,
+                            avoided=[m.text for m in own if m.polarity == "exclude"],
+                            english={m.text: m.english for m in own if m.english})
 
 
 class Reading(BaseModel):
