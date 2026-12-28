@@ -20,14 +20,20 @@ interface Props extends PageControls {
   heroEntrance?: boolean;
 }
 
-// The dialogue tab: a real dialogue with the API, or a replay of dialogues recorded for the evaluation.
+// The dialogue tab: a real dialogue with the API, or, in the developer view only, a replay of dialogues recorded for
+// the evaluation.
 export default function DialoguePage({ heroEntrance = false, ...controls }: Props) {
   const { devMode } = controls;
   const { t } = useI18n();
   const d = t.dialogue;
   const [mode, setMode] = useState<Mode>("live");
 
-  const modes = (
+  // Leaving the developer view leaves the replay too, so turning the view on again never replaces a talk under way.
+  if (!devMode && mode !== "live") {
+    setMode("live");
+  }
+
+  const modes = devMode && (
     <div className={styles.modes} role="tablist">
       {(["live", "replay"] as Mode[]).map((m) => (
         <button key={m} type="button" role="tab" aria-selected={mode === m}
