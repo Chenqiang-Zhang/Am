@@ -520,3 +520,12 @@ def test_the_intro_asks_nothing(written, kept):
 
 def test_an_intro_that_only_asks_is_no_reply():
     assert Explainer(FakeComplete({"intro": "どんなジャンルが好きですか？", "ask": ""})).reply([], shown=10) is None
+
+
+def test_a_count_the_model_left_open_is_not_shown():
+    from app.api.chat_evidence import _true_part
+
+    intro = "予算を$20までとしました。条件に合うゲームは、すべて合うものが〇件、一部だけ合うものが△件です。"
+    assert _true_part(intro, 10, [], True) == "予算を$20までとしました。"
+    assert _true_part("条件に合うゲームは 〇〇件です。", 10, [], True) == ""
+    assert _true_part("合うゲームは 379 件です。", 10, [], True) == "合うゲームは 379 件です。"

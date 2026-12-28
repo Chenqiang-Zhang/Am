@@ -124,6 +124,7 @@ BUTTON_TO_ANSWER = {button: answer for answer, button in ANSWER_TO_BUTTON.items(
 GROUNDED_MENTIONS = True  # a mention counts only if its words (or its English rendering) are in the message
 ANSWER_NEEDS_QUOTE = True  # an answer needs the words it was given in, copied from the message (_quote_answers)
 PRICE_CONFLICT_NO_CHANGE = True  # the question's own amount stated against the answer: price unchanged
+STATED_DISLIKE_TURNS_ROUND = True  # "ホラーは避けたい" about a wanted condition avoids it, though the second look says drop
 MENTION_FLIP_NEEDS_VERDICT = True  # a new mention turns an existing key round only if the item's verdict agrees
 WITHDRAWAL_IS_NO_OPPOSITE = True  # the words that take a condition back do not also exclude a tag near it
 NUMBER_WORD_NAMES = True  # a 2-letter word with a digit ("2d", "4x") of an item's label names it, as a whole word
@@ -1038,6 +1039,19 @@ def read_confirm(raw, items: list[Item], message: str, said: list[str], review: 
     return found
 
 
+# what follows the words of a thing that the user says to avoid, in the same clause: "ホラーは避けたい", "難しいのは嫌だ", "ホラーは
+# やめておく"; not "嫌いじゃない", "避けなくていい", "嫌じゃない", nor "ホラーじゃないと嫌" (wanted) and "TCGじゃなくて" (only taken back)
+DISLIKE_AFTER = re.compile(
+    r"(?!.{0,4}(じゃ|で)(ない|なきゃ|なくちゃ|ないと))[^、。,.!?！？\n]{0,6}?"
+    r"(避け(たい|て|る|よう)|嫌(い|だ|です|$|[。!！、])|イヤ|いや(だ|です|$)|苦手|無理|ダメ|だめ|やめ(て|と|る|よう|たい))"
+    r"(?!.{0,3}(じゃな|では?な|なく|ない))")
+
+
+def states_dislike(words: str, message: str) -> bool:
+    """Whether the message says right after these words of its own that the user avoids the thing."""
+    return bool(words) and any(DISLIKE_AFTER.match(message, found.end()) for found in re.finditer(re.escape(words), message))
+
+
 def reconcile(state: ChatState, pending: str | None, items: list[Item], review: Review, linked: dict,
               message: str, confirmed: dict[str, str] | None = None,
               pending_names: list[str] | None = None, answer_decided: bool = False) -> tuple[ChatState, dict]:
@@ -1080,6 +1094,11 @@ def reconcile(state: ChatState, pending: str | None, items: list[Item], review: 
         if verdict == "keep":
             vetoed.append(item.id)
             continue
+        if STATED_DISLIKE_TURNS_ROUND and verdict == "remove" and item.kind == "include" \
+                and review.verdicts[item.id] == "reverse" and any(
+                    link["polarity"] == "exclude" and item.value in link["ids"] and states_dislike(link["text"], message)
+                    for link in linked.get("links") or []):
+            verdict = "reverse"  # the review and the user's plain words agree
         if verdict == "remove" and item.kind == "include":
             withdrawn.append(item)
         if item.kind in ("include", "exclude"):

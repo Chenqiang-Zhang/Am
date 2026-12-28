@@ -2,16 +2,31 @@
 
 The link step picks among near names, so it can take the opposite one ("3D" -> 2D). A link that is not letter for
 letter goes through one more LLM call; only "same" and "close" links stay, and the other words are returned as
-unmatched. When the user avoids a word and the graph only has its opposite, `instead` names that tag, to ask about and
-to find the tags to avoid (dialogue_cover.py). A first message goes through `parse`; the new mentions of a later one,
-which chat_context.py reads, through `link_mentions`.
+unmatched. When the graph only has a word's opposite, `instead` names that tag, to find the tags that stand for the
+word (dialogue_cover.py) and, when the user avoids it, to ask about. A first message goes through `parse`; the new
+mentions of a later one, which chat_context.py reads, through `link_mentions`.
+
+For a wanted word only a dimension ("3D": 2D) counts: a game is one or the other, so the tags that never go with the
+opposite do mean the word. For other wanted words the tags found that way were off ("泣ける": Shooter, "頭を使う":
+Tactical); those words are weighed when the first games are picked (dialogue_select.py).
 """
 
+import re
 import threading
 
 from pydantic import BaseModel, Field
 
-from .chat_nlu import Complete, Entry, Mention, Parse, Parser, named_entry
+from .chat_nlu import (
+    Complete,
+    Entry,
+    Mention,
+    Parse,
+    Parser,
+    content_words,
+    named_entry,
+    number_words,
+    tag_fits,
+)
 
 CHECK_PROMPT = """ゲームの特徴を表す「言葉」と「タグ」の組を渡します。組ごとに、2つの意味の関係を1つ選んでください。
 - "same"：同じ意味、または言いかえ（「死にゲー」と Difficult、「まったり」と Relaxing、「ドット絵」と Pixel Graphics）
@@ -25,8 +40,9 @@ RELATIONS = ["same", "close", "opposite", "different"]
 
 
 class Instead(BaseModel):
-    word: str  # what the user avoids, which the graph has no tag for
+    word: str  # what the graph has no tag for
     key: str  # the tag that means the opposite
+    avoided: bool = True  # else the user wants it
 
 
 class Unread(BaseModel):
@@ -38,6 +54,20 @@ class Unread(BaseModel):
 class CheckedParse(Parse):
     instead: list[Instead] = Field(default_factory=list)
     unread: list[Unread] = Field(default_factory=list)
+
+
+def other_dimension(mention: Mention, candidates: list[Entry]) -> Entry | None:
+    """For a word that only names a dimension without a tag of its own ("3D", "3Dゲーム"), the tag of the other ("2D";
+    not "2.5D" or "2D Fighter")."""
+    def plain(name: str) -> str | None:
+        number = number_words(name)
+        return next(iter(number)) if len(number) == 1 and not content_words(name) \
+            and re.fullmatch(r"\dd", next(iter(number))) else None
+
+    said = plain(mention.english or mention.text)
+    if mention.kind != "tag" or said is None or any(tag_fits(mention, entry) for entry in candidates):
+        return None
+    return next((entry for entry in candidates if plain(entry.name) not in (None, said)), None)
 
 
 class CheckedParser(Parser):
@@ -69,6 +99,10 @@ class CheckedParser(Parser):
                 if relation == "opposite" and mentions[i].polarity == "exclude":
                     self._found.instead.append(Instead(word=mentions[i].text, key=chosen[i][0].id))
                 chosen[i] = []
+        for i, mention in enumerate(mentions):  # whatever the LLM picked for "3D"
+            other = other_dimension(mention, candidates[i])
+            if other is not None and all(item.word != mention.text for item in self._found.instead):
+                self._found.instead.append(Instead(word=mention.text, key=other.id, avoided=mention.polarity == "exclude"))
         return chosen
 
     def link_mentions(self, text: str, mentions: list[Mention]) -> dict:

@@ -2433,3 +2433,24 @@ def test_words_about_the_offered_tag_leave_the_condition_it_was_offered_for(mess
         else {"reply": "other"} if "reply" in schema["properties"] else {}
     after = cc.ContextReader(Linker([], []), CoveredNames(NAMES, [cover]), answers).read(state, "tag:2d", message, "ja")
     assert (cover.id in after.state.exclude) is kept
+
+
+# ---- a wanted condition that the user now avoids in so many words ----
+
+@pytest.mark.parametrize("words, message, stated", [
+    ("ホラー", "やっぱりホラーは避けたい", True), ("難しいの", "やっぱり難しいのは嫌だ", True), ("ホラー", "いや、ホラーはやめておく", True),
+    ("ホラー", "ホラーゲームは苦手だった", True), ("ローグライク", "ローグライクはやめとく", True),
+    ("ホラー", "ホラーは嫌いじゃない", False), ("ホラー", "ホラーは避けなくていい", False), ("ホラー", "ホラーじゃないと嫌だ", False),
+    ("TCG", "TCGじゃなくて、トランプみたいな普通のカードゲームのことね", False), ("ホラー", "ホラー、暗いのは苦手", False),
+    ("ホラー", "ホラーはなしで", False), ("手に汗握る", "気が変わった、手に汗握るようなのがいい", False), ("", "嫌だ", False)])
+def test_states_dislike(words, message, stated):
+    assert cc.states_dislike(words, message) is stated
+
+
+@pytest.mark.parametrize("message, verdict, side", [
+    ("やっぱりホラーは避けたい", "avoid", "exclude"), ("やっぱりホラーは避けたい", "drop", None), ("やっぱりホラーはなしで", "avoid", None)])
+def test_a_wanted_condition_turns_round_when_the_review_and_the_words_agree(message, verdict, side):
+    state = ChatState(include=["tag:horror"], turn=1, recent=[turn("ホラーがいい", {"include": ["tag:horror"]})])
+    after = read(state, message, links=[link("ホラー", ["tag:horror"], "exclude", "Horror")], c0=verdict,
+                 confirm={"c0": looks(withdraw=message)}).state
+    assert after.include == [] and after.exclude == (["tag:horror"] if side else [])

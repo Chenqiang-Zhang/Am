@@ -53,6 +53,10 @@ class QuestionCatalog:
             return key in game.studio_keys
         return game.price is not None and game.price <= float(attribute_value(key))
 
+    def meets(self, appid: str, key: str, state: ChatState) -> bool:
+        """Whether the game has what a key of the state's include asks for; for a wanted cover, any of its tags."""
+        return any(self.has(appid, tag) for tag in state.tags_of(key))
+
 
 def build_catalog(games: dict[str, GameAttributes], tag_kinds: dict[str, set[str]]) -> QuestionCatalog:
     """`tag_kinds` maps a tag group key to the kinds of its tags ("genre", "feature", "usertag")."""

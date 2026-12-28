@@ -12,9 +12,9 @@ each turn, so the server holds no session; the state is validated as untrusted i
 2. The retriever returns the list (LIST_SIZE games), which is recorded as shown, then the pool for the next
    question (POOL_SIZE), as in the evaluation (eval/crs/simulator.py). When the text has words that no tag was
    found for, the question is instead whether to use another tag in their place, if there is one (chat_offer.py):
-   a yes adds the condition, a no changes nothing. When the user avoids such a word and the graph has its opposite
-   ("3D": 2D), the tags that go with the word are avoided at once (dialogue_cover.py: First-Person, FPS ...), and the
-   question is whether to keep to the opposite.
+   a yes adds the condition, a no changes nothing. When the graph has such a word's opposite ("3D": 2D), the tags that
+   go with the word stand for it at once (dialogue_cover.py: First-Person, FPS ...): a user who avoids it gets no game
+   with them, and is asked whether to keep to the opposite; for one who wants it, any one of them will do.
 3. The LLM picks the TOP games to show first from the retriever's first POOL (dialogue_select.py; without a selector
    the order is the retriever's). The question and the counts come from the retriever's own list, so they are what
    the evaluations measured whatever the LLM picks.
@@ -242,25 +242,38 @@ class DialogueEngine:
         return [option for _, _, option in sorted(found)]
 
     def cover(self, items: "list[Instead]", update: TurnUpdate, state: ChatState) -> "tuple[ChatState, list[Cover], list[Instead]]":
-        """The state with the tags that go with each avoided word also avoided, those covers (new ones, and one said
-        again), and the items they serve. What the user wants or avoids by name is left out."""
-        covers, found, served = list(state.covers), [], []
-        wanted, avoided = set(state.include) | set(update.include), set(state.exclude) | set(update.exclude)
+        """The state with the tags that go with each word also avoided, or any of them wanted (tentatively), those
+        covers (new ones, one said again, and one now on the other side), and the items they serve. What the user
+        wants or avoids by name is left out."""
+        found, served = [], []
         for item in items if self.coverer is not None else []:
             same = self.coverer.cover(item.word, item.key)
-            held = next((c for c in covers if c.keys and (c.word == item.word or set(c.keys) & set(same))), None)
-            if held is not None:
+            held = next((c for c in state.covers if c.word == item.word or set(c.keys) & set(same)), None)
+            if held is None and len(state.covers) >= MAX_COVERS:
+                continue
+            if held is not None and held.keys and (held.id in state.include) != item.avoided:  # said again
                 found += [held] if held not in found else []
                 served.append(item)
                 continue
-            keys = [key for key in same if key not in wanted | avoided][:max(MAX_ATTRIBUTES - len(avoided), 0)]
-            if keys and len(covers) < MAX_COVERS:
-                covers.append(Cover(id=f"tag:covered_{len(covers)}", word=item.word, keys=keys))
-                found.append(covers[-1])
-                served.append(item)
-                avoided |= set(keys)
-        exclude = state.exclude + [key for c in found for key in c.keys if key not in state.exclude]
-        return state.model_copy(update={"covers": covers, "exclude": exclude}), found, served
+            turned = set(held.keys) if held is not None and not item.avoided else set()  # avoided until now
+            exclude = [key for key in state.exclude if key not in turned]
+            wanted, avoided = set(state.include) | set(update.include), set(exclude) | set(update.exclude)
+            if item.avoided:
+                keys = [key for key in same if key not in wanted | avoided][:max(MAX_ATTRIBUTES - len(avoided), 0)]
+            else:
+                keys = [key for key in same if key not in avoided]
+            if not keys:
+                continue
+            cover = Cover(id=held.id if held is not None else f"tag:covered_{len(state.covers)}", word=item.word, keys=keys)
+            include, tentative = ([key for key in getattr(state, name) if key != cover.id] for name in ("include", "tentative"))
+            state = state.model_copy(update={
+                "covers": [cover if c.id == cover.id else c for c in state.covers] + ([cover] if held is None else []),
+                "include": include if item.avoided else [*include, cover.id],
+                "tentative": tentative if item.avoided else [*tentative, cover.id],
+                "exclude": exclude + keys if item.avoided else exclude})
+            found = [c for c in found if c.id != cover.id] + [cover]
+            served.append(item)
+        return state, found, served
 
     def wishes(self, before: ChatState, text: str, reading: "ContextReading | None", user: dict,
                unread: "list[Unread]") -> list[Wish]:
@@ -287,7 +300,8 @@ class DialogueEngine:
         if self.selector is None or not found:
             return []
         info = self.game_info([candidate.appid for candidate in found])
-        views = [candidate_view(c, state, self.catalog, self.names, info, "ja") for c in found]
+        names = CoveredNames(self.names, state.covers)
+        views = [candidate_view(c, state, self.catalog, names, info, "ja") for c in found]
         return self.selector.select(views, state.wishes, [] if first else self.conditions(state))
 
     def conditions(self, state: ChatState) -> list[str]:
@@ -375,16 +389,25 @@ class DialogueEngine:
                 raise ParserUnavailable()
             reading = self.context(said_before, pending, text, lang)
             base, unmatched = as_searched(reading.state), list(reading.unmatched)
-            for cover in before.covers:  # the user wants the word after all, and there is still no tag for it
-                if cover.id in reading.state.include:
+            for cover in before.covers:  # one the user now wants, or wants no more, is a condition: not unread
+                if cover.id in base.include:
+                    if not any(item.word == cover.word and item.avoided for item in reading.info.get("instead", [])):
+                        unmatched = [word for word in unmatched if word != cover.word]
+                    covered += [c for c in base.covers if c.id == cover.id and cover.id not in before.include]
+                elif cover.id in reading.state.include:  # but the user avoids each of its tags by name
                     unmatched = list(dict.fromkeys(unmatched + [cover.word]))
                     reading.read.include = [key for key in reading.read.include if key != cover.id]
                     reading.changes["reversed"] = [key for key in reading.changes["reversed"] if key != cover.id]
                     reading.changes["removed"] = list(dict.fromkeys(reading.changes["removed"] + [cover.id]))
-            back = {cover.word for cover, now in zip(before.covers, base.covers) if cover.keys and not now.keys
-                    and cover.id not in reading.state.include}
-            unmatched = [word for word in unmatched if word not in back]  # "3Dが嫌だなんて言ってないよ" took it back
-            instead = [item for item in reading.info.get("instead", []) if item.word in unmatched]
+            # "3Dが嫌だなんて言ってないよ" took it back; a mention on the other side ("やっぱり3Dは避けたい") still counts
+            back = {cover.word: cover.id not in before.include for cover, now in zip(before.covers, base.covers)
+                    if cover.keys and not now.keys and cover.id not in reading.state.include}
+            # a wish must be in the message's own words: "？苦手ですよ、遊ばないよ" was read as 3D wanted
+            supplied = reading.changes.get("ungrounded") or []
+            instead = [item for item in reading.info.get("instead", []) if back.get(item.word) != item.avoided
+                       and (item.avoided or item.word not in supplied)]
+            unmatched = [word for word in unmatched if word not in back or any(item.word == word for item in instead)]
+            instead = [item for item in instead if item.word in unmatched]
             unread = reading.info.get("unread", [])
             updates = self.button_updates(request, before)
         elif text:  # a first message (or an older client's state): the parser alone
@@ -401,24 +424,33 @@ class DialogueEngine:
         if instead and reading is not None and self.suggest is not None:  # "3Dが嫌だなんて言った？" avoids nothing
             suggestion = self.suggest(base, user, unmatched, lang)
             instead = [item for item in instead if item.word not in suggestion.idle]
+            unmatched = [word for word in unmatched if word not in back or word not in suggestion.idle]
         if instead:
-            base, covered, instead = self.cover(instead, parsed or TurnUpdate(), base)
+            base, newly, instead = self.cover(instead, parsed or TurnUpdate(), base)
             unmatched = [word for word in unmatched if word not in {item.word for item in instead}]
             names = CoveredNames(self.names, base.covers)
-            for cover in covered:
-                item = names.attribute(cover.id, lang)
-                if cover.id in {c.id for c in before.covers if c.keys}:
+            for cover in newly:
+                item, side = names.attribute(cover.id, lang), "include" if cover.id in base.include else "exclude"
+                if cover.id in getattr(said_before, side):
                     if all(kept["key"] != cover.id for kept in user["kept"]):
-                        user["kept"].append({**item, "side": "exclude"})
-                else:
-                    user["exclude"].append(item)
+                        user["kept"].append({**item, "side": side})
+                elif all(said["key"] != cover.id for said in user[side]):
+                    user[side].append(item)
+                    if any(said["key"] == cover.id for said in user["removed"]):  # taken back on one side, set on the other
+                        user["removed"] = [said for said in user["removed"] if said["key"] != cover.id]
+                        user["reversed"].append({**item, "now": side})
+            covered = [c for c in covered if c.id not in {n.id for n in newly}] + newly
             user["unmatched"] = unmatched
         state = self.apply(base, request, updates)
-        # a tag of a cover that a button took off, or that the user now wants, is no longer held
+        # a tag of an avoided cover that a button took off, or that the user now wants, is no longer held; nor are
+        # those of a wanted cover that a button took off
         state = state.model_copy(update={"covers": [
-            cover.model_copy(update={"keys": [key for key in cover.keys if key in state.exclude]})
+            cover.model_copy(update={"keys": [key for key in cover.keys if key in state.exclude]
+                                     if cover.id not in base.include
+                                     else [key for key in cover.keys if key not in state.exclude]
+                                     if cover.id in state.include else []})
             for cover in state.covers]})
-        yield {"event": "read", "state": state_view(state, self.names, lang)}
+        yield {"event": "read", "state": state_view(state, names, lang)}
         found = self.retriever.retrieve(state, POOL if self.selector is not None else LIST_SIZE)
         shown = found[:LIST_SIZE]
         after = record_shown(state, [candidate.appid for candidate in shown])
@@ -431,7 +463,7 @@ class DialogueEngine:
                 offer, unmatched, suggestion = self.offer(state, after, user, unmatched, lang, suggestion)
                 user["unmatched"] = unmatched
                 taken = state.include + state.exclude + state.asked
-                opposite = next((item for item in instead if item.key not in taken), None)
+                opposite = next((item for item in instead if item.avoided and item.key not in taken), None)
                 if opposite is not None:
                     tried = apply_update(after, TurnUpdate(include=[opposite.key]))
                     if self.retriever.retrieve(tried, 1):
@@ -452,8 +484,10 @@ class DialogueEngine:
                 read = RecentRead()
             answered = RecentAnswer(key=button.key, answer=button.answer) if button is not None \
                 else reading.answered if reading is not None else None
-            new = [cover.id for cover in covered if cover.id not in {c.id for c in before.covers}]
-            read = read.model_copy(update={"exclude": read.exclude + new})
+            for side in ("include", "exclude"):  # the covers that this message brought, or turned round
+                new = [cover.id for cover in covered if (cover.id in base.include) == (side == "include")
+                       and cover.id not in getattr(said_before, side) + getattr(read, side)]
+                read = read.model_copy(update={side: getattr(read, side) + new})
             entry = RecentTurn(user=text or None, button=answered, read=_with_answer(read, button), asked=question,
                                offer=offer)
             after = after.model_copy(update={"recent": (list(before.recent) + [entry])[-MAX_KEPT:]})
@@ -474,7 +508,7 @@ class DialogueEngine:
         seconds = time.perf_counter() - start
 
         info = self.game_info([candidate.appid for candidate in shown])
-        views = [candidate_view(c, state, self.catalog, self.names, info, lang) for c in shown]
+        views = [candidate_view(c, state, self.catalog, names, info, lang) for c in shown]
         response = {
             "dialogue_id": dialogue_id,
             "retriever": self.mode,
@@ -482,21 +516,21 @@ class DialogueEngine:
             "turn": {
                 "turn": state.turn,
                 "user": user,
-                "state": state_view(state, self.names, lang),
+                "state": state_view(state, names, lang),
                 "candidates": views,
                 "selected": picks,  # the games the LLM put first
                 # the words without a tag that the picks still took into account
                 "weighed": [word for word in user["unmatched"]
                             if picks and any(word in wish.wanted + wish.avoided for wish in state.wishes)],
-                "covered": [{"word": cover.word, "tags": [self.names.attribute(key, lang) for key in cover.keys]}
-                            for cover in covered],
+                "covered": [{"word": cover.word, "side": "include" if cover.id in base.include else "exclude",
+                             "tags": [self.names.attribute(key, lang) for key in cover.keys]} for cover in covered],
                 "question": self.names.attribute(question, lang) if question else None,
                 "offer": {"side": offer.side, "words": offer.words} if offer else None,
                 "answer": None,
                 "why": question_why(question, pool, entropy, self.catalog, self.names, lang)
                 if question and not offer else None,
                 "hit_rank": None,
-                "relax": [{**option, "attribute": self.names.attribute(option["key"], lang) if option["key"] else None}
+                "relax": [{**option, "attribute": names.attribute(option["key"], lang) if option["key"] else None}
                           for option in relax],
                 "reply": None,
             },
@@ -507,10 +541,10 @@ class DialogueEngine:
         writing: list[str] = []
         write_start = time.perf_counter()
         if self.explainer is not None:
-            fully_met = sum(all(self.catalog.has(appid, key) for key in state.tentative) for appid in counted)
+            fully_met = sum(all(self.catalog.meets(appid, key, state) for key in state.tentative) for appid in counted)
             told = {**response["turn"], "state": state_view(as_said(state), names, lang)}  # "3D", not the tags for it
             capped = len(pool) >= POOL_SIZE
-            lines = turn_facts(told, self.action_lines(request, lang), lang,
+            lines = turn_facts(told, self.action_lines(request, lang, names), lang,
                                POOL_SIZE if capped else len(counted), fully_met if state.tentative else None, capped)
             parts = self.explainer.reply_parts(lines, lang, len(views),
                                                [item["label"] for item in told["state"]["exclude"]])
@@ -606,16 +640,16 @@ class DialogueEngine:
             user["answer"]["offer"] = True  # it took the offer, or declined it ("no_preference")
         return user
 
-    def action_lines(self, request: DialogueRequest, lang: Lang) -> list[str]:
+    def action_lines(self, request: DialogueRequest, lang: Lang, names: Names) -> list[str]:
         """The user's button actions of this request in words, for the reply (the response does not carry them)."""
         words = ACTION_WORDS[lang]
         lines = []
         if request.card is not None and APPID.match(request.card.appid):
             lines.append(words[request.card.action].format(name=self.names.game(request.card.appid)["name"]))
         for key in _clean(request.confirm, ATTRIBUTE_KEY, 30):
-            lines.append(words["confirm"].format(label=self.names.attribute(key, lang)["label"]))
+            lines.append(words["confirm"].format(label=names.attribute(key, lang)["label"]))
         for key in _clean(request.remove, ATTRIBUTE_KEY, 30):
-            lines.append(words["remove"].format(label=self.names.attribute(key, lang)["label"]))
+            lines.append(words["remove"].format(label=names.attribute(key, lang)["label"]))
         lines += [words[flag] for flag in ("confirm_relation", "clear_budget", "clear_anchor") if getattr(request, flag)]
         return lines
 
@@ -640,7 +674,7 @@ class DialogueEngine:
             "state_before": before.model_dump(),
             "state": state.model_dump(),
             "shown": [c.appid for c in shown],
-            "unmet_tentative": {c.appid: [k for k in state.tentative if not self.catalog.has(c.appid, k)]
+            "unmet_tentative": {c.appid: [k for k in state.tentative if not self.catalog.meets(c.appid, k, state)]
                                 for c in shown},
             "pool_size": pool_size,
             "relax": relax or [],

@@ -380,12 +380,13 @@ function AnswerView({ turn, asking, writing, latest, devMode, onAnswer, onCard, 
     || user.max_price != null || user.min_price != null || !!user.cleared_budget || !!user.kept_budget || !!user.answer;
   const reply = turn.reply;
   const fallback = !reply && !!user.fallback; // the server could not read the message: nothing changed
-  // the reply leaves these to us: the words without a tag, and the tags avoided for one
+  // the reply leaves these to us: the words without a tag, and the tags that stand for one
   const weighed = turn.weighed ?? [];
   const unread = (user.unmatched ?? []).filter((word) => !weighed.includes(word));
   const covered = (turn.covered ?? []).filter((cover) => !user.kept?.some((item) => item.label === cover.word));
   const notes = user.fallback || !user.text ? [] : [
-    ...covered.map((cover) => d.covered(cover.word, cover.tags.map((tag) => tag.label))),
+    ...covered.map((cover) => (cover.side === "include" ? d.coveredWanted : d.covered)(
+      cover.word, cover.tags.map((tag) => tag.label))),
     ...(unread.length > 0 ? [d.unmatched(unread)] : []),
     ...(weighed.length > 0 ? [d.weighed(weighed, picks.length)] : []),
   ];

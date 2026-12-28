@@ -22,11 +22,13 @@ from app.api.chat_queries import (
     anchor_profile,
     co_play_lift,
     feature_only_keys,
+    one_edge_per_cover,
     score_co_play_rows,
     score_similar_rows,
     score_studio_rows,
     score_t1_rows,
     soft_bonus,
+    soft_met,
     t1_parameters,
     tag_strength,
 )
@@ -380,3 +382,35 @@ def test_tier_mode_returns_the_best_tier_and_fills_one_list_with_near_misses():
     assert retriever.retrieve(state, k=50)[0].score < 10  # no tier bonus in the score the questioner weighs
     reader.routes[SOFT_QUERY] = rows * 1 + [soft_row(str(i), ["usertag:action", "usertag:horror"]) for i in range(300, 320)]
     assert {c.appid for c in retriever.retrieve(state, k=50)} == {str(i) for i in [*range(100, 103), *range(300, 320)]}
+
+
+# ---- a wanted word that several tags stand for (chat_state.Cover) ----
+
+def covered_state(**more):
+    return ChatState(include=["tag:covered_0"], covers=[{"id": "tag:covered_0", "word": "3D",
+                                                         "keys": ["tag:fps", "tag:vr", "tag:gone"]}], **more)
+
+
+COVER_VOCABULARY = Vocabulary({"tag:fps": ["usertag:fps"], "tag:vr": ["usertag:vr", "feature:vr"]}, set(), {"1", "2"})
+
+
+def test_any_tag_of_a_wanted_cover_meets_it():
+    state = covered_state().restricted_to(COVER_VOCABULARY.attribute_keys, COVER_VOCABULARY.appids)
+    assert state.include == ["tag:covered_0"] and state.covers[0].keys == ["tag:fps", "tag:vr"]
+    assert t1_parameters(state, COVER_VOCABULARY)["include_tags"] == [["usertag:fps", "usertag:vr", "feature:vr"]]
+    row = soft_row("1", tags=["usertag:vr"])
+    assert soft_met(row, covered_state(tentative=["tag:covered_0"])) == 1
+    assert soft_met(soft_row("2"), covered_state(tentative=["tag:covered_0"])) == 0
+
+
+def test_a_cover_whose_tags_are_not_in_the_graph_is_dropped():
+    bare = ChatState(include=["tag:covered_0"], covers=[{"id": "tag:covered_0", "word": "3D", "keys": ["tag:gone"]}])
+    assert bare.restricted_to(COVER_VOCABULARY.attribute_keys, set()).include == []
+
+
+def test_a_wanted_cover_counts_as_one_condition_in_the_score():
+    ranks = {"usertag:fps": 2, "usertag:vr": 1, "usertag:other": 4}
+    rows = [{"appid": "1", "matched": [{"tag_id": tag, "rank": rank} for tag, rank in ranks.items()]}]
+    slim = one_edge_per_cover(rows, covered_state())
+    assert [match["tag_id"] for match in slim[0]["matched"]] == ["usertag:vr", "usertag:other"]
+    assert one_edge_per_cover(rows, ChatState(include=["tag:fps"])) is rows

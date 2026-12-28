@@ -183,9 +183,11 @@ class RecentTurn(BaseModel):
 
 
 class Cover(BaseModel):
-    """Tags the system avoids for a word the graph has no tag for ("3D": FPS, First-Person ...; dialogue_cover.py).
-    They are in the state's `exclude` like any other. The next message is read with `id` in their place, under the
-    user's own word: the user spoke of "3D" and never of FPS. Without `keys` the user has taken it back."""
+    """Tags that stand for a word the graph has no tag for ("3D": FPS, First-Person ...; dialogue_cover.py).
+    - avoided: they are in the state's `exclude` like any other, and a message is read with `id` in their place, under
+      the user's own word: the user spoke of "3D" and never of FPS.
+    - wanted: `id` itself is in `include`, and a game with any one of the tags meets it (ChatState.tags_of).
+    Without `keys` the user has taken it back."""
 
     id: str = Field(pattern=r"^tag:covered_\d+$")
     word: str = Field(min_length=1, max_length=MAX_TURN_TEXT)
@@ -221,8 +223,8 @@ class ChatState(BaseModel):
     last MAX_KEPT turns with text or an answer, oldest first: the next typed message is read in their context
     (chat_context.py). A state without them (an older client's) has its next message read as a first one.
     `offer` is set when `pending` is offered in place of words the graph has no tag for: a no then only declines it.
-    `covers` says which keys of `exclude` stand for a word of the user's, and `wishes` has the typed wishes, for the
-    choice of the first games (dialogue_select.py); no search reads either.
+    `covers` has the tags that stand for a word of the user's (Cover), and `wishes` the typed wishes, for the choice of
+    the first games (dialogue_select.py); no search reads those.
     """
 
     include: list[str] = Field(default_factory=list)
@@ -308,6 +310,10 @@ class ChatState(BaseModel):
     def restricted_to(self, known_attributes: set[str], known_appids: set[str]) -> "ChatState":
         """Drop IDs the graph does not have. Price keys are not graph nodes and always pass."""
 
+        covers = [cover.model_copy(update={"keys": [key for key in cover.keys if key in known_attributes]})
+                  for cover in self.covers]
+        known_attributes = known_attributes | {cover.id for cover in covers if cover.keys}
+
         def known(key: str) -> bool:
             return attribute_kind(key) == "price" or key in known_attributes
 
@@ -335,7 +341,7 @@ class ChatState(BaseModel):
             pending=self.pending if self.pending is not None and known(self.pending) else None,
             offer=self.offer,
             recent=recent,
-            covers=[cover.model_copy(update={"keys": [key for key in cover.keys if known(key)]}) for cover in self.covers],
+            covers=covers,
             wishes=self.wishes,
         )
 
@@ -343,6 +349,10 @@ class ChatState(BaseModel):
     def firm(self) -> list[str]:
         """The keys of include that are not tentative."""
         return [key for key in self.include if key not in self.tentative]
+
+    def tags_of(self, key: str) -> list[str]:
+        """The graph's keys that meet a key of include, any one of them: a wanted cover's tags, or the key itself."""
+        return next((cover.keys for cover in self.covers if cover.id == key), [key])
 
     def unavailable_appids(self) -> list[str]:
         """Games a search must not return: anchors, games already shown and games the user rejected."""

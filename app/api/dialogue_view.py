@@ -129,7 +129,7 @@ def checks(appid: str, state: ChatState, price: float | None, catalog: QuestionC
            lang: Lang = "en") -> list[dict]:
     """Each condition of the state, and whether this game meets it (by the questioner's catalog). A tentative
     condition (read from free text) can be unmet: G-tier then shows the games that meet most of them."""
-    result = [{"kind": "include", "attribute": names.attribute(key, lang), "ok": catalog.has(appid, key),
+    result = [{"kind": "include", "attribute": names.attribute(key, lang), "ok": catalog.meets(appid, key, state),
                "tentative": key in state.tentative}
               for key in state.include]
     result += [{"kind": "exclude", "attribute": names.attribute(key, lang), "ok": not catalog.has(appid, key),

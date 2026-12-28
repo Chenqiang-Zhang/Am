@@ -163,6 +163,8 @@ PARTIAL = re.compile(r"すべて|全て|全部|一部|\bevery condition|\ball (o
 # a sentence that says nothing on its own: an apology (for what is not so), or only "承知いたしました。"
 FILLER = re.compile(r"申し訳|すみません|ごめん|残念|\bsorry\b|\bunfortunately\b|\bapolog"
                     r"|^\s*(承知|了解|かしこまり|わかりました|分かりました|got it|okay|sure|understood)[^、,]*$", re.IGNORECASE)
+# a count the model left open: "すべて合うものが〇件、一部だけ合うものが△件です"
+LEFT_OPEN = re.compile(r"[〇○◯△□]+\s*(件|本|個|作)")
 SENTENCES = re.compile(r".+?(?:[。!?！？\n]+|\.(?=\s)|$)\s*", re.DOTALL)  # each with its end mark
 SENTENCE_END = re.compile(r"(?<=[。!?\n])|(?<=\.)\s+")
 
@@ -204,7 +206,8 @@ def _true_part(intro: str, shown: int, avoided: list[str], split: bool) -> str:
     残しますね。…合うゲームが見つかりませんでした。" was written over ten games, and its first half answers the user. A
     question belongs in ask: with nothing read yet, the intro asked for a genre besides the question on screen."""
     parts = [part for part in SENTENCES.findall(intro) if not part.rstrip().endswith(("?", "？"))]
-    true = [part for part in parts if not (shown and says_none_fit(part, split)) and not misstates(part, avoided)]
+    true = [part for part in parts if not (shown and says_none_fit(part, split)) and not misstates(part, avoided)
+            and not LEFT_OPEN.search(part)]
     if len(true) < len(parts):
         true = [part for part in true if not FILLER.search(part)]
     return "".join(true).strip()

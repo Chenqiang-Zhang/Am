@@ -32,6 +32,7 @@ interface DialogueDict {
   unmatched: (words: string[]) => string;
   weighed: (words: string[], picks: number) => string; // no tag either, but the LLM's picks took the words into account
   covered: (word: string, tags: string[]) => string; // avoided by the tags that go with the word
+  coveredWanted: (word: string, tags: string[]) => string; // wanted: any one of those tags will do
   cardSaid: Record<"similar" | "same_developer" | "reject", (name: string) => string>;
   confirmSaid: (labels: string[]) => string;
   removeSaid: (labels: string[]) => string;
@@ -242,6 +243,8 @@ const ja: Dict = {
       `${words.map((w) => `「${w}」`).join("")}に合うタグがないので絞り込みには使えませんが、上位 ${picks} 本を選ぶときに考えに入れました。`,
     covered: (word, tags) =>
       `「${word}」というタグはないので、近いタグ（${tags.join("、")}）が付いたゲームを避けて探します。`,
+    coveredWanted: (word, tags) =>
+      `「${word}」というタグはないので、近いタグ（${tags.join("、")}）のどれかが付いたゲームを探します。`,
     unmatched: (words) =>
       `${words.map((w) => `「${w}」`).join("")}に当てはまるタグが見つからなかったので、条件には入れていません。`,
     cardSaid: {
@@ -439,6 +442,8 @@ const en: Dict = {
       `There is no tag for ${words.map((w) => `"${w}"`).join(", ")}, so it does not narrow the list, but I had it in mind when choosing the top ${picks}.`,
     covered: (word, tags) =>
       `There is no tag for "${word}", so I leave out games with the tags close to it (${tags.join(", ")}).`,
+    coveredWanted: (word, tags) =>
+      `There is no tag for "${word}", so I look for games with any of the tags close to it (${tags.join(", ")}).`,
     unmatched: (words) => `I found no tag for ${words.map((w) => `"${w}"`).join(", ")}, so it is not one of the conditions.`,
     cardSaid: {
       similar: (name) => `Something like ${name}`,

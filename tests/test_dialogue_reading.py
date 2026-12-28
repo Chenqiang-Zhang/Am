@@ -9,7 +9,7 @@ from app.api.chat_questioner import build_catalog
 from app.api.chat_state import ChatState, Cover, RecentRead, TurnUpdate, apply_update
 from app.api.dialogue import DialogueEngine, DialogueRequest
 from app.api.dialogue_cover import MAX_COVERED, CoveredNames, Coverer, as_said, as_searched
-from app.api.dialogue_reading import CheckedParse, CheckedParser, Instead, Unread
+from app.api.dialogue_reading import CheckedParse, CheckedParser, Instead, Unread, other_dimension
 from app.api.dialogue_view import Names
 from tests.test_dialogue import CATALOG, FakeContext, FakeRetriever, NamesReader, changes
 
@@ -50,10 +50,26 @@ def test_an_opposite_tag_is_dropped_and_offered_instead():
     assert parser.parse("3Dゲームが苦手です").instead == [Instead(word="3D", key="tag:2d")]  # not piled up
 
 
-def test_an_opposite_of_a_wanted_word_is_only_dropped():
-    parser, _ = checked_parser(mention("3D", "3D", "include"), 1, "opposite")
+@pytest.mark.parametrize("pick, relation", [(1, "opposite"), (2, "different"), (0, "same")])  # 2D, 3D Vision, 2D
+def test_a_wanted_dimension_names_the_other_whatever_the_llm_picks(pick, relation):
+    parser, _ = checked_parser(mention("3D", "3D", "include"), pick, relation)
     parsed = parser.parse("3Dのゲームがやりたい")
-    assert parsed.include == [] and parsed.instead == [] and parsed.unmatched == ["3D"]
+    assert parsed.include == [] and parsed.unmatched == ["3D"]
+    assert parsed.instead == [Instead(word="3D", key="tag:2d", avoided=False)]
+
+
+def test_the_opposite_of_another_wanted_word_is_only_dropped():
+    parser, _ = checked_parser(mention("忙しい", "Hectic", "include"), 0, "opposite")
+    parsed = parser.parse("忙しいゲームがいい")
+    assert parsed.include == [] and parsed.instead == [] and parsed.unmatched == ["忙しい"]
+
+
+@pytest.mark.parametrize("english, found", [("3D", "tag:2d"), ("3D games", "tag:2d"), ("3D action", None),
+                                            ("Motion Sickness", None), ("2D", None), ("Cute", None)])
+def test_the_other_dimension(english, found):
+    entry = other_dimension(Mention(text="x", kind="tag", polarity="include", english=english),
+                            [Entry("tag:2_5d", "2.5D"), Entry("tag:2d_fighter", "2D Fighter"), *TAGS])
+    assert (entry.id if entry else None) == found
 
 
 @pytest.mark.parametrize("relation, kept", [("same", True), ("close", True), ("different", False), ("?", True)])
@@ -219,21 +235,118 @@ def test_a_protest_that_takes_the_cover_back_does_not_bring_it_in_again(tmp_path
     assert response["turn"]["covered"] == [] and response["turn"]["offer"] is None
 
 
-@pytest.mark.parametrize("wants", [False, True])
-def test_a_cover_is_taken_back_as_one(tmp_path, wants):
-    """"3Dでもいい" drops it; "3Dがやりたい" does too, and says that there is no such tag to look for."""
-    def reading(state, pending, text):
-        after = state.model_copy(update={"exclude": [], "include": ["tag:covered_0"] if wants else []})
-        name = "reversed" if wants else "removed"
-        return ContextReading(state=after, read=RecentRead(include=["tag:covered_0"] if wants else []),
-                              changes=changes(**{name: ["tag:covered_0"]}))
-
-    response = engine(tmp_path, reading=reading).turn(DialogueRequest(state=HELD, text="やっぱり3Dで"))
+def test_a_cover_is_taken_back_as_one(tmp_path):
+    reading = lambda state, pending, text: ContextReading(
+        state=state.model_copy(update={"exclude": []}), changes=changes(removed=["tag:covered_0"]))
+    response = engine(tmp_path, reading=reading).turn(DialogueRequest(state=HELD, text="3Dでもいい"))
     state, user = response["state"], response["turn"]["user"]
     assert state["include"] == state["exclude"] == [] and state["covers"][0]["keys"] == []
-    assert [item["label"] for item in user["removed"]] == ["3D"] and user["reversed"] == []
-    assert user["unmatched"] == (["3D"] if wants else [])
-    assert state["recent"][-1]["read"]["include"] == []
+    assert [item["label"] for item in user["removed"]] == ["3D"] and user["unmatched"] == []
+
+
+# ---- a wanted word without a tag ----
+
+WANTED = {"include": ["tag:covered_0"], "tentative": ["tag:covered_0"], "turn": 1,
+          "covers": [{"id": "tag:covered_0", "word": "3D", "keys": COVERED}], "recent": [{"user": "3Dがいい"}]}
+
+
+def turns_round(state, pending, text):
+    after = state.model_copy(update={"exclude": ["tag:own"] if "tag:own" in state.exclude else [],
+                                     "include": ["tag:covered_0"], "tentative": ["tag:covered_0"]})
+    return ContextReading(state=after, read=RecentRead(include=["tag:covered_0"]), unmatched=["3D"],
+                          changes=changes(reversed=["tag:covered_0"]),
+                          info={"instead": [Instead(word="3D", key="tag:action", avoided=False)]})
+
+
+def test_an_avoided_word_that_is_wanted_after_all_becomes_one_wanted_condition(tmp_path):
+    """"3Dが苦手", then "やっぱり3Dがいい": any of the tags will do, and none is avoided any more."""
+    held = {**HELD, "exclude": ["tag:own", *COVERED]}
+    response = engine(tmp_path, reading=turns_round).turn(DialogueRequest(state=held, text="やっぱり3Dがいい"))
+    state, turn = response["state"], response["turn"]
+    assert state["include"] == state["tentative"] == ["tag:covered_0"] and state["exclude"] == ["tag:own"]
+    assert len(state["covers"]) == 1 and state["covers"][0]["keys"] == COVERED
+    assert [item["label"] for item in turn["state"]["include"]] == ["3D"]
+    assert [item["label"] for item in turn["user"]["include"]] == ["3D"] and turn["user"]["unmatched"] == []
+    assert [(c["word"], c["side"]) for c in turn["covered"]] == [("3D", "include")] and turn["offer"] is None
+    assert state["recent"][-1]["read"]["include"] == ["tag:covered_0"]
+
+
+def test_a_word_wanted_from_the_start_is_covered_too(tmp_path):
+    wants = CheckedParse(unmatched=["3D"], instead=[Instead(word="3D", key="tag:action", avoided=False)],
+                         unread=[Unread(word="3D", english="3D")])
+    response = engine(tmp_path, lambda text: wants).turn(DialogueRequest(text="3Dゲームがやりたい"))
+    state, turn = response["state"], response["turn"]
+    assert state["include"] == state["tentative"] == ["tag:covered_0"] and state["exclude"] == []
+    assert [item["label"] for item in turn["user"]["include"]] == ["3D"] and turn["user"]["unmatched"] == []
+    assert turn["offer"] is None and state["recent"][-1]["read"]["include"] == ["tag:covered_0"]
+
+
+@pytest.mark.parametrize("held, avoided", [(HELD, False), (WANTED, True)])
+def test_a_new_mention_on_the_other_side_turns_the_cover_round(tmp_path, held, avoided):
+    """The reader may give the change of mind as a new mention, and leave the old condition."""
+    mention_only = lambda state, pending, text: ContextReading(
+        state=state, changes=changes(), unmatched=["3D"],
+        info={"instead": [Instead(word="3D", key="tag:action", avoided=avoided)]})
+    response = engine(tmp_path, reading=mention_only).turn(DialogueRequest(state=held, text="やっぱり"))
+    state, user = response["state"], response["turn"]["user"]
+    assert len(state["covers"]) == 1 and state["covers"][0]["keys"] == COVERED
+    assert state["exclude"] == (COVERED if avoided else []) and state["include"] == ([] if avoided else ["tag:covered_0"])
+    assert [item["label"] for item in user["exclude" if avoided else "include"]] == ["3D"] and user["kept"] == []
+
+
+def test_a_wish_that_the_message_does_not_say_is_no_condition(tmp_path):
+    """"？苦手ですよ、遊ばないよ" after "3Dゲームが苦手です": the review supplied "3Dゲーム" as wanted."""
+    supplied = lambda state, pending, text: ContextReading(
+        state=state, changes=changes(ungrounded=["3Dゲーム"]), unmatched=["3Dゲーム"],
+        info={"instead": [Instead(word="3Dゲーム", key="tag:action", avoided=False)]})
+    before = {"turn": 1, "recent": [{"user": "3Dゲームが苦手です"}]}
+    response = engine(tmp_path, reading=supplied).turn(DialogueRequest(state=before, text="？苦手ですよ、遊ばないよ"))
+    assert response["state"]["include"] == [] and response["turn"]["covered"] == []
+
+
+def taken_back(avoided):
+    return lambda state, pending, text: ContextReading(
+        state=state.model_copy(update={"include": [], "tentative": [], "exclude": []}),
+        changes=changes(removed=["tag:covered_0"]), unmatched=["3D"],
+        info={"instead": [Instead(word="3D", key="tag:action", avoided=avoided)]})
+
+
+@pytest.mark.parametrize("held, avoided", [(HELD, False), (WANTED, True)])
+def test_a_condition_taken_back_and_named_on_the_other_side_is_turned_round(tmp_path, held, avoided):
+    """"やっぱり3Dは避けたい" after "3Dがいい" came back as the condition dropped, and a new mention."""
+    response = engine(tmp_path, reading=taken_back(avoided)).turn(DialogueRequest(state=held, text="やっぱり"))
+    state, user = response["state"], response["turn"]["user"]
+    assert state["exclude"] == (COVERED if avoided else []) and state["include"] == ([] if avoided else ["tag:covered_0"])
+    assert [cover["keys"] for cover in state["covers"]] == [COVERED] and user["removed"] == []
+    assert [(item["label"], item["now"]) for item in user["reversed"]] == [("3D", "exclude" if avoided else "include")]
+
+
+@pytest.mark.parametrize("held, avoided, idle", [(HELD, True, []), (WANTED, False, []), (HELD, False, ["3D"])])
+def test_a_condition_only_taken_back_does_not_come_in_again(tmp_path, held, avoided, idle):
+    e = engine(tmp_path, reading=taken_back(avoided), idle=idle)
+    response = e.turn(DialogueRequest(state=held, text="3Dが嫌だなんて言ってないよ"))
+    assert response["state"]["exclude"] == response["state"]["include"] == []
+    assert response["turn"]["user"]["unmatched"] == [] and response["turn"]["covered"] == []
+
+
+def test_a_wanted_cover_without_the_tags_the_user_avoids(tmp_path):
+    state = as_searched(ChatState(**{**WANTED, "exclude": ["tag:horror"]}))
+    assert state.covers[0].keys == ["tag:co_op"] and state.exclude == ["tag:horror"]
+    none_left = as_searched(ChatState(**{**WANTED, "exclude": COVERED}))
+    assert none_left.include == none_left.tentative == [] and none_left.exclude == COVERED
+
+
+def test_a_wanted_cover_is_confirmed_and_taken_off_with_its_buttons(tmp_path):
+    e = engine(tmp_path)
+    firm = e.turn(DialogueRequest(state=WANTED, confirm=["tag:covered_0"]))["state"]
+    assert firm["include"] == ["tag:covered_0"] and firm["tentative"] == []
+    off = e.turn(DialogueRequest(state={**WANTED, "exclude": ["tag:horror"]}, remove=["tag:covered_0"]))["state"]
+    assert off["include"] == [] and off["exclude"] == ["tag:horror"] and off["covers"][0]["keys"] == []
+
+
+def test_the_reader_sees_a_wanted_cover_as_it_is():
+    state = ChatState(**{**WANTED, "exclude": ["tag:own"]})
+    assert as_said(state) == state and as_searched(state) == state
 
 
 def test_covering_tags_spare_what_the_user_wants_and_the_users_own_exclusions(tmp_path):

@@ -159,7 +159,8 @@ MATCH (:Player {player_id: $player_id})-[:PLAYED]->(g:Game) RETURN g.appid AS ap
 
 def t1_parameters(state: ChatState, vocabulary: Vocabulary, exclude_player: str | None = None) -> dict:
     def tag_groups(keys: list[str]) -> list[list[str]]:
-        return [vocabulary.tag_ids_by_key[key] for key in keys if attribute_kind(key) == "tag"]
+        return [[tag_id for tag in state.tags_of(key) for tag_id in vocabulary.tag_ids_by_key[tag]]
+                for key in keys if attribute_kind(key) == "tag"]
 
     def studios(keys: list[str]) -> list[str]:
         return [attribute_value(key) for key in keys if attribute_kind(key) == "studio"]
@@ -190,6 +191,23 @@ def t1_score(row: dict, popularity_scale: float) -> tuple[float, list[ChatEviden
     evidence = sorted(best.values(), key=lambda item: (-item.share, item.bridge_id or ""))
     popularity = POPULARITY_WEIGHT * math.log1p(row["players"]) / popularity_scale
     return sum(item.share for item in evidence) + popularity, evidence
+
+
+def one_edge_per_cover(rows: list[dict], state: ChatState) -> list[dict]:
+    """The rows with only the strongest matched tag of each wanted cover (chat_state.Cover), so that the cover counts
+    as one condition: a game with FPS and First-Person is not twice as much "3D" as one with Third Person."""
+    covers = [set(cover.keys) - set(state.include) for cover in state.covers if cover.id in state.include]
+    if not covers:
+        return rows
+    slim = []
+    for row in rows:
+        matched = row["matched"]
+        for keys in covers:
+            mine = [match for match in matched if tag_key(match["tag_id"]) in keys]
+            best = max(mine, key=lambda match: (tag_strength(match["rank"]), match["tag_id"]), default=None)
+            matched = [match for match in matched if match not in mine or match is best]
+        slim.append({**row, "matched": matched})
+    return slim
 
 
 def popularity_scale(max_players: int) -> float:
@@ -333,7 +351,7 @@ def soft_met(row: dict, state: ChatState) -> int:
     """How many tentative keys the game has, plus one for a shared developer if that relation is tentative."""
     tags = {tag_key(match["tag_id"]) for match in row["matched"]}
     studios = {"studio:" + studio for studio in row["soft_studios"]}
-    met = sum(key in tags or key in studios for key in state.tentative)
+    met = sum(key in studios or any(tag in tags for tag in state.tags_of(key)) for key in state.tentative)
     if state.tentative_relation and state.relation == "same_developer" and row["studios"]:
         met += 1
     return met
@@ -424,13 +442,13 @@ class GraphRetriever:
             return self.retrieve_soft(state, k)
         params = t1_parameters(state, self.vocabulary, self.exclude_player)
         if state.anchors and state.relation == "same_developer":
-            rows = self.reader.query(T3_STUDIO_QUERY, **params, anchors=state.anchors)
+            rows = one_edge_per_cover(self.reader.query(T3_STUDIO_QUERY, **params, anchors=state.anchors), state)
             return score_studio_rows(rows, self.max_players)[:k]
         if state.anchors and state.relation == "co_played":
-            rows = self.reader.query(T1_QUERY, **params)
+            rows = one_edge_per_cover(self.reader.query(T1_QUERY, **params), state)
             co_rows, all_players = self.co_play(state.anchors)
             return score_co_play_rows(rows, co_rows, self.max_players, all_players)[:k]
-        rows = self.reader.query(T1_QUERY, **params)
+        rows = one_edge_per_cover(self.reader.query(T1_QUERY, **params), state)
         if state.anchors:  # relation "similar"
             return score_similar_rows(rows, self.profile(), state.anchors, self.max_players)[:k]
         return score_t1_rows(rows, self.max_players)[:k]
@@ -446,7 +464,7 @@ class GraphRetriever:
             require_shared_studio=same_developer and not state.tentative_relation,
         )
         players = self.players()
-        rows = [{**row, "players": players.get(row["appid"], 0)} for row in rows]
+        rows = one_edge_per_cover([{**row, "players": players.get(row["appid"], 0)} for row in rows], state)
         if same_developer:
             ranked = score_studio_rows(rows, self.max_players)
         elif state.anchors and state.relation == "co_played":

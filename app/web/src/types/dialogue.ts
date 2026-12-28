@@ -140,7 +140,7 @@ export interface DialogueTurn {
   question: Attribute | null; // asked after the list; null when the system stopped asking or it hit
   selected?: string[]; // appids of the games the LLM put first (app/api/dialogue_select.py); empty when it did not
   weighed?: string[]; // words of user.unmatched that this choice took into account
-  covered?: Cover[]; // words avoided by the tags that go with them, as there is no tag for the word itself
+  covered?: Cover[]; // words avoided or wanted by the tags that go with them, as there is no tag for the word itself
   offer?: Offer | null; // the question offers its tag in place of words no tag was found for (user.unmatched)
   answer: Answer | null;
   why: QuestionWhy | null;
@@ -156,9 +156,10 @@ export interface Offer {
   words: string; // the user's
 }
 
-// "3Dは苦手": the tags avoided for the word (app/api/dialogue_cover.py).
+// "3Dは苦手": the tags avoided for the word; "3Dがいい": the tags of which a game needs one (app/api/dialogue_cover.py).
 export interface Cover {
   word: string; // the user's
+  side?: "include" | "exclude"; // wanted or avoided (missing: avoided)
   tags: Attribute[];
 }
 
