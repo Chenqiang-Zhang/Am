@@ -18,11 +18,12 @@ type Mode = "live" | "replay";
 
 interface Props extends PageControls {
   heroEntrance?: boolean;
+  shown: boolean; // false while another tab of the page is open: the conversation goes on behind it
 }
 
 // The dialogue tab: a real dialogue with the API, or, in the developer view only, a replay of dialogues recorded for
 // the evaluation.
-export default function DialoguePage({ heroEntrance = false, ...controls }: Props) {
+export default function DialoguePage({ heroEntrance = false, shown, ...controls }: Props) {
   const { devMode } = controls;
   const { t } = useI18n();
   const d = t.dialogue;
@@ -45,9 +46,9 @@ export default function DialoguePage({ heroEntrance = false, ...controls }: Prop
   );
 
   return (
-    <div className={styles.page}>
+    <div className={styles.page} hidden={!shown}>
       {mode === "live"
-        ? <LiveDialogue devMode={devMode} heroEntrance={heroEntrance} modes={modes} />
+        ? <LiveDialogue devMode={devMode} shown={shown} heroEntrance={heroEntrance} modes={modes} />
         : <ReplayDialogue devMode={devMode} modes={modes} />}
     </div>
   );

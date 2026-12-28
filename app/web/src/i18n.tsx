@@ -60,7 +60,8 @@ interface DialogueDict {
   offerYes: (offer: Offer, label: string) => string;
   offerNo: string;
   listIntro: (count: number) => string;
-  picked: (count: number) => string; // heading of the games the LLM put first
+  closeOnes: (count: number) => string; // follows the reply when some of the cards meet only some conditions
+  picked: (count: number, close: number) => string; // heading of the games the LLM put first
   allMet: (count: number) => string; // the list's two parts, when some games meet only some of the conditions
   someMet: (count: number) => string;
   noneMetAll: string;
@@ -278,7 +279,8 @@ const ja: Dict = {
     offerYes: (offer, label) => (offer.side === "include" ? `「${label}」に絞る` : `「${label}」を外す`),
     offerNo: "このままでいい",
     listIntro: (count) => `条件に合いそうなゲームを ${count} 本選びました。`,
-    picked: (count) => `特におすすめ（${count} 本）`,
+    closeOnes: (count) => `近いゲーム（一部の条件だけ合うもの）も ${count} 本、一緒に見せます。`,
+    picked: (count, close) => `特におすすめ（${count} 本${close > 0 ? `、うち ${close} 本は一部の条件だけ合うゲーム` : ""}）`,
     allMet: (count) => `すべての条件に合うゲーム（${count} 本）`,
     someMet: (count) => `一部の条件だけ合うゲーム（${count} 本）`,
     noneMetAll: "すべての条件に合うゲームは見つかりませんでした。",
@@ -467,7 +469,8 @@ const en: Dict = {
     offerYes: (offer, label) => (offer.side === "include" ? `Only "${label}"` : `Leave out "${label}"`),
     offerNo: "Keep it as it is",
     listIntro: (count) => `Here are ${count} games that may fit.`,
-    picked: (count) => `Top picks (${count})`,
+    closeOnes: (count) => ` I also show ${count} close ${count === 1 ? "game that meets" : "games that meet"} only some of them.`,
+    picked: (count, close) => `Top picks (${count}${close > 0 ? `, ${close} of them meeting only some conditions` : ""})`,
     allMet: (count) => `Meets every condition (${count})`,
     someMet: (count) => `Meets only some conditions (${count})`,
     noneMetAll: "No game meets every condition.",

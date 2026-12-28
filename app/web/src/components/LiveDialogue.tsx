@@ -20,6 +20,7 @@ import { cardFromCandidate, meetsAll } from "./cardData";
 import { bareAnswer } from "./freeAnswer";
 import Mascot from "./Mascot";
 import QuestionWhy from "./QuestionWhy";
+import { loadTalk, saveTalk } from "./savedTalk";
 import { stateChanges, type StateChange } from "./stateChanges";
 import styles from "../pages/DialoguePage.module.css";
 
@@ -32,7 +33,7 @@ type Input = Omit<DialogueTurnRequest, "lang" | "state" | "dialogue_id">;
 
 // A turn fills up as its parts arrive (DialogueEvent): the conditions, the reply and the games, the next question, the
 // games' reasons.
-interface LiveTurn {
+export interface LiveTurn {
   said: string; // the user's bubble: what they typed, or what their button means
   typed: boolean;
   state: DialogueState | null; // the conditions after the message; null until it is read
@@ -77,21 +78,23 @@ function AnswerButtons({ turn, question, onAnswer }: {
 
 interface Props {
   devMode: boolean;
+  shown: boolean; // false while another tab of the page is open
   heroEntrance?: boolean;
   modes: ReactNode; // the live / replay switch, in the toolbar
 }
 
 // A real dialogue with POST /dialogue/turn. The browser keeps the server's state and sends it back each turn.
-export default function LiveDialogue({ devMode, heroEntrance = false, modes }: Props) {
+export default function LiveDialogue({ devMode, shown, heroEntrance = false, modes }: Props) {
   const { t, lang } = useI18n();
   const d = t.dialogue;
-  const [turns, setTurns] = useState<LiveTurn[]>([]);
-  const [serverState, setServerState] = useState<ServerState | undefined>(undefined);
-  const [dialogueId, setDialogueId] = useState<string | undefined>(undefined);
+  const [saved] = useState(loadTalk);
+  const [turns, setTurns] = useState<LiveTurn[]>(saved?.turns ?? []);
+  const [serverState, setServerState] = useState<ServerState | undefined>(saved?.serverState);
+  const [dialogueId, setDialogueId] = useState<string | undefined>(saved?.dialogueId);
   const [chat, setChat] = useState(0); // counts the conversations, for the keys of their turns
   const [error, setError] = useState<string | null>(null);
-  const [input, setInput] = useState("");
-  const [retriever, setRetriever] = useState<string | null>(null);
+  const [input, setInput] = useState(saved?.draft ?? "");
+  const [retriever, setRetriever] = useState<string | null>(saved?.retriever ?? null);
   const turnRefs = useRef<(HTMLDivElement | null)[]>([]);
   const stream = useRef<AbortController | null>(null); // the turn whose parts are still coming
   const inputRef = useRef<HTMLInputElement>(null);
@@ -105,13 +108,20 @@ export default function LiveDialogue({ devMode, heroEntrance = false, modes }: P
   const changes = latest?.changes;
   const changed = useMemo(() => new Set((changes ?? []).map((change) => change.key)), [changes]);
 
+  useEffect(() => {
+    const done = turns.filter((turn) => turn.turn !== null).map((turn) => ({ ...turn, ...WRITTEN }));
+    const waiting = turns[turns.length - 1];
+    const draft = waiting?.turn === null && waiting.typed ? waiting.said : "";
+    saveTalk(done.length > 0 ? { turns: done, serverState, dialogueId, retriever, draft } : null);
+  }, [turns, serverState, dialogueId, retriever]);
+
   // A new message: bring it into view. Its answer: show the turn from its start (the user's words, then the reply),
   // not from the bottom of the page.
   useEffect(() => {
-    if (turns.length === 0) return;
+    if (turns.length === 0 || !shown) return;
     turnRefs.current[turns.length - 1]?.scrollIntoView({ behavior: "smooth", block: loading ? "nearest" : "start" });
     if (!loading && window.matchMedia("(pointer: fine)").matches) inputRef.current?.focus({ preventScroll: true });
-  }, [turns.length, loading]);
+  }, [turns.length, loading, shown]);
 
   useEffect(() => () => leave(), []);
 
@@ -378,6 +388,10 @@ function AnswerView({ turn, asking, writing, latest, devMode, onAnswer, onCard, 
   const partial = others.length - met.length;
   const metEnd = picks.length + met.length;
   const headed = picks.length > 0 || partial > 0;
+  // the reply counts the games that meet every condition, and the cards also show close ones: say so
+  const close = games.filter((game) => !meetsAll(game)).length;
+  const pickedClose = picks.filter((game) => !meetsAll(game)).length;
+  const partialNote = turn.reply && close > 0 && close < games.length ? d.closeOnes(close) : "";
   const cards = allCards ? games : games.slice(0, FIRST_CARDS);
   const hidden = games.length - cards.length;
   const list = (from: number, to: number) => cards.slice(from, to).map((game, i) => (
@@ -432,12 +446,13 @@ function AnswerView({ turn, asking, writing, latest, devMode, onAnswer, onCard, 
         </>
       ) : (
         <>
-          <ChatBubble role="assistant" avatar={introAvatar} content={reply?.intro ?? d.listIntro(turn.candidates.length)} />
+          <ChatBubble role="assistant" avatar={introAvatar}
+                      content={(reply?.intro ?? d.listIntro(turn.candidates.length)) + partialNote} />
           {open ? (
             <div className={`${styles.cards} ${latest ? styles.newGames : ""}`}>
               <div className={styles.list}>
                 {!games.some(meetsAll) && <p className={styles.partNote}>{d.noneMetAll}</p>}
-                {picks.length > 0 && <h3 className={styles.part}>{d.picked(picks.length)}</h3>}
+                {picks.length > 0 && <h3 className={styles.part}>{d.picked(picks.length, pickedClose)}</h3>}
                 {list(0, picks.length)}
                 {headed && met.length > 0 && cards.length > picks.length
                   && <h3 className={styles.part}>{d.allMet(met.length)}</h3>}

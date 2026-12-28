@@ -90,14 +90,14 @@ const TIPS_JA = [
   "返事には数秒かかります。ゲームが先に出て、理由はあとから表示されます。",
   "条件に使えなかった言葉があるときは、返事の中でお知らせします。",
   "価格はドルです。円で書いた予算は、1ドル150円として計算します。",
-  "ページを読み込み直すか、タブを切り替えると、会話は消えます。",
+  "会話は、ブラウザのタブを閉じるまで残ります。新しく始めるときは「新しい会話」を押してください。",
 ];
 
 const TIPS_EN = [
   "A reply takes a few seconds. The games come first and the reasons follow.",
   "If a word could not be used as a condition, the reply says so.",
   "Prices are in US dollars. A budget in yen is converted at 150 yen to the dollar.",
-  "Reloading the page or switching tabs clears the conversation.",
+  'The conversation stays until you close the browser tab. Press "New chat" to start a new one.',
 ];
 
 export default function HelpModal({ onClose }: Props) {

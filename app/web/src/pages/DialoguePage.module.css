@@ -9,6 +9,10 @@
   gap: var(--space-4);
 }
 
+.page[hidden] {
+  display: none;
+}
+
 /* ---- toolbar: live / replay, and a new chat ---- */
 .toolbar {
   display: flex;
