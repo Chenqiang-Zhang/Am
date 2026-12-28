@@ -345,6 +345,19 @@ def test_a_new_wish_takes_back_what_it_rules_out_also_as_the_answer_to_the_quest
     assert reading.changes["vetoed"] == ["c0"]
 
 
+def test_an_exclusion_the_message_does_not_speak_of_does_not_become_a_wish():
+    state = ChatState(exclude=["tag:horror", "tag:racing"], recent=[
+        turn("ホラー以外で", {"exclude": ["tag:horror"]}), turn("レースもやめて", {"exclude": ["tag:racing"]})])
+    for message in ("レースはやっぱりいてもいい", "レースは許せる"):  # the review means that horror stays, and the second look agrees
+        reading = read(state, message, links=[link("レース", ["tag:racing"], english="Racing")], c0="want", c1="drop",
+                       confirm={"c0": looks(wants="yes"), "c1": looks(withdraw=message)})
+        assert reading.state.exclude == ["tag:horror"] and "tag:horror" not in reading.state.include
+    # the only one, in other words
+    state = ChatState(exclude=["tag:horror"], recent=[turn("ホラー以外で", {"exclude": ["tag:horror"]})])
+    reading = read(state, "やっぱり怖いのもやりたい", c0="want", confirm={"c0": looks(wants="yes")})
+    assert reading.state.include == ["tag:horror"]
+
+
 @pytest.mark.parametrize("message, wanted", [("やっぱりホラーでもいいよ", []), ("ホラーもやってみたい", ["tag:horror"])])
 def test_what_is_fine_after_all_is_not_yet_a_wish(message, wanted):
     state = ChatState(exclude=["tag:horror"], recent=[turn("ホラーは苦手", {"exclude": ["tag:horror"]})])
@@ -369,6 +382,8 @@ def test_what_is_fine_after_all_is_not_yet_a_wish(message, wanted):
     ("協力もありにして", "協力もありにして", True), ("協力", "協力プレイ、でもいい話がいい", False),
     ("ホラー", "ホラーじゃなくてもいいや", False), ("ホラー", "ホラーでもいいなんて言ってない", False),
     ("ホラー", "ホラーもありません", False), ("ホラー", "ホラーも欲しくない", False), ("ホラー", "ホラーも大丈夫じゃない", False),
+    ("ゾンビ", "ゾンビはやっぱりいてもいい", True), ("戦争", "戦争ものはあってもいいかな", True), ("戦争", "戦争があってもいいや", True),
+    ("ホラー", "ホラーは出てきても平気", True), ("戦争", "戦争はなくてもいい", False), ("戦争", "戦争があってもいいなんて言ってない", False),
     ("アニメ調", "アニメ調でもそうじゃなくてもいいってこと", False), ("ホラー", "ホラーはもういいや", False), ("", "でもいいよ", False)])
 def test_what_a_message_says_is_fine_too(words, message, said):
     assert cc.fine_too(words, message) is said
@@ -395,7 +410,7 @@ def test_an_exclusion_that_is_fine_after_all_goes_without_asking_the_llm():
 
 
 def test_when_the_second_look_fails_only_what_the_message_names_goes():
-    reading = read(TWO_MESSAGES, "パズルはもういいや", pending="tag:cute", c0="drop", c1="want")
+    reading = read(TWO_MESSAGES, "パズルはもういいや", pending="tag:cute", c0="drop", c1="drop")
     assert reading.changes["removed"] == ["tag:puzzle"] and reading.changes["vetoed"] == ["c1"]
     assert reading.info["confirm_failed"] == "invalid output" and reading.fallback is None
 
@@ -1593,8 +1608,9 @@ def test_a_first_message_can_name_the_least_to_pay():
     put = cc.with_limit("10ドルでも出すからRPG", parsed, lambda messages, schema: {"limit": "at_least", "amount": "can_pay"})
     assert (put.max_price, put.min_price) == (10, None)
     never = lambda messages, schema: pytest.fail("no amount to ask about")  # noqa: E731
-    # of two amounts the parser read the most to pay
-    assert cc.with_limit("10ドル以上30ドル以下のRPG", TurnUpdate(include=["tag:rpg"], max_price=30), never).max_price == 30
+    # a range has both, whatever the parser read
+    put = cc.with_limit("10ドル以上30ドル以下のRPG", TurnUpdate(include=["tag:rpg"], max_price=30), never)
+    assert (put.min_price, put.max_price, put.include) == (10, 30, ["tag:rpg"])
     # "安めのパズル" came back as 500 yen, "金欠だけど長く遊べるやつ" as 0: the next question can ask for the amount
     for made_up in (10, 0):
         put = cc.with_limit("安いRPG", TurnUpdate(include=["tag:rpg"], max_price=made_up), never)
@@ -1606,6 +1622,15 @@ def test_a_first_message_can_name_the_least_to_pay():
         raise OSError
     assert cc.with_limit("10ドル以上のRPG", parsed, down) == parsed
     assert apply_update(ChatState(), TurnUpdate(min_price=10)).min_price == 10
+
+
+@pytest.mark.parametrize("message, stated", [
+    ("10ドルから30ドルのホラー", (10, 30)), ("5ドル以上、20ドル以下のパズル", (5, 20)), ("10～30ドルで", (10, 30)),
+    ("1,500円から3000円", (10, 20)), ("$10-$30 RPG", (10, 30)), ("between 5 and 15 dollars", (5, 15)),
+    ("10ドル以下", None), ("10ドルから", None), ("30ドルから10ドル", None), ("2人から4人で遊べる", None), ("2Dから3D", None),
+    ("10ドルじゃなくて20ドルまで", None), ("10ドルから20ドルに上げたい", None), ("2人から4人で遊べる10ドル以下", None)])
+def test_a_price_range(message, stated):
+    assert cc.price_range(message) == stated
 
 
 # ---- a complaint about the budget ----

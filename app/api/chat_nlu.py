@@ -37,6 +37,7 @@ import http.client
 import json
 import os
 import re
+import socket
 import time
 import unicodedata
 import urllib.request
@@ -557,6 +558,45 @@ class Parser:
 OLLAMA_TIMINGS = ("prompt_eval_count", "prompt_eval_duration", "eval_count", "eval_duration", "load_duration")
 
 
+# From a container, one connection in about 150 to Ollama on the host hung for 4-20 s while others went through at once
+# (from the host itself: none of 1739), and a first message took 40-60 s. So a new one is tried soon.
+CONNECT_WAITS = (1.0, 1.0, 2.0, 4.0, 8.0, 16.0)  # seconds
+
+
+def _connect(address: tuple, timeout=None, source_address=None) -> socket.socket:
+    """A connection within the first of CONNECT_WAITS that suffices; `timeout` then holds for reading. When no address
+    of the host hung (Ollama is not running), that is raised at once; one that hung is tried again whatever the others
+    said (Docker also gives an IPv6 address, which is unreachable)."""
+    for tries, wait in enumerate(CONNECT_WAITS, 1):
+        try:
+            sock = socket.create_connection(address, wait, source_address, all_errors=True)
+        except ExceptionGroup as errors:
+            hung = next((error for error in errors.exceptions if isinstance(error, TimeoutError)), None)
+            if hung is None or tries == len(CONNECT_WAITS):
+                raise (hung or errors.exceptions[0]) from None
+            continue
+        sock.settimeout(timeout if isinstance(timeout, (int, float)) else None)
+        return sock
+
+
+class _Connection(http.client.HTTPConnection):
+    def connect(self) -> None:
+        self.sock = _connect((self.host, self.port), self.timeout, self.source_address)
+        self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+
+class _Handler(urllib.request.HTTPHandler):
+    def http_open(self, request):
+        return self.do_open(_Connection, request)
+
+
+_opener = urllib.request.build_opener(_Handler)
+
+
+def _open(request: urllib.request.Request | str, timeout: float):
+    return _opener.open(request, timeout=timeout)
+
+
 def ollama_complete(messages: list[dict], schema: dict, base_url: str = NLU_BASE_URL, model: str = NLU_MODEL,
                     timeout: float = 600, timings: list | None = None, max_tokens: int | None = None) -> dict:
     """One chat call with the JSON schema as the output format (temperature 0, seed 0, no thinking): the parsed
@@ -568,7 +608,7 @@ def ollama_complete(messages: list[dict], schema: dict, base_url: str = NLU_BASE
                                    **({"num_predict": max_tokens} if max_tokens else {})}}).encode()
     request = urllib.request.Request(base_url + "/api/chat", body, {"Content-Type": "application/json"})
     start = time.perf_counter()
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    with _open(request, timeout=timeout) as response:
         raw = json.loads(response.read())
     content = raw["message"]["content"]
     if timings is not None:
@@ -589,7 +629,7 @@ def ollama_stream(messages: list[dict], schema: dict, base_url: str = NLU_BASE_U
                                    **({"num_predict": max_tokens} if max_tokens else {})}}).encode()
     request = urllib.request.Request(base_url + "/api/chat", body, {"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with _open(request, timeout=timeout) as response:
             for line in response:
                 yield json.loads(line).get("message", {}).get("content", "")
     except http.client.HTTPException as error:  # cut off in the middle
@@ -599,12 +639,12 @@ def ollama_stream(messages: list[dict], schema: dict, base_url: str = NLU_BASE_U
 def ollama_embed(texts: list[str], base_url: str = NLU_BASE_URL, model: str = EMBED_MODEL) -> np.ndarray:
     body = json.dumps({"model": model, "input": texts}).encode()
     request = urllib.request.Request(base_url + "/api/embed", body, {"Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=600) as response:
+    with _open(request, timeout=600) as response:
         return np.asarray(json.loads(response.read())["embeddings"], dtype=np.float32)
 
 
 def model_digest(name: str, base_url: str = NLU_BASE_URL) -> str:
-    with urllib.request.urlopen(base_url + "/api/tags", timeout=30) as response:
+    with _open(base_url + "/api/tags", timeout=30) as response:
         models = json.loads(response.read())["models"]
     wanted = name if ":" in name else name + ":latest"
     for item in models:

@@ -780,10 +780,10 @@ def new_exclusions(linked: dict, state: ChatState, pending: str | None, message:
             and not set(link["ids"]) & known and grounded(link["text"], link.get("english", ""), message)]
 
 
-# what says of the thing before it that it is fine too: "3Dでもいいよ", "ホラーゲームもありかな", "協力も入れて"; not "ホラーじゃなくて
+# what says of the thing before it that it is fine too: "3Dでもいいよ", "ホラーゲームもありかな", "協力も入れて", "ゾンビはやっぱりいてもいい"; not "ホラーじゃなくて
 # もいい" (the thing itself must stand before it), nor "ホラーでもいいなんて言ってない"
 FINE_TOO = re.compile(
-    r"(ゲーム|系|もの|やつ|の|な)*(で)?も(いい|良い|よい|ok|大丈夫|平気|構わない|かまわない|あり(?!ま|え)|アリ|入れて|いれて|追加(?!しな)|欲しい|ほしい"
+    r"(ゲーム|系|もの|やつ|の|な)*((は|が)?(やっぱり?|別に|少し|多少|ちょっと)*(いて|あって|出て|出てきて|入って|入ってて)|で)?も(いい|良い|よい|ok|大丈夫|平気|構わない|かまわない|あり(?!ま|え)|アリ|入れて|いれて|追加(?!しな)|欲しい|ほしい"
     r"|やりたい|やってみたい|遊びたい|遊べる)(?!.{0,6}(なんて|とは|って(言|い)|わけ|じゃな|では?な))", re.IGNORECASE)
 
 
@@ -911,13 +911,35 @@ def limit_of(message: str, complete: Complete, info: dict, amount: str = "") -> 
     return AMOUNTS.get(choose(complete, "amount", AMOUNT_PROMPT, user, list(AMOUNTS), info), "")
 
 
+# "10ドルから30ドル", "10~30ドル", "5ドル以上、20ドル以下", "$10-$30", "between 10 and 30 dollars"; not "10ドルから20ドルに上げた"
+PRICE_RANGE = re.compile(
+    r"(?P<sign>[$¥])?\s*(?P<low>\d[\d,]*(?:\.\d+)?)\s*(?P<unit>円|ドル|dollars?|bucks?|yen|usd|jpy)?\s*"
+    r"(?:以上|から|~|〜|-|–|—|\bto\b|\band\b)[、,\s]*(?:\$|¥)?\s*"
+    r"(?P<high>\d[\d,]*(?:\.\d+)?)\s*(?P<unit2>円|ドル|dollars?|bucks?|yen|usd|jpy)?"
+    r"(?!\d|\s*(?:円|ドル)?\s*に)")
+
+
+def price_range(message: str) -> tuple[float, float] | None:
+    """The least and the most to pay, in dollars, when the message writes them as a range."""
+    for found in PRICE_RANGE.finditer(_plain(message)):
+        unit = found["unit2"] or found["unit"] or found["sign"]
+        low, high = (float(found[side].replace(",", "")) for side in ("low", "high"))
+        if unit and low < high:
+            currency = "JPY" if unit in ("円", "yen", "jpy", "¥") else "USD"
+            return _usd(low, currency), _usd(high, currency)
+    return None
+
+
 def with_limit(message: str, parsed, complete: Complete):
     """A first message's reading (chat_nlu's Parse, which knows only a maximum price) with the amount as the least to
     pay when the message means that ("10ドル以上のRPG"), and without one that the message does not write."""
     text = _plain(message)
+    stated = price_range(message)
+    if stated:
+        return parsed.model_copy(update={"min_price": stated[0] or None, "max_price": stated[1]})
     if parsed.max_price is not None and not WRITTEN_AMOUNT.search(text):  # "安めのパズル" came back as 500 yen
         return parsed.model_copy(update={"max_price": None})
-    if len(set(AMOUNT_WORDS.findall(text))) > 1:  # "10ドル以上30ドル以下": the parser read the most to pay
+    if len(set(AMOUNT_WORDS.findall(text))) > 1:  # the parser read the most to pay
         return parsed
     if parsed.max_price and limit_of(message, complete, {}) == "at_least":
         return parsed.model_copy(update={"max_price": None, "min_price": parsed.max_price})
@@ -2022,6 +2044,14 @@ class ContextReader:
         others = [link for link in linked.get("links") or [] if link["ids"] and pending not in link["ids"]
                   and not any((link["polarity"], key) in standing for key in link["ids"])]
         spoken = {item.id for item in items if item.kind in PRESENT and speaks_of(item, message, said, asked)}
+        if spoken & changing:
+            # "ゾンビはやっぱりいてもいい" with horror excluded too: the review marked horror "want", to say that it stays, and
+            # the second look agreed. What the message does not speak of does not turn into a wish beside what it does
+            for item in items:
+                if item.kind == "exclude" and item.id in changing - spoken and review.verdicts[item.id] == "reverse":
+                    review.verdicts[item.id] = "keep"
+                    changing.discard(item.id)
+                    info.setdefault("not_spoken_of", []).append(item.id)
         for item in items:  # not a base game: one that the message names goes without a second look (_confirm)
             if item.kind == "anchor" or item.id not in spoken - changing:
                 continue

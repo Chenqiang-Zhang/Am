@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from app.api.chat_nlu import (Entry, Mention, NameIndex, Parser, exact_entry, is_price, join_number_words,
                               number_words, numbers_fit, tag_fits)
@@ -162,7 +163,7 @@ def test_ollama_complete_passes_its_timeout_and_keeps_each_calls_timings(monkeyp
         seen.append((json.loads(request.data), timeout))
         return Response()
 
-    monkeypatch.setattr(chat_nlu.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(chat_nlu, "_open", urlopen)
     timings = []
     messages = [{"role": "user", "content": "x"}]
     assert chat_nlu.ollama_complete(messages, {"type": "object"}, model="m", timeout=60, timings=timings) == {"a": 1}
@@ -176,6 +177,41 @@ def test_ollama_complete_passes_its_timeout_and_keeps_each_calls_timings(monkeyp
     assert seen[1][1] == 600 and len(timings) == 1  # the first message's parser waits as before
     chat_nlu.ollama_complete(messages, {"type": "object"}, max_tokens=512)
     assert seen[2][0]["options"] == {"temperature": 0, "seed": 0, "num_predict": 512}
+
+
+def test_a_connection_that_hangs_is_tried_again(monkeypatch):
+    from app.api import chat_nlu
+
+    waits, held = [], []
+
+    class Socket:
+        def settimeout(self, seconds):
+            held.append(seconds)
+
+    def connect(hangs):
+        def create(address, timeout, source_address, all_errors):
+            waits.append(timeout)
+            if len(waits) <= hangs:  # and the IPv6 address cannot be reached at all
+                raise ExceptionGroup("", [TimeoutError(), OSError(101, "Network is unreachable")])
+            return Socket()
+        waits.clear()
+        monkeypatch.setattr(chat_nlu.socket, "create_connection", create)
+        return chat_nlu._connect(("host", 1), 60)
+
+    connect(2)
+    assert waits == [1, 1, 2] and held == [60]  # the answer itself may take as long as before
+    with pytest.raises(TimeoutError):
+        connect(99)
+    assert len(waits) == len(chat_nlu.CONNECT_WAITS)
+
+    def refused(*_, **__):
+        waits.append(0)
+        raise ExceptionGroup("", [ConnectionRefusedError()])
+    waits.clear()
+    monkeypatch.setattr(chat_nlu.socket, "create_connection", refused)
+    with pytest.raises(OSError):  # Ollama is not running: said at once
+        chat_nlu.ollama_complete([], {}, base_url="http://127.0.0.1:9")
+    assert len(waits) == 1
 
 
 # ---- number words in tag links ----
