@@ -1,4 +1,4 @@
-// The context-reading screen (FINAL_DESIGN 7): what app/web/src/components/LiveDialogue.tsx's onSubmit sends for a
+// The context-reading screen: what app/web/src/components/LiveDialogue.tsx's onSubmit sends for a
 // typed message while the system's yes/no question is on screen. This screen reads no typed reply itself: a message
 // that is exactly one answer word ("はい", "どっちでも", "no thanks") goes as the question's button answer, anything
 // else goes whole as text, for the server to read in context. It imports bareAnswer from the version's repo folder

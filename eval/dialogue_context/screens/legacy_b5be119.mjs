@@ -1,17 +1,17 @@
-// The old screen (HEAD 1fdd953, the web app before this change): what
+// The old screen (commit b5be119, the web app before this change): what
 // app/web/src/components/LiveDialogue.tsx's onSubmit sends for a typed message while the system's yes/no question is
 // on screen. It imports that freeAnswer.ts itself (Node 22.18 or later strips the TypeScript types).
 //
 // Input, as one JSON object on stdin with --stdin:  {"message": "...", "key": "price:10", "label": "$10", "kind": "price"}
 // or as flags:  --message TEXT --key price:10 --label '$10' --kind price
 // "key" null or left out: no question on screen. --repo is accepted and ignored (run_cases.py passes it to every
-// screen); --free-answer PATH imports another copy of the 1fdd953 freeAnswer.ts.
+// screen); --free-answer PATH imports another copy of the b5be119 freeAnswer.ts.
 //
 // Output, one JSON object on stdout: the fields onSubmit sends besides state, dialogue_id and lang:
 // {"text": ...}, or {"answer": {"key", "answer"}} with or without "text"; {} if it sends nothing (blank input).
-// A warning goes to stderr when freeAnswer.ts or LiveDialogue.tsx is no longer the 1fdd953 one.
+// A warning goes to stderr when freeAnswer.ts or LiveDialogue.tsx is no longer the b5be119 one.
 //
-// onSubmit at 1fdd953 (LiveDialogue.tsx lines 117-130), replicated in onSubmit() below:
+// onSubmit at b5be119 (LiveDialogue.tsx lines 117-130), replicated in onSubmit() below:
 //   const text = input.trim();
 //   if (!text) return;
 //   const read = question ? readAnswer(text, question.label) : null;
@@ -29,7 +29,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const COMPONENTS = "app/web/src/components";
-// git blob ids at 1fdd953 (git rev-parse 1fdd953:<path>)
+// git blob ids at b5be119 (git rev-parse b5be119:<path>)
 const BLOBS = {
   "freeAnswer.ts": "5498a781b4ebf7e5be3aa1ecc5c915dc42a022ab",
   "LiveDialogue.tsx": "b9460c2752aa9b553aa7d2b13bab2db57ce9deca",
@@ -59,7 +59,7 @@ function blob(path) {
 
 function warnIfChanged(path, name) {
   try {
-    if (blob(path) !== BLOBS[name]) process.stderr.write(`warning: ${path} is not the 1fdd953 ${name}\n`);
+    if (blob(path) !== BLOBS[name]) process.stderr.write(`warning: ${path} is not the b5be119 ${name}\n`);
   } catch {
     process.stderr.write(`warning: cannot read ${path}\n`);
   }

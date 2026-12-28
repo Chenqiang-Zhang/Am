@@ -303,6 +303,22 @@ docker compose up -d api web           # バックエンドと UI  http://localh
 
 暫定の設計。
 
+対話は、発言の読み取りと返事に Ollama の `qwen3.5:9b`、タグを探す埋め込みに `bge-m3` を使う（`CHAT_LLM_*` は使わない）。使う前に、Ollama を起動してモデルを取得する。
+
+```bash
+docker compose --profile llm up -d ollama                       # GPU を使う場合は 2 節
+docker compose --profile llm exec ollama ollama pull qwen3.5:9b   # モデルの取得（初回のみ）
+docker compose --profile llm exec ollama ollama pull bge-m3
+```
+
+設定は `.env` に書き、変えたら API を起動し直す。
+
+- `GRAPH=ucsd` にする。対話は価格をドルとして読むので、円で入っているライブのグラフでは、予算の条件が正しく働かない。
+- `NLU_BASE_URL` は Ollama の URL（`/v1` は付けない）。上の Ollama なら `http://ollama:11434`、Mac で直接動かす Ollama なら `http://host.docker.internal:11434`（書かないときの既定）。
+- モデルは、最初の発言が `NLU_MODEL`、2 回目からの発言が `DIALOGUE_CONTEXT_MODEL`、返事が `DIALOGUE_EXPLAIN_MODEL` で変えられる。
+
+動作を確かめたのは、Mac で直接動かした Ollama 0.40.25。2 節の `0.11.11` は qwen3.5 が出る前の版なので使えない。
+
 ## 7. 特定ユーザ向けの静的なおすすめ
 
 暫定の設計。

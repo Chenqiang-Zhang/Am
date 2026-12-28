@@ -64,14 +64,14 @@ const CASES: [text: string, expected: Answer | null][] = [
   ["I don't care", "no_preference"],
   ["I don’t care", "no_preference"], // the typographic apostrophe
 
-  // never an answer word: may object to or agree with what the system read (FINAL_DESIGN 7.1)
+  // never an answer word: may object to or agree with what the system read
   ["いや", null],
   ["いや！", null],
   ["いえ", null],
   ["だめ", null],
   ["そう", null],
   ["そうそう", null],
-  // ... and an answer word with other words (FINAL_DESIGN 7.1)
+  // ... and an answer word with other words
   ["いらないかな", null],
   ["？苦手ですよ", null],
   ["いいえ、2000円以下で", null],

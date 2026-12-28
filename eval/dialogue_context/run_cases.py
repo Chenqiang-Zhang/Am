@@ -8,7 +8,7 @@ app.api.main.get_dialogue_engine() of that repo, which reads the repo's .env (gr
 For each case:
 1. The state: case.state, as the browser would send it back. When the history is not empty, also last_text (the
    last history turn with typed text), last_read (that turn's read include + exclude, less a key its button
-   answered) and last_read_anchors (its read anchors), for versions that keep the last reading (bd6973d). Fields
+   answered) and last_read_anchors (its read anchors), for a version that keeps the last reading. Fields
    the version's ChatState does not have are left out. tentative_relation, which the case format lacks, is true
    when the state has anchors: in a case they can only come from typed text, which the system reads as tentative.
 2. What the screen sends: {"text": message} when no question is pending. Otherwise the screen emulator gets the
@@ -26,7 +26,7 @@ the repo's data/nlu through links in that folder, so that nothing is ever writte
 
 usage (with the project's venv; the cases file and --out can be anywhere):
   python eval/dialogue_context/run_cases.py \\
-      --repo <repo> --screen legacy_1fdd953 --model qwen2.5:7b-instruct \\
+      --repo <repo> --screen legacy_b5be119 --model qwen2.5:7b-instruct \\
       --cases eval/dialogue_context/cases.jsonl --out <results>/old-qwen2.5.jsonl
   optional: --ids a,b,c (repeatable)  --limit N  --resume (keep the finished cases already in --out, rerun the rest
             and the failed ones)  --no-warmup  --log-root DIR  --env KEY=VALUE (repeatable, more environment for

@@ -1,7 +1,7 @@
 """Run typed dialogues (sim_user.py) against one version of the dialogue system, end to end, and score them.
 
 A version is a repo folder plus how its screen sends a typed message while a question is pending:
---screen legacy_1fdd953 runs the emulator screens/legacy_1fdd953.mjs (what LiveDialogue.tsx's onSubmit at 1fdd953
+--screen legacy_b5be119 runs the emulator screens/legacy_b5be119.mjs (what LiveDialogue.tsx's onSubmit at b5be119
 sends: {"text"}, or {"answer"} with or without "text"), exactly as run_cases.py calls it; --screen passthrough sends
 {"text": message} whole, for a version whose screen leaves typed replies to the server. With no question pending
 every version's screen sends {"text": message}.
@@ -31,14 +31,14 @@ error (Ollama, the graph) is retried once. After the run every message is re-mad
 alone (sim_user.replay, no engine): run.replay.mismatched must be 0, i.e. the users' texts depend on nothing but
 what the screen showed them.
 
-Determinism: the users' side is exact (replay). The system's side rests on Ollama: the 1fdd953 parser asks with
+Determinism: the users' side is exact (replay). The system's side rests on Ollama: the b5be119 parser asks with
 temperature 0 and seed 0, and re-runs of 26 dialogues with --workers 2 under changing load gave the same states,
 lists and questions turn by turn (2026-12-21/22, qwen2.5:7b-instruct). Batching inside Ollama could still change
 an answer; if two runs of one version differ, re-run with --workers 1 before reading anything into it.
 
 usage (the project's venv):
   python eval/dialogue_context/run_dialogues.py \\
-      --repo <repo> --screen legacy_1fdd953 --model qwen2.5:7b-instruct \\
+      --repo <repo> --screen legacy_b5be119 --model qwen2.5:7b-instruct \\
       --mode typed --layer none --users 50 --out <results>/old-typed-none
   optional: --seeds K (1)  --workers W (2)  --bank PATH (phrases_ja.json here)  --env KEY=VALUE (repeatable,
             e.g. DIALOGUE_RETRIEVER=hard)  --no-warmup  --overwrite  --node PATH  --python PATH

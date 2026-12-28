@@ -302,6 +302,22 @@ docker compose up -d api web           # 后端和 UI  http://localhost:5173
 
 暂定的设计。
 
+对话用 Ollama 的 `qwen3.5:9b` 读懂发言并写回复，用 `bge-m3` 做查找标签的嵌入（不使用 `CHAT_LLM_*`）。使用前先启动 Ollama 并获取模型。
+
+```bash
+docker compose --profile llm up -d ollama                       # 使用 GPU 时见第 2 节
+docker compose --profile llm exec ollama ollama pull qwen3.5:9b   # 获取模型（仅首次）
+docker compose --profile llm exec ollama ollama pull bge-m3
+```
+
+设置写在 `.env` 中，修改后重启 API。
+
+- 设为 `GRAPH=ucsd`。对话把价格按美元读取，而实时图中的价格是日元，预算条件不能正确工作。
+- `NLU_BASE_URL` 是 Ollama 的 URL（不加 `/v1`）。上面的 Ollama 用 `http://ollama:11434`，直接在 Mac 上运行的 Ollama 用 `http://host.docker.internal:11434`（不写时的默认值）。
+- 模型分别用 `NLU_MODEL`（第一句话）、`DIALOGUE_CONTEXT_MODEL`（第二句话起）、`DIALOGUE_EXPLAIN_MODEL`（回复）修改。
+
+确认可用的环境是直接在 Mac 上运行的 Ollama 0.40.25。第 2 节的 `0.11.11` 早于 qwen3.5 的发布，不能使用。
+
 ## 7. 面向特定用户的静态推荐
 
 暂定的设计。
