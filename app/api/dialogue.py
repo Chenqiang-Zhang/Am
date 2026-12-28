@@ -383,12 +383,14 @@ class DialogueEngine:
         suggestion: Suggestion | None = None
         covered: list[Cover] = []
         base, said_before = before, as_said(before)
+        over = False  # the user starts over: what was said before is not looked back at
         names = CoveredNames(self.names, before.covers)
         if text and (before.recent or before.pending):  # a later message: read with the conversation in view
             if self.context is None:
                 raise ParserUnavailable()
             reading = self.context(said_before, pending, text, lang)
             base, unmatched = as_searched(reading.state), list(reading.unmatched)
+            over = reading.info.get("path") == "start_over"
             for cover in before.covers:  # one the user now wants, or wants no more, is a condition: not unread
                 if cover.id in base.include:
                     if not any(item.word == cover.word and item.avoided for item in reading.info.get("instead", [])):
@@ -490,14 +492,14 @@ class DialogueEngine:
                 read = read.model_copy(update={side: getattr(read, side) + new})
             entry = RecentTurn(user=text or None, button=answered, read=_with_answer(read, button), asked=question,
                                offer=offer)
-            after = after.model_copy(update={"recent": (list(before.recent) + [entry])[-MAX_KEPT:]})
+            after = after.model_copy(update={"recent": ([*([] if over else before.recent), entry])[-MAX_KEPT:]})
         if request.clear_budget and after.recent:  # no turn of its own: a later message must not bring the limits back
             last = after.recent[-1]
             read = last.read.model_copy(update={"dropped": ["max_price", "min_price"]})
             after = after.model_copy(update={"recent": [*after.recent[:-1], last.model_copy(update={"read": read})]})
         relax = self.relaxations(state) if not shown else []
         if text:
-            wishes = self.wishes(before, text, reading, user, unread)
+            wishes = [] if over else self.wishes(before, text, reading, user, unread)
             state, after = (s.model_copy(update={"wishes": wishes}) for s in (state, after))
         counted = [c.appid for c in shown] + [c.appid for c in pool]
         picks = self.select(found, state, first=before == ChatState() and bool(text))

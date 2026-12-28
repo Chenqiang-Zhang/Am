@@ -41,6 +41,12 @@ def test_words_that_ask_for_nothing_new_are_told_apart():
     assert found.idle == ["ああいう感じ", "ホラー"] and [offer.words for offer in found.offers] == ["3D"]
 
 
+def test_a_base_game_that_the_graph_does_not_have_stays_unread():
+    raw = {"w0": answer(-1, "loose", "base")}
+    assert read(raw, ["ポケモン"], [TAGS], based=False).idle == []
+    assert read(raw, ["ああいう感じ"], [TAGS], based=True).idle == ["ああいう感じ"]
+
+
 def test_two_words_offer_a_tag_once():
     raw = {"w0": answer(1, "opposite", "avoid"), "w1": answer(1, "same", "want")}
     assert [offer.words for offer in read(raw, ["3D", "平面"], [TAGS] * 2).offers] == ["3D"]

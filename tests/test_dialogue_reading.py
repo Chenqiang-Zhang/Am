@@ -383,3 +383,17 @@ def test_the_reply_is_told_the_users_word_not_the_tags(tmp_path):
     e.explainer = Explainer(lambda messages, schema: seen.append(messages[-1]["content"]) or {}, top=1)
     e.turn(DialogueRequest(text="3Dゲームが苦手です"))
     assert "3D" in seen[0] and "Co-op" not in seen[0] and "Horror" not in seen[0]
+
+
+def test_starting_over_leaves_no_cover_wish_or_history(tmp_path):
+    def over(state, pending, text):
+        return ContextReading(state=ChatState(covers=state.covers, rejected=state.rejected, turn=state.turn),
+                              changes=changes(removed=["tag:covered_0"]), info={"path": "start_over"})
+    e = engine(tmp_path, lambda text: AVOIDS_3D, over)
+    first = e.turn(DialogueRequest(text="3Dゲームが苦手です"))["state"]
+    assert first["exclude"] == COVERED and first["wishes"]
+    again = e.turn(DialogueRequest(state=first, text="最初からやり直したい"))
+    state = again["state"]
+    assert state["exclude"] == state["include"] == state["wishes"] == [] and state["pending"]
+    assert [turn["user"] for turn in state["recent"]] == ["最初からやり直したい"]
+    assert [item["label"] for item in again["turn"]["user"]["removed"]] == ["3D"]

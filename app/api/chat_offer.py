@@ -110,7 +110,7 @@ class Suggester:
             raw = self.complete(self.messages(state, user, words, found, budget), schema(found, bool(budget)))
         except (OSError, ValueError) as error:
             return Suggestion(info={"failed": repr(error)})
-        return read(raw, words, found, bool(budget))
+        return read(raw, words, found, bool(budget), bool(state.anchors))
 
     def messages(self, state: ChatState, user: dict, words: list[str], found: list[list[nlu.Entry]],
                  budget: str = "") -> list[dict]:
@@ -143,15 +143,17 @@ def _budget(state: ChatState) -> str:
                     if amount is not None)
 
 
-def read(raw, words: list[str], found: list[list[nlu.Entry]], budget: bool = False) -> Suggestion:
-    """The LLM's output, word by word; a word without a valid pick gets no offer. The number after the last tag is the
+def read(raw, words: list[str], found: list[list[nlu.Entry]], budget: bool = False,
+         based: bool = True) -> Suggestion:
+    """The LLM's output, word by word; a word without a valid pick gets no offer. "Something like that game" asks for
+    nothing new only when there is a base game (`based`): "ポケモンみたいな" names one that the graph does not have. The number after the last tag is the
     budget, when there is one: "安いの、1000円以下" asks for nothing more with "安い"."""
     result = Suggestion(info={"raw": raw})
     for i, (word, entries) in enumerate(zip(words, found)):
         answer = raw.get(f"w{i}") if isinstance(raw, dict) else None
         if not isinstance(answer, dict):
             continue
-        if answer.get("wish") in ("base", "none"):
+        if answer.get("wish") == "none" or answer.get("wish") == "base" and based:
             result.idle.append(word)
             continue
         side = USE.get((answer.get("wish"), answer.get("relation")))

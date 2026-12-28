@@ -780,10 +780,10 @@ def new_exclusions(linked: dict, state: ChatState, pending: str | None, message:
             and not set(link["ids"]) & known and grounded(link["text"], link.get("english", ""), message)]
 
 
-# what says of the thing before it that it is fine too: "3Dでもいいよ", "ホラーゲームもありかな", "協力も入れて", "ゾンビはやっぱりいてもいい"; not "ホラーじゃなくて
+# what says of the thing before it that it is fine too: "3Dでもいいよ", "ホラーゲームもありかな", "協力も入れて", "ゾンビはやっぱりいてもいい", "グロくてもいいや"; not "ホラーじゃなくて
 # もいい" (the thing itself must stand before it), nor "ホラーでもいいなんて言ってない"
 FINE_TOO = re.compile(
-    r"(ゲーム|系|もの|やつ|の|な)*((は|が)?(やっぱり?|別に|少し|多少|ちょっと)*(いて|あって|出て|出てきて|入って|入ってて)|で)?も(いい|良い|よい|ok|大丈夫|平気|構わない|かまわない|あり(?!ま|え)|アリ|入れて|いれて|追加(?!しな)|欲しい|ほしい"
+    r"(ゲーム|系|もの|やつ|の|な)*((は|が)?(やっぱり?|別に|少し|多少|ちょっと)*(いて|あって|出て|出てきて|入って|入ってて)|で|(?<!な)くて)?も(いい|良い|よい|ok|大丈夫|平気|構わない|かまわない|あり(?!ま|え)|アリ|入れて|いれて|追加(?!しな)|欲しい|ほしい"
     r"|やりたい|やってみたい|遊びたい|遊べる)(?!.{0,6}(なんて|とは|って(言|い)|わけ|じゃな|では?な))", re.IGNORECASE)
 
 
@@ -792,20 +792,23 @@ def fine_too(words: str, message: str) -> bool:
     words, message = _plain(words or ""), _plain(message)
     own = FINE_TOO.search(words)
     words = words[:own.start()] if own else words
+    if re.search(r"なく(て)?$", words):  # "ホラーじゃなくてもいい", linked as a whole: no need of it
+        return False
     return bool(words) and any(FINE_TOO.match(message, found.end()) for found in re.finditer(re.escape(words), message))
 
 
-def lifted(item: Item, message: str) -> bool:
-    """Whether the message says that the excluded thing is fine after all."""
-    return item.kind == "exclude" and any(fine_too(label, message) for label in item.labels)
+def lifted(item: Item, message: str, links: list[dict]) -> bool:
+    """Whether the message says, by a name of the excluded thing or the words linked to it, that it is fine after all."""
+    words = item.labels + [link["text"] for link in links if item.value in link["ids"]]
+    return item.kind == "exclude" and any(fine_too(word, message) for word in words)
 
 
 WISHED_TOO = re.compile(r"も(入れて|いれて|追加|欲しい|ほしい|やりたい|やってみたい|遊びたい)")
 
 
-def only_lifted(item: Item, message: str) -> bool:
+def only_lifted(item: Item, message: str, links: list[dict]) -> bool:
     """Whether it says no more than that: "ホラーでもいいよ" is no wish for horror, "ホラーもやってみたい" is one."""
-    return lifted(item, message) and not WISHED_TOO.search(_plain(message))
+    return lifted(item, message, links) and not WISHED_TOO.search(_plain(message))
 
 
 def new_wishes(linked: dict, state: ChatState, pending: str | None, message: str) -> list[str]:
@@ -911,6 +914,18 @@ def limit_of(message: str, complete: Complete, info: dict, amount: str = "") -> 
     return AMOUNTS.get(choose(complete, "amount", AMOUNT_PROMPT, user, list(AMOUNTS), info), "")
 
 
+# "無料のゲーム", "タダで遊べるやつ": the parser now and then leaves the budget out; not "基本無料", "無料じゃなくてもいい"
+FREE_WISH = re.compile(r"(?<!基本)(無料|タダ)(の(?!以外|も)|で(?!な|も|は)|ゲ|がいい|が良い|だけ|$)")
+# a yes to paying, as the answer to "$10 or less?": no limit, but no wish for dear games either
+PAY_IS_FINE = re.compile(r"((払|はら)っても|(出|だ)しても|お?金(が|は)?かかっても|有料でも|(高|たか)くても)"
+                         r"(いい|良い|よい|ok|大丈夫|平気|構わない|かまわない)(?!.{0,4}(なんて|とは|って(言|い)|わけ))", re.IGNORECASE)
+# "最初からやり直したい", "条件を全部リセットして": the whole message, so not "最初からやり直せるゲーム"
+START_OVER = re.compile(
+    r"(やっぱり?|もう一度|もう一回|じゃあ|一旦|いったん|全部|ぜんぶ|条件を?|は|、|\s)*"
+    r"((最初|はじめ|初め|一|ゼロ|0)から(やり直|やりなお|選び直|探し直|始め直)(したい|して|す|そう|させて|しで|し)|"
+    r"リセット(したい|して|する|しよう|で)?|(start|begin) (over|again)|reset( everything| all)?)"
+    r"(ください|下さい|ほしい|欲しい|お願い|おねがい|します|です|ね|よ|な|かな|please|[。.!！\s])*", re.IGNORECASE)
+
 # "10ドルから30ドル", "10~30ドル", "5ドル以上、20ドル以下", "$10-$30", "between 10 and 30 dollars"; not "10ドルから20ドルに上げた"
 PRICE_RANGE = re.compile(
     r"(?P<sign>[$¥])?\s*(?P<low>\d[\d,]*(?:\.\d+)?)\s*(?P<unit>円|ドル|dollars?|bucks?|yen|usd|jpy)?\s*"
@@ -937,6 +952,8 @@ def with_limit(message: str, parsed, complete: Complete):
     stated = price_range(message)
     if stated:
         return parsed.model_copy(update={"min_price": stated[0] or None, "max_price": stated[1]})
+    if parsed.max_price is None and FREE_WISH.search(text):
+        return parsed.model_copy(update={"max_price": 0})
     if parsed.max_price is not None and not WRITTEN_AMOUNT.search(text):  # "安めのパズル" came back as 500 yen
         return parsed.model_copy(update={"max_price": None})
     if len(set(AMOUNT_WORDS.findall(text))) > 1:  # the parser read the most to pay
@@ -1108,11 +1125,11 @@ def read_confirm(raw, items: list[Item], message: str, said: list[str], review: 
     return found
 
 
-# what follows the words of a thing that the user says to avoid, in the same clause: "ホラーは避けたい", "難しいのは嫌だ", "ホラーは
+# what follows the words of a thing that the user says to avoid, in the same clause: "Valve以外にして", "ホラーは避けたい", "難しいのは嫌だ", "ホラーは
 # やめておく"; not "嫌いじゃない", "避けなくていい", "嫌じゃない", nor "ホラーじゃないと嫌" (wanted) and "TCGじゃなくて" (only taken back)
 DISLIKE_AFTER = re.compile(
     r"(?!.{0,4}(じゃ|で)(ない|なきゃ|なくちゃ|ないと))[^、。,.!?！？\n]{0,6}?"
-    r"(避け(たい|て|る|よう)|嫌(い|だ|です|$|[。!！、])|イヤ|いや(だ|です|$)|苦手|無理|ダメ|だめ|やめ(て|と|る|よう|たい))"
+    r"(以外(に|の|が|で(?!も))|避け(たい|て|る|よう)|嫌(い|だ|です|$|[。!！、])|イヤ|(?<!い)いや(だ|です|$)|苦手|無理|ダメ|だめ|やめ(て|と|る|よう|たい))"
     r"(?!.{0,3}(じゃな|では?な|なく|ない))")
 
 
@@ -1330,6 +1347,8 @@ class ContextReader:
         turns = [turn.model_dump() for turn in state.recent]  # history: those the message is read with
         history = turns[-MAX_RECENT:]
         items = ledger(state, self.names, lang, history)
+        if START_OVER.fullmatch(_plain(message)):
+            return self._start_over(state, items, message)
         offer = state.offer if state.offer is not None and state.offer.key == pending else None
         messages = [{"role": "system", "content": REVIEW_PROMPT},
                     {"role": "user", "content": render(history, items, pending, message, self.names, lang, offer)}]
@@ -1370,6 +1389,9 @@ class ContextReader:
                         review.verdicts[item.id] = "keep"
             answered, budget = self._on_budget(pending, turns, items, review, linked, message, info)
             review.verdicts.update(budget)
+            if (pending or "").startswith("price:") and review.answer == "no" and PAY_IS_FINE.search(_plain(message)) \
+                    and not WRITTEN_AMOUNT.search(_plain(message)):
+                review.answer = "either"
             known, unsaid = {}, set()
             if REREAD:
                 linked, known, unsaid = self._reread(state, pending, history, items, review, linked, message, lang,
@@ -1403,6 +1425,17 @@ class ContextReader:
         read.dropped = [kind for kind in changes["cleared"] if getattr(after, kind) is None]
         return ContextReading(state=after, read=read, answered=answered, changes=changes,
                               unmatched=list(linked["unmatched"]), info=info)
+
+    def _start_over(self, state: ChatState, items: list[Item], message: str) -> ContextReading:
+        """Every condition goes; only the games the user turned down stay away. The LLM is not asked: it said "やり直しますね"
+        and kept them all."""
+        gone = {item.id: "remove" for item in items}
+        linked = {"include": [], "exclude": [], "anchors": [], "links": [], "others": [], "unmatched": []}
+        after, changes = reconcile(state, None, items, Review(verdicts=gone), linked, message, gone)
+        changes["kept_budget"], changes["kept"] = False, []
+        after = ChatState(rejected=after.rejected, covers=after.covers, turn=after.turn)
+        return ContextReading(state=after, read=RecentRead(dropped=changes["cleared"]), answered=None, changes=changes,
+                              unmatched=[], info={"path": "start_over"})
 
     def _listed(self, items: list[Item], pending: str | None) -> list[tuple[str, list[str]]]:
         """The conditions and the asked thing (q) for TOPIC_PROMPT. A budget question stands for the budget that is
@@ -1989,7 +2022,7 @@ class ContextReader:
         sources: dict[str, dict[str, str]] = {}
 
         def side(item: Item) -> str:
-            if item.id not in sides and lifted(item, message):  # the LLM turned "3Dでもいいよ" into "3Dでなくていい"
+            if item.id not in sides and lifted(item, message, linked["links"]):  # the LLM turned "3Dでもいいよ" into "3Dでなくていい"
                 sides[item.id] = "for"
             if item.id not in sides:
                 sides[item.id] = self._side(item.labels[0], message, info)
@@ -2144,7 +2177,7 @@ class ContextReader:
             wanted = [link for link in wanted if link not in in_doubt or not set(link["ids"]) & set(held)
                       or self._side(link["text"], message, info) != "against"]
             keys = {key for link in wanted if link in in_doubt for key in link["ids"]}
-            keys -= {item.value for item in items if only_lifted(item, message)}
+            keys -= {item.value for item in items if only_lifted(item, message, links)}
             for item in items:
                 if item.id not in known and item.kind in ("include", "exclude") and item.value in keys:
                     known[item.id] = "keep" if item.kind == "include" else "reverse"
@@ -2190,7 +2223,7 @@ class ContextReader:
         # a base game the message names is dropped on the review's word
         settled = {item.id: "remove" for item in changing if item.kind == "anchor" and item.id in named}
         # an exclusion that the message lifts in plain words, and the wish for the other of two that came with it
-        free = [item for item in items if lifted(item, message)]
+        free = [item for item in items if lifted(item, message, linked.get("links") or [])]
         settled.update({item.id: "remove" for item in changing if item in free or item.kind == "include" and any(
             _other_number(item.labels, label) for other in free for label in other.labels)})
         doubtful = [item for item in changing if item.id not in settled]

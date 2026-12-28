@@ -358,7 +358,7 @@ def test_an_exclusion_the_message_does_not_speak_of_does_not_become_a_wish():
     assert reading.state.include == ["tag:horror"]
 
 
-@pytest.mark.parametrize("message, wanted", [("やっぱりホラーでもいいよ", []), ("ホラーもやってみたい", ["tag:horror"])])
+@pytest.mark.parametrize("message, wanted", [("やっぱりホラーでもいいよ", []), ("怖くてもいいや", []), ("ホラーもやってみたい", ["tag:horror"])])
 def test_what_is_fine_after_all_is_not_yet_a_wish(message, wanted):
     state = ChatState(exclude=["tag:horror"], recent=[turn("ホラーは苦手", {"exclude": ["tag:horror"]})])
 
@@ -372,7 +372,7 @@ def test_what_is_fine_after_all_is_not_yet_a_wish(message, wanted):
             return {"p0": {"words": "ホラー", "stance": stance}}
         return {"plain": "ホラーがいい", "side": "for"} if "side" in keys else {}
 
-    links = [link("ホラー", ["tag:horror"], english="Horror")]
+    links = [link("怖くてもいいや" if "怖" in message else "ホラー", ["tag:horror"], english="Horror")]
     reading = cc.ContextReader(Linker(links, ()), NAMES, complete).read(state, None, message, "ja")
     assert reading.state.exclude == [] and reading.state.include == wanted
 
@@ -384,6 +384,8 @@ def test_what_is_fine_after_all_is_not_yet_a_wish(message, wanted):
     ("ホラー", "ホラーもありません", False), ("ホラー", "ホラーも欲しくない", False), ("ホラー", "ホラーも大丈夫じゃない", False),
     ("ゾンビ", "ゾンビはやっぱりいてもいい", True), ("戦争", "戦争ものはあってもいいかな", True), ("戦争", "戦争があってもいいや", True),
     ("ホラー", "ホラーは出てきても平気", True), ("戦争", "戦争はなくてもいい", False), ("戦争", "戦争があってもいいなんて言ってない", False),
+    ("グロくてもいいや", "グロくてもいいや", True), ("難し", "難しくてもいいよ", True), ("難しくなくてもいい", "難しくなくてもいい", False),
+    ("ホラーじゃなくてもいい", "ホラーじゃなくてもいい", False),
     ("アニメ調", "アニメ調でもそうじゃなくてもいいってこと", False), ("ホラー", "ホラーはもういいや", False), ("", "でもいいよ", False)])
 def test_what_a_message_says_is_fine_too(words, message, said):
     assert cc.fine_too(words, message) is said
@@ -1631,6 +1633,52 @@ def test_a_first_message_can_name_the_least_to_pay():
     ("10ドルじゃなくて20ドルまで", None), ("10ドルから20ドルに上げたい", None), ("2人から4人で遊べる10ドル以下", None)])
 def test_a_price_range(message, stated):
     assert cc.price_range(message) == stated
+
+
+@pytest.mark.parametrize("message, free", [
+    ("無料のゲーム", True), ("タダで遊べるやつ", True), ("無料がいい", True), ("基本無料のゲーム", False), ("無料じゃなくてもいい", False),
+    ("無料のもの以外", False), ("無料以外で", False), ("無料でなくても", False), ("無料は嫌", False)])
+def test_a_wish_for_free_games_is_a_budget_also_when_the_parser_leaves_it_out(message, free):
+    never = lambda messages, schema: pytest.fail("nothing to ask")  # noqa: E731
+    assert cc.with_limit(message, TurnUpdate(), never).max_price == (0 if free else None)
+
+
+@pytest.mark.parametrize("message, answer, least", [("お金払ってもいいよ", "either", None), ("高くてもいい", "either", None),
+                                                    ("お金払ってもいいなんて言ってない", "no", 10), ("いや", "no", 10)])
+def test_paying_is_fine_hides_no_cheap_games(message, answer, least):
+    reading = read(ChatState(recent=[turn("RPG", {}, asked="price:10")]), message, pending="price:10", q="no", q_words=message)
+    assert reading.changes["answer"] == answer and reading.state.min_price == least
+
+
+def test_all_but_a_studio_that_was_wanted_avoids_it():
+    state = ChatState(include=["studio:valve"], recent=[turn("Valveのゲームがいい", {"include": ["studio:valve"]})])
+    for message, avoided in (("Valve以外にして", ["studio:valve"]), ("Valve以外でもいいや", [])):
+        reading = read(state, message, links=[link("Valve", ["studio:valve"], "exclude", "Valve")], c0="avoid",
+                       confirm={"c0": looks(withdraw=message)})
+        assert reading.state.include == [] and reading.state.exclude == avoided
+
+
+def test_no_need_of_a_thing_is_no_dislike():
+    assert cc.states_dislike("ホラー", "ホラーはいや") and cc.states_dislike("Valve", "Valve以外で")
+    assert not cc.states_dislike("ホラー", "ホラーはいいや") and not cc.states_dislike("Valve", "Valve以外でもいい")
+
+
+@pytest.mark.parametrize("message, over", [
+    ("最初からやり直したい", True), ("やっぱり最初からやり直して！", True), ("条件を全部リセットして", True), ("リセット", True),
+    ("start over please", True), ("最初からやり直せるゲーム", False), ("死ぬと最初からやり直しになるのは嫌", False),
+    ("リセットしないで", False), ("最初から強いやつ", False)])
+def test_starting_over(message, over):
+    assert bool(cc.START_OVER.fullmatch(cc._plain(message))) is over
+
+
+def test_starting_over_drops_every_condition_without_the_llm():
+    state = ChatState(include=["tag:puzzle"], exclude=["tag:horror"], anchors=["400"], relation="similar", max_price=10,
+                      rejected=["620"], asked=["tag:cute"], turn=3, recent=[turn("パズル", {"include": ["tag:puzzle"]})])
+    never = lambda messages, schema: pytest.fail("not asked")  # noqa: E731
+    reading = cc.ContextReader(Linker((), ()), NAMES, never).read(state, "tag:cute", "最初からやり直したい", "ja")
+    assert reading.state == ChatState(rejected=["620"], turn=3)
+    assert reading.changes["removed"] == ["tag:puzzle", "tag:horror"] and reading.changes["dropped_anchors"] == ["400"]
+    assert reading.changes["cleared"] == ["max_price"] and reading.fallback is None
 
 
 # ---- a complaint about the budget ----
