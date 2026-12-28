@@ -85,7 +85,12 @@ const CHIP_ORDER: Record<Evidence["path"], number> = { studio: 0, co_play: 1, an
 function checkLabel(check: ConditionCheck, t: Dict): string {
   if (check.kind === "budget") return t.dialogue.priceRange(check.min, check.max);
   if (check.kind === "exclude") return t.dialogue.card.without(check.attribute.label);
-  return check.attribute.label;
+  return check.ok ? check.attribute.label : t.dialogue.card.missing(check.attribute.label);
+}
+
+// A game may be shown that lacks a condition read from free text (a tentative one): the list says so apart.
+export function meetsAll(game: DialogueCandidate): boolean {
+  return game.checks.every((check) => check.ok);
 }
 
 // The dialogue recommender. The user's own tags show as checks, so the chips keep the other graph paths

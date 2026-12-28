@@ -9,17 +9,26 @@ Nothing here checks the sentences against the facts beyond dropping fact ids tha
 kept (and logged by dialogue.py) so that E4 measures what the LLM wrote. When the call fails, a game has no
 explanation and the screen falls back to its template sentence (app/web/src/components/cardData.ts).
 
-`Explainer.respond` (the dialogue API) also writes the system's reply: a sentence before the cards ("intro": what
-was read, how many games fit) and the next question in plain words ("ask"), from the turn's facts only
-(`turn_facts`: what the user said or pressed, the conditions, the counts, the question). The reply is a second call
-run alongside `explain`, whose prompt stays the one E4 measured (tag e4-frozen): asking for both in one call let the
-reasons drift ("深い物語を楽しめます").
+`Explainer.reply` writes the system's reply: a sentence before the cards ("intro": what was read, how many games
+fit) and the next question in plain words ("ask"), from the turn's facts only (`turn_facts`: what the user said or
+pressed, the conditions, the counts, the question). It is a call of its own, before `explain`, whose prompt stays the
+one E4 measured (tag e4-frozen): asking for both in one call let the reasons drift ("深い物語を楽しめます"), and the
+reply can be shown while the reasons, which take about twice as long, are being written. The dialogue API shows each
+part of both as soon as the model has written it (`reply_parts`, `explain_parts`). A reply whose intro says that no
+game fits while games are shown (`says_none_fit`), or that it looks for what the user avoids (`misstates`) is
+dropped, so the screen shows its template sentences, as when the call fails.
+
+Words that no tag was found for are not the LLM's to tell: qwen3.5:9b passed over them ("条件に合う作品が含まれているか
+確認してみましょう") or claimed to have understood. The screen says so itself, in a fixed sentence before the reply
+(LiveDialogue.tsx), as it words an offer to use another tag (chat_offer.py); the facts of such a turn leave out the
+user's message and the offer.
 """
 
+import json
 import os
 import re
-from concurrent.futures import ThreadPoolExecutor
-from collections.abc import Callable
+import unicodedata
+from collections.abc import Callable, Generator, Iterable, Iterator
 
 from .models import Lang
 
@@ -30,6 +39,7 @@ MAX_ANCHOR_TAGS = 4  # shared tags with an anchor can be many; the strongest few
 MAX_TEXT = 200
 
 Complete = Callable[[list[dict], dict], dict]  # (messages, JSON schema) -> parsed JSON, as in chat_nlu.py
+Stream = Callable[[list[dict], dict], Iterator[str]]  # the same call, giving the JSON's text in pieces
 
 WORDS = {
     "ja": {
@@ -98,7 +108,10 @@ REPLY_PROMPT = {
 使ってよいのは「会話の事実」に書かれたことだけです。
 
 - intro：ユーザへの返事を1〜2文。今回わかったこと（読み取った条件、ユーザの答えや操作）を受け止め、合うゲームの数を伝える。ゲームの中身や名前の一覧は書かない（カードに出る）。
-- 「読み取れなかった言葉」があれば、それは条件にできなかったと伝える。
+- 「条件から外した」「欲しい条件に変えた」「避ける条件に変えた」「基準のゲームから外した」「予算の条件を外した」があれば、それを短く伝える。名前は事実のとおりに書き、外した条件を、いまの条件として書かない。
+- 「変えていない」とあれば、その条件は前からそのまま（欲しい、または避けたい）だと短く伝える。外した、変えた、いま加えた、とは書かない。
+- 「答えは読み取らなかった」とあれば、ユーザが質問に答えたことにしない。
+- 「うまく読み取れなかった」とあれば、そう伝え、条件は変えていないと言う。
 - 合うゲームがないときは、そう伝え、外せる条件があれば1つ例に挙げる。
 - intro では質問しない。問いかけは ask だけに書く。
 - ask：「次に聞くこと」を、ユーザへの自然な問いかけ1文にする。聞く中身は変えない（「〇〇」のタグについて聞くなら、そのタグが欲しいかを聞く）。次に聞くことがなければ空にする。
@@ -111,7 +124,13 @@ conversation facts say.
 
 - intro: one or two sentences to the user. Acknowledge what was learned this turn (the conditions read, the user's
   answer or action) and say how many games fit. Do not describe the games or list their names (the cards show them).
-- If there are words that could not be read, say they could not be used as conditions.
+- If conditions were dropped or changed (dropped from the conditions, changed from avoided to wanted or from
+  wanted to avoided, no longer searched from, the budget dropped), say so briefly, naming them as the facts do. Do
+  not present a dropped condition as a current one.
+- If the facts say that something was wanted or avoided all along, say briefly that it still is. Do not say that it was
+  dropped, changed or just added.
+- If the facts say that no answer to the question was read, do not say that the user answered it.
+- If the message could not be read, say so, and that the conditions are unchanged.
 - If no game fits, say so and name one condition that could be dropped, if any.
 - Do not ask anything in intro; the question goes in ask only.
 - ask: the next question as one natural question to the user. Do not change what is asked (for the tag "X", ask
@@ -124,13 +143,96 @@ Output: {"intro": "...", "ask": "..."}""",
 REPLY_SCHEMA = {"type": "object", "properties": {"intro": {"type": "string"}, "ask": {"type": "string"}},
                 "required": ["intro", "ask"]}
 
+# The intro says that no game fits or none was found ("今回は合うゲームが見つかりませんでした", "I couldn't find any").
+# qwen3.5:9b wrote that once with ten games on the screen. Not "申し訳ございません" / "申し訳ありませんでした", nor
+# "避けたい条件はありませんでした", nor "0件" inside "上位10件".
+NONE_FIT = re.compile(
+    r"見つかりません|見つからなかった|見つからず|(?<!申し訳)(?<!条件は)(?<!条件が)ありませんでした"
+    r"|(?<!申し訳)(?<!問題)(?<!間違い)ございません"
+    r"|(?<![\d,.])0\s*件|[1一]件も(ない|なかった|あり)|(合う|該当する|当てはまる)(ゲーム|もの|作品)(は|が)(ない|なかった|ありません)"
+    r"|\bno (matching |suitable )?games?\b|\bnone (of (them|the games) )?(fits?|match(es)?)\b|\bcould(n'?t| not) find\b"
+    r"|\bfound (nothing|no)\b|\bnothing (fits|matches|matched)\b|\b(0|zero) (games|matches|results)\b|\bno results\b",
+    re.IGNORECASE)
+# a sentence about words that could not be read, not about games ("「猫」に合うタグは見つかりませんでした")
+ABOUT_WORDS = re.compile(r"タグ|言葉|単語|\btags?\b|\bwords?\b|\bterms?\b", re.IGNORECASE)
+ABOUT_GAMES = re.compile(r"ゲーム|作品|候補|タイトル|\bgames?\b|\btitles?\b", re.IGNORECASE)
+# a sentence about the games that meet every condition or only some: "すべての条件に合うゲームは0件でした" is what the
+# facts say when the tentative conditions split the list (turn_facts "full"), and the prompt asks for that number
+PARTIAL = re.compile(r"すべて|全て|全部|一部|\bevery condition|\ball (of )?(the |your )?conditions"
+                     r"|\bsome of (the |your )?conditions|\bpart(ly|ially)\b", re.IGNORECASE)
+# a sentence that says nothing on its own: an apology (for what is not so), or only "承知いたしました。"
+FILLER = re.compile(r"申し訳|すみません|ごめん|残念|\bsorry\b|\bunfortunately\b|\bapolog"
+                    r"|^\s*(承知|了解|かしこまり|わかりました|分かりました|got it|okay|sure|understood)[^、,]*$", re.IGNORECASE)
+SENTENCES = re.compile(r".+?(?:[。!?！？\n]+|\.(?=\s)|$)\s*", re.DOTALL)  # each with its end mark
+SENTENCE_END = re.compile(r"(?<=[。!?\n])|(?<=\.)\s+")
+
+
+def says_none_fit(intro: str, split: bool = True) -> bool:
+    """Whether the reply's intro says that no game fits. A sentence about words that could not be read does not
+    count, unless it speaks of games too, and neither does one about the games that meet every condition or some
+    when the facts count those (`split`). Without that count every game shown meets them all."""
+    for sentence in SENTENCE_END.split(unicodedata.normalize("NFKC", intro)):
+        if NONE_FIT.search(sentence) and not (split and PARTIAL.search(sentence)) and \
+                (ABOUT_GAMES.search(sentence) or not ABOUT_WORDS.search(sentence)):
+            return True
+    return False
+
+
+# The intro looks for what the user avoids ("2D のゲームを探します" with 2D avoided). qwen3.5:9b wrote that against the
+# facts and the prompt, and rewording them did not stop it. Matched on the sentence without spaces, lowercased.
+SOUGHT = re.compile(r"探し|探す|絞り込|で絞|見つけ|見つか|のゲームで|lookingfor|found|search")
+AVOIDING = re.compile(r"避け|除|外|苦手|含ま|以外|なし|無し|ない|ません|出さ|嫌|抜き|not|without|no(?![a-z])|avoid|exclud|except")
+
+
+def _compact(text: str) -> str:
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).lower()
+
+
+def misstates(intro: str, avoided: list[str]) -> bool:
+    """Whether the reply's intro says that it looks for a condition the user avoids (`avoided`, labels): a sentence
+    with it and "探します" / "見つかりました" / "のゲームで", without a word of avoiding."""
+    labels = {_compact(label) for label in avoided} - {""}
+    for sentence in SENTENCE_END.split(unicodedata.normalize("NFKC", intro)):
+        compact = _compact(sentence)
+        if SOUGHT.search(compact) and not AVOIDING.search(compact) and any(label in compact for label in labels):
+            return True
+    return False
+
+
+def _true_part(intro: str, shown: int, avoided: list[str], split: bool) -> str:
+    """The intro without the sentences that are wrong on this screen. The rest stands: "インディーは引き続き希望条件として
+    残しますね。…合うゲームが見つかりませんでした。" was written over ten games, and its first half answers the user. A
+    question belongs in ask: with nothing read yet, the intro asked for a genre besides the question on screen."""
+    parts = [part for part in SENTENCES.findall(intro) if not part.rstrip().endswith(("?", "？"))]
+    true = [part for part in parts if not (shown and says_none_fit(part, split)) and not misstates(part, avoided)]
+    if len(true) < len(parts):
+        true = [part for part in true if not FILLER.search(part)]
+    return "".join(true).strip()
+
+
+# Without these words (the budget alone, or "変えていない") the reply took the amount of an ironic message for the budget
+KEPT_JA = "この発言は予算の変更ではない（出てきた金額は予算ではない）。"
+KEPT_EN = "This message does not change the budget (an amount in it is not one). "
 TURN_WORDS = {
     "ja": {"said": "ユーザの発言：「{text}」", "read_include": "読み取った欲しい条件：{items}",
            "read_exclude": "読み取った避けたい条件：{items}", "read_anchor": "読み取ったゲーム：{items}（{relation}）",
-           "read_budget": "読み取った予算：${price:g} まで{yen}", "unmatched": "読み取れなかった言葉：{items}",
-           "answer": "ユーザの答え：「{label}」→ {answer}", "action": "ユーザの操作：{text}",
+           "read_budget": "読み取った予算：${price:g} まで{yen}", "read_min_budget": "読み取った予算：${price:g} より上",
+           "fallback": "この発言はうまく読み取れなかった。条件は変えていない",
+           # "取り消した条件：2D" alone read to qwen3.5:9b as if the user's "3D" were dropped and 2D kept
+           "removed_include": "ユーザの言葉に合わせて欲しい条件から外した：{items}（いまは条件にしていない）",
+           "removed_exclude": "ユーザの言葉に合わせて避けたい条件から外した：{items}（いまは条件にしていない）",
+           "kept_include": "前から欲しい条件で、変えていない：{items}", "kept_exclude": "前から避けたい条件で、変えていない：{items}",
+           "reversed_in": "避ける条件から欲しい条件に変えた：{items}", "reversed_out": "欲しい条件から避ける条件に変えた：{items}",
+           "dropped_anchor": "基準のゲームから外した：{items}", "cleared_budget": "予算の条件を外した",
+           "changed_budget": "予算の条件を改めた", "kept_budget": KEPT_JA + "前からの予算のまま：${price:g} まで{yen}",
+           "kept_min_budget": KEPT_JA + "前からの予算のまま：${price:g} より上",
+           "kept_no_budget": "この発言は予算の希望ではない（出てきた金額は予算ではない）。予算の条件は前からない",
+           "answer": "ユーザの答え：「{label}」→ {answer}", "typed_answer": "ユーザの答え（文章から読んだ）：「{label}」→ {answer}",
+           "declined": "ユーザは、いまの条件のままでいいと言った",
+           "unanswered": "質問「{label}」への答えは読み取らなかった", "action": "ユーザの操作：{text}",
            "now_include": "いまの欲しい条件：{items}", "now_exclude": "いまの避けたい条件：{items}",
            "now_anchor": "いま基準にしているゲーム：{items}（{relation}）", "now_budget": "いまの予算：${price:g} まで{yen}",
+           "now_min_budget": "いまの予算：${price:g} より上",
            "tentative": "文章から読んだ条件は、まだ確定していない（画面で確定や取り消しができる）",
            "found": "候補のゲーム：{count}件{more}。上位{shown}件をカードで見せる",
            "full": "そのうち、文章から読んだ条件にすべて合うゲーム：{count}件{more}（ほかは一部だけ合う）",
@@ -142,10 +244,23 @@ TURN_WORDS = {
            "co_played": "同じ人に遊ばれているゲーム"},
     "en": {"said": 'The user said: "{text}"', "read_include": "Wanted conditions read: {items}",
            "read_exclude": "Conditions to avoid read: {items}", "read_anchor": "Games read: {items} ({relation})",
-           "read_budget": "Budget read: up to ${price:g}{yen}", "unmatched": "Words that could not be read: {items}",
-           "answer": 'The user\'s answer: "{label}" -> {answer}', "action": "The user's action: {text}",
+           "read_budget": "Budget read: up to ${price:g}{yen}", "read_min_budget": "Budget read: more than ${price:g}",
+           "fallback": "Could not read this message; the conditions are unchanged",
+           "removed_include": "Dropped from the wanted conditions as the user said: {items} (no longer conditions)",
+           "removed_exclude": "Dropped from the conditions to avoid as the user said: {items} (no longer conditions)",
+           "kept_include": "Wanted all along, unchanged: {items}", "kept_exclude": "Avoided all along, unchanged: {items}",
+           "reversed_in": "Changed from avoided to wanted: {items}", "reversed_out": "Changed from wanted to avoided: {items}",
+           "dropped_anchor": "No longer searching from: {items}", "cleared_budget": "Dropped the budget",
+           "changed_budget": "Changed the budget", "kept_budget": KEPT_EN + "It is still up to ${price:g}{yen}",
+           "kept_min_budget": KEPT_EN + "It is still more than ${price:g}",
+           "kept_no_budget": "This message asks for no budget (an amount in it is not one). There was none before either",
+           "answer": 'The user\'s answer: "{label}" -> {answer}',
+           "typed_answer": 'The user\'s answer (read from text): "{label}" -> {answer}',
+           "declined": "The user said the conditions are fine as they are",
+           "unanswered": 'Did not read an answer to the question about "{label}"', "action": "The user's action: {text}",
            "now_include": "Wanted now: {items}", "now_exclude": "Avoided now: {items}",
            "now_anchor": "Games the search starts from: {items} ({relation})", "now_budget": "Budget now: up to ${price:g}{yen}",
+           "now_min_budget": "Budget now: more than ${price:g}",
            "tentative": "Conditions read from text are not confirmed yet (the screen lets the user confirm or drop them)",
            "found": "Candidate games: {count}{more}. The top {shown} are shown as cards",
            "full": "Of these, games meeting every condition read from text: {count}{more} (the others meet some)",
@@ -166,7 +281,11 @@ def turn_facts(turn: dict, actions: list[str], lang: Lang = "ja", total: int | N
 
     `turn` is the "turn" of the dialogue API's response; `actions` are the user's button actions in words, which
     the response does not carry. `total` is how many candidates there are (shown plus the question's pool, a lower
-    bound when `capped`); `fully_met` how many of them meet every tentative condition, when some do not.
+    bound when `capped`); `fully_met` how many of them meet every tentative condition, when some do not. A message
+    read in context (chat_context.py) also says what it took back or turned round, whether it answered the question
+    on screen, and whether it could be read at all. What the screen says itself is left out: that some words could not
+    be used (with them the user's message, which holds them, and that it did not answer the question), and a question
+    that offers another tag for them.
     """
     w = TURN_WORDS[lang]
     sep = "、" if lang == "ja" else ", "
@@ -179,7 +298,28 @@ def turn_facts(turn: dict, actions: list[str], lang: Lang = "ja", total: int | N
 
     lines = []
     if user.get("text"):
-        lines.append(w["said"].format(text=user["text"]))
+        if not user.get("unmatched"):
+            lines.append(w["said"].format(text=user["text"]))
+        if user.get("fallback"):
+            lines.append(w["fallback"])
+        for name in ("removed", "kept"):
+            for side in ("include", "exclude"):  # the side is said: the model took it from the user's 嫌 or 好き
+                items = [item for item in user.get(name) or [] if item["side"] == side]
+                if items:
+                    lines.append(w[f"{name}_{side}"].format(items=labels(items)))
+        for now, key in (("include", "reversed_in"), ("exclude", "reversed_out")):
+            turned = [item for item in user.get("reversed") or [] if item.get("now") == now]
+            if turned:
+                lines.append(w[key].format(items=labels(turned)))
+        if user.get("dropped_anchors"):
+            lines.append(w["dropped_anchor"].format(items=names(user["dropped_anchors"])))
+        if user.get("cleared_budget"):
+            limited = state.get("max_price") is not None or state.get("min_price") is not None
+            lines.append(w["changed_budget" if limited else "cleared_budget"])
+        elif user.get("kept_budget"):
+            most, least = state.get("max_price"), state.get("min_price")
+            lines.append(w["kept_budget"].format(price=most, yen=yen(most)) if most is not None else
+                         w["kept_min_budget"].format(price=least) if least is not None else w["kept_no_budget"])
         if user["include"]:
             lines.append(w["read_include"].format(items=labels(user["include"])))
         if user["exclude"]:
@@ -189,10 +329,17 @@ def turn_facts(turn: dict, actions: list[str], lang: Lang = "ja", total: int | N
                                                  relation=w.get(user.get("relation") or "similar", "")))
         if user.get("max_price") is not None:
             lines.append(w["read_budget"].format(price=user["max_price"], yen=yen(user["max_price"])))
-        if user.get("unmatched"):
-            lines.append(w["unmatched"].format(items=sep.join(user["unmatched"])))
+        if user.get("min_price") is not None:
+            lines.append(w["read_min_budget"].format(price=user["min_price"]))
     if user.get("answer"):
-        lines.append(w["answer"].format(label=user["answer"]["question"]["label"], answer=w[user["answer"]["answer"]]))
+        answer = user["answer"]
+        if answer.get("offer") and answer["answer"] == "no_preference":  # its tag named, the reply took it for wanted
+            lines.append(w["declined"])
+        else:
+            lines.append(w["typed_answer" if answer.get("typed") else "answer"].format(
+                label=answer["question"]["label"], answer=w[answer["answer"]]))
+    elif user.get("unanswered") and not user.get("unmatched"):  # else the reply takes the one for the other
+        lines.append(w["unanswered"].format(label=user["unanswered"]["label"]))
     lines += [w["action"].format(text=text) for text in actions]
     if state["include"]:
         lines.append(w["now_include"].format(items=labels(state["include"])))
@@ -203,6 +350,8 @@ def turn_facts(turn: dict, actions: list[str], lang: Lang = "ja", total: int | N
                                             relation=w.get(state.get("relation") or "similar", "")))
     if state.get("max_price") is not None:
         lines.append(w["now_budget"].format(price=state["max_price"], yen=yen(state["max_price"])))
+    if state.get("min_price") is not None:
+        lines.append(w["now_min_budget"].format(price=state["min_price"]))
     if state.get("tentative") or state.get("tentative_relation"):
         lines.append(w["tentative"])
     candidates = turn["candidates"]
@@ -218,7 +367,9 @@ def turn_facts(turn: dict, actions: list[str], lang: Lang = "ja", total: int | N
             label = (option.get("attribute") or {}).get("label") or w[option["kind"]]
             lines.append(w["relax"].format(label=label, count=option["count"], more=w["more"] if option["capped"] else ""))
     question = turn.get("question")
-    if question:
+    if turn.get("offer"):
+        pass
+    elif question:
         lines.append(w["ask_" + question["kind"]].format(label=question["label"]))
     elif candidates:
         lines.append(w["no_ask"])
@@ -290,12 +441,52 @@ def _user_message(games: list[tuple[dict, list[dict]]], lang: Lang) -> str:
     return head + "\n\n" + "\n\n".join(blocks)
 
 
-class Explainer:
-    """Writes the top games' reasons in one LLM call."""
+FIELD = re.compile(r'\s*[{,]\s*("(?:[^"\\]|\\.)*")\s*:\s*')
 
-    def __init__(self, complete: Complete, top: int = EXPLAIN_TOP) -> None:
+
+def written_fields(pieces: Iterable[str]) -> Iterator[tuple[str, object]]:
+    """The fields of a JSON object that arrives in pieces, each as soon as its value is complete (a string, a list or an
+    object: the end of a number would not show)."""
+    decoder = json.JSONDecoder()
+    text, at = "", 0
+    for piece in pieces:
+        text += piece
+        while field := FIELD.match(text, at):
+            try:
+                value, at = decoder.raw_decode(text, field.end())
+            except ValueError:
+                break  # not all of it is there yet
+            yield json.loads(field[1]), value
+
+
+class Explainer:
+    """Writes the system's reply, and the top games' reasons in one LLM call.
+
+    With `stream`, which gives a call's output in pieces, `reply_parts` and `explain_parts` give each part as soon as the
+    model has written it. Without, the parts come together when `complete` returns.
+    """
+
+    def __init__(self, complete: Complete, top: int = EXPLAIN_TOP, stream: Stream | None = None) -> None:
         self.complete = complete
         self.top = top
+        self.stream = stream
+
+    def _fields(self, messages: list[dict], schema: dict) -> Iterator[tuple[str, object]]:
+        """The answer's fields in the schema's order; none more once the call fails."""
+        try:
+            if self.stream is not None:
+                yield from written_fields(self.stream(messages, schema))
+                return
+            raw = self.complete(messages, schema)
+        except OSError:  # Ollama not reachable or timed out: the screen keeps its template sentences
+            return
+        if isinstance(raw, dict):
+            yield from ((name, raw[name]) for name in schema["properties"] if name in raw)
+
+    def told(self, candidates: list[dict], lang: Lang = "ja") -> list[tuple[dict, list[dict]]]:
+        """The games `explain` writes a reason for, with their facts: of the top ones, those that have facts."""
+        return [(candidate, game_facts) for candidate in candidates[:self.top]
+                if (game_facts := facts(candidate, lang))]
 
     def explain(self, candidates: list[dict], lang: Lang = "ja") -> dict[str, dict]:
         """appid -> {"text", "facts" (the ids used), "all_facts"} for the top games that have facts.
@@ -303,55 +494,57 @@ class Explainer:
         Games without facts are skipped (there is nothing to say). If the LLM call fails or a game's answer is
         empty, that game gets no entry.
         """
-        games = [(candidate, game_facts) for candidate in candidates[:self.top]
-                 if (game_facts := facts(candidate, lang))]
+        return dict(self.explain_parts(candidates, lang))
+
+    def explain_parts(self, candidates: list[dict], lang: Lang = "ja") -> Iterator[tuple[str, dict]]:
+        """`explain`'s entries (appid, reason), one by one."""
+        games = self.told(candidates, lang)
         if not games:
-            return {}
+            return
         messages = [{"role": "system", "content": PROMPT[lang]},
                     {"role": "user", "content": _user_message(games, lang)}]
-        try:
-            raw = self.complete(messages, _schema(len(games)))
-        except OSError:  # Ollama not reachable or timed out: the screen keeps its template sentences
-            return {}
-        return _read_games(raw, games)
+        by_name = {f"g{i}": game for i, game in enumerate(games)}
+        for name, answer in self._fields(messages, _schema(len(games))):
+            if name in by_name and (reason := _read_reason(answer, by_name[name][1])):
+                yield by_name[name][0]["appid"], reason
 
-    def reply(self, lines: list[str], lang: Lang = "ja") -> dict | None:
-        """The system's reply {"intro", "ask"} from the turn's facts, or None if the call fails."""
+    def reply(self, lines: list[str], lang: Lang = "ja", shown: int = 0,
+              avoided: list[str] | None = None) -> dict | None:
+        """The system's reply {"intro", "ask"} from the turn's facts, or None if the call fails or nothing is left of
+        the intro: a sentence that says that no game fits while `shown` games are on the screen, or that looks for a
+        condition of `avoided` (labels), is left out (_true_part). Without a reply the screen keeps its template
+        sentences, which give the count."""
+        reply = None
+        for reply in self.reply_parts(lines, lang, shown, avoided):
+            pass
+        return reply
+
+    def reply_parts(self, lines: list[str], lang: Lang = "ja", shown: int = 0,
+                    avoided: list[str] | None = None) -> Generator[dict, None, None]:
+        """`reply` as it is written: with the intro alone ("ask" is None), then with the question too, if there is
+        one. Nothing where `reply` is None."""
         head = "会話の事実:" if lang == "ja" else "Conversation facts:"
         messages = [{"role": "system", "content": REPLY_PROMPT[lang]},
                     {"role": "user", "content": head + "\n" + "\n".join(f"- {line}" for line in lines)}]
-        try:
-            raw = self.complete(messages, REPLY_SCHEMA)
-        except OSError:
-            return None
-        if not isinstance(raw, dict):
-            return None
-        intro = str(raw.get("intro") or "").strip()[:MAX_TEXT]
-        ask = str(raw.get("ask") or "").strip()[:MAX_TEXT]
-        return {"intro": intro, "ask": ask or None} if intro else None
-
-    def respond(self, candidates: list[dict], lines: list[str], lang: Lang = "ja") -> dict:
-        """The reply and the top games' reasons, as two calls run side by side."""
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            reasons = pool.submit(self.explain, candidates, lang)
-            reply = pool.submit(self.reply, lines, lang)
-            return {"reply": reply.result(), "explanations": reasons.result()}
+        intro = ""
+        for name, value in self._fields(messages, REPLY_SCHEMA):
+            text = str(value or "")
+            if name == "intro":
+                full = TURN_WORDS[lang]["full"].split("{")[0]  # the line that counts the games meeting every condition
+                split = any(line.startswith(full) for line in lines)
+                intro = _true_part(text, shown, avoided or [], split)[:MAX_TEXT]
+                if not intro:
+                    return
+                yield {"intro": intro, "ask": None}
+            elif name == "ask" and intro and (ask := text.strip()[:MAX_TEXT]):
+                yield {"intro": intro, "ask": ask}
 
 
-def _read_games(raw, games: list[tuple[dict, list[dict]]]) -> dict[str, dict]:
-    """The LLM's reason per game, with the cited fact ids that exist; games with an empty answer are left out."""
-    if not isinstance(raw, dict):
-        return {}
-    out: dict[str, dict] = {}
-    for i, (candidate, game_facts) in enumerate(games):
-        answer = raw.get(f"g{i}")
-        if not isinstance(answer, dict):
-            continue
-        text = str(answer.get("text") or "").strip()[:MAX_TEXT]
-        if not text:
-            continue
-        known = {fact["id"] for fact in game_facts}
-        used = [fid for fid in answer.get("facts") or [] if isinstance(fid, str) and FACT_ID.match(fid)
-                and fid in known]
-        out[candidate["appid"]] = {"text": text, "facts": list(dict.fromkeys(used)), "all_facts": game_facts}
-    return out
+def _read_reason(answer, game_facts: list[dict]) -> dict | None:
+    """The LLM's reason for one game, with the cited fact ids that exist; None for an empty answer."""
+    text = str(answer.get("text") or "").strip()[:MAX_TEXT] if isinstance(answer, dict) else ""
+    if not text:
+        return None
+    known = {fact["id"] for fact in game_facts}
+    used = [fid for fid in answer.get("facts") or [] if isinstance(fid, str) and FACT_ID.match(fid) and fid in known]
+    return {"text": text, "facts": list(dict.fromkeys(used)), "all_facts": game_facts}

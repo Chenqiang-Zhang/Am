@@ -2,13 +2,13 @@ import json
 
 import pytest
 
-from app.api.chat_state import ChatState, TurnUpdate
+from app.api.chat_context import ContextReading
+from app.api.chat_state import ChatState, Wish
 from app.api.dialogue import DialogueEngine, DialogueRequest
-from app.api.dialogue_reading import CheckedParse, Reading
-from app.api.dialogue_select import LATER, POOL, Selector, Wish, passage, request_text
+from app.api.dialogue_reading import CheckedParse, Unread
+from app.api.dialogue_select import LATER, POOL, TOP, Selector, passage, request_text
 from app.api.dialogue_view import Names
-from app.api.dialogue_words import DialogueWriter
-from tests.test_dialogue import CATALOG, FakeRetriever, NamesReader
+from tests.test_dialogue import CATALOG, FakeContext, FakeRetriever, NamesReader, changes
 
 
 class ReviewReader:
@@ -41,20 +41,13 @@ def views(count):
              "evidence": [], "checks": []} for i in range(count)]
 
 
-def engine(tmp_path, parse=None, llm=None, reader=None, log=False, explain=False):
-    write = lambda messages, schema: {"intro": "承りました。", "ask": "いかがですか？"}
+def engine(tmp_path, parse=None, llm=None, reading=None, log=False):
     return DialogueEngine(FakeRetriever(), CATALOG, Names(NamesReader(), tag_names_ja=tmp_path / "none.json"),
-                          lambda appids: {}, parse, log_root=tmp_path if log else None, reader=reader,
-                          explainer=DialogueWriter(write) if explain else None,
+                          lambda appids: {}, parse, log_root=tmp_path if log else None, context=FakeContext(reading),
                           selector=Selector(ReviewReader(), llm) if llm else None)
 
 
-class FakeReader:
-    def __init__(self, kind, rest=""):
-        self.reading = Reading(kind=kind, rest=rest)
-
-    def read(self, *seen):
-        return self.reading
+CAT = [Unread(word="猫", english="cat")]
 
 
 # ---- the selector ----
@@ -97,52 +90,70 @@ def test_repeated_picks_count_once_and_there_must_be_something_to_choose_by():
 # ---- in the dialogue ----
 
 def test_the_picks_come_first_and_question_and_counts_stay(tmp_path):
-    parse = lambda text: CheckedParse(include=["tag:action"], unmatched=["猫"], english={"猫": "cat"})
+    parse = lambda text: CheckedParse(include=["tag:action"], unmatched=["猫"], unread=CAT)
     request = DialogueRequest(text="猫のアクション")
-    plain = engine(tmp_path, parse, explain=True).turn(request)
+    plain = engine(tmp_path, parse).turn(request)
     found = [c["appid"] for c in plain["turn"]["candidates"]]
-    llm = Llm([28, 26, 0])  # the 15th, 14th and first of the 15 Action games
-    chosen = engine(tmp_path, parse, llm, log=True, explain=True).turn(request)
+    picks = ["28", "26", "0", "24", "22"]  # among the 15 Action games
+    chosen = engine(tmp_path, parse, Llm(picks), log=True).turn(request)
     cards = [c["appid"] for c in chosen["turn"]["candidates"]]
-    assert found[0] == "0" and cards == ["28", "26", "0"] + found[1:8]
-    assert chosen["turn"]["selected"] == ["28", "26", "0"]
+    assert len(picks) == TOP and cards == picks + found[1:6]
+    assert chosen["turn"]["selected"] == picks and plain["turn"]["selected"] == []
     assert chosen["turn"]["question"] == plain["turn"]["question"]
     assert set(chosen["state"]["shown"]) == set(cards) and chosen["state"]["asked"] == plain["state"]["asked"]
-    assert "条件にできませんでした" in plain["turn"]["reply"]["intro"]
-    assert "「猫」というタグはないので絞り込みには使えませんが、上の3件を選ぶときに考えに入れました。" in chosen["turn"]["reply"]["intro"]
-    count = lambda response: response["turn"]["reply"]["intro"].split("。")[-2]
-    assert count(chosen) == count(plain)
+    # the word without a tag took part in the choice, and only there
+    assert chosen["turn"]["user"]["unmatched"] == chosen["turn"]["weighed"] == ["猫"] and plain["turn"]["weighed"] == []
     log = json.loads(next(tmp_path.glob("*.jsonl")).read_text("utf-8"))
-    assert log["selected"] == ["28", "26", "0"] and log["found"][0] == "0" and len(log["found"]) <= POOL
+    assert log["selected"] == picks and log["found"][0] == "0" and len(log["found"]) <= POOL
+
+
+def test_the_reply_counts_the_same_games_whatever_was_picked(tmp_path):
+    from app.api.chat_evidence import Explainer
+
+    def facts(llm):
+        seen = []
+        e = engine(tmp_path, lambda text: CheckedParse(include=["tag:action"]), llm)
+        e.explainer = Explainer(lambda messages, schema: seen.append(messages[-1]["content"]) or {}, top=1)
+        e.turn(DialogueRequest(text="アクション"))
+        return seen[0]
+
+    assert facts(Llm(["28", "26", "0", "24", "22"])) == facts(None)
 
 
 def test_a_failed_selection_shows_the_retrievers_list(tmp_path):
-    parse = lambda text: CheckedParse(include=["tag:action"], unmatched=["猫"])
-    plain = engine(tmp_path, parse, explain=True).turn(DialogueRequest(text="猫のアクション"))
-    failed = engine(tmp_path, parse, Llm(answer=OSError()), explain=True).turn(DialogueRequest(text="猫のアクション"))
-    assert failed["turn"]["candidates"] == plain["turn"]["candidates"]
-    assert failed["turn"]["reply"] == plain["turn"]["reply"] and failed["turn"]["selected"] == []
+    parse = lambda text: CheckedParse(include=["tag:action"], unmatched=["猫"], unread=CAT)
+    plain = engine(tmp_path, parse).turn(DialogueRequest(text="猫のアクション"))
+    failed = engine(tmp_path, parse, Llm(answer=OSError())).turn(DialogueRequest(text="猫のアクション"))
+    assert failed["turn"] == plain["turn"]
 
 
-def test_wishes_are_carried_to_later_turns_and_a_misread_one_is_dropped(tmp_path):
-    parse = lambda text: CheckedParse(unmatched=["猫"], english={"猫": "cat"}) if "猫" in text else CheckedParse()
-    llm = Llm([1, 2, 3])
-    first = engine(tmp_path, parse, llm).turn(DialogueRequest(text="猫のゲーム"))
-    assert first["wishes"] == [{"text": "猫のゲーム", "wanted": ["猫"], "avoided": [], "english": ["cat"]}]
-    key = first["turn"]["question"]["key"]
+def test_wishes_are_carried_to_later_turns(tmp_path):
+    first = engine(tmp_path, lambda text: CheckedParse(unmatched=["猫"], unread=CAT), Llm([1, 2, 3])).turn(
+        DialogueRequest(text="猫のゲーム"))
+    wish = {"text": "猫のゲーム", "wanted": ["猫"], "avoided": [], "english": ["cat"]}
+    assert first["state"]["wishes"] == [wish]
     llm = Llm(answer={})
-    button = engine(tmp_path, parse, llm).turn(DialogueRequest(
-        state=first["state"], wishes=first["wishes"], answer={"key": key, "answer": "yes"}))
-    assert button["wishes"] == first["wishes"]
+    button = engine(tmp_path, llm=llm).turn(DialogueRequest(
+        state=first["state"], answer={"key": first["turn"]["question"]["key"], "answer": "yes"}))
+    assert button["state"]["wishes"] == [wish]
     assert "お客さんの希望: 猫のゲーム" in llm.calls[0][1] and "いまの条件: " in llm.calls[0][1] and LATER in llm.calls[0][0]
-    wrong = engine(tmp_path, parse, Llm(answer={}), FakeReader("correction")).turn(DialogueRequest(
-        text="違う", state=first["state"], wishes=first["wishes"], last={"said": "猫のゲーム", "question": key}))
-    assert wrong["wishes"] == []
+
+
+@pytest.mark.parametrize("change, unmatched, kept", [
+    ({"added": {"include": ["tag:horror"]}}, [], True), ({"max_price": 10}, [], True), ({}, ["速いの"], True),
+    ({"removed": ["tag:action"]}, [], True),  # "やっぱりアクションじゃなくていい" stands after the wish it takes back
+    ({}, [], False),  # only an answer, or nothing new
+])
+def test_a_later_message_is_a_wish_when_it_asks_for_something(tmp_path, change, unmatched, kept):
+    reading = lambda state, pending, text: ContextReading(state=state, changes=changes(**change), unmatched=unmatched)
+    state = {"include": ["tag:action"], "turn": 1, "recent": [{"user": "アクション"}], "wishes": [{"text": "アクション"}]}
+    after = engine(tmp_path, llm=Llm(answer={}), reading=reading).turn(DialogueRequest(state=state, text="次の話"))
+    assert [wish["text"] for wish in after["state"]["wishes"]] == ["アクション"] + ["次の話"] * kept
 
 
 def test_an_avoided_word_is_not_a_wish(tmp_path):
-    parse = lambda text: CheckedParse(unmatched=["猫"], avoided=["猫"], english={"猫": "cat"})
-    wishes = engine(tmp_path, parse, Llm(answer={})).turn(DialogueRequest(text="猫は嫌"))["wishes"]
+    parse = lambda text: CheckedParse(unmatched=["猫"], unread=[Unread(word="猫", english="cat", avoided=True)])
+    wishes = engine(tmp_path, parse, Llm(answer={})).turn(DialogueRequest(text="猫は嫌"))["state"]["wishes"]
     assert wishes == [{"text": "猫は嫌", "wanted": [], "avoided": ["猫"], "english": []}]
 
 
@@ -150,11 +161,3 @@ def test_without_conditions_or_wishes_the_llm_is_not_asked(tmp_path):
     llm = Llm(answer={})
     engine(tmp_path, llm=llm).turn(DialogueRequest(state=ChatState()))
     assert llm.calls == []
-
-
-def test_a_wish_the_parser_read_nothing_in_still_counts(tmp_path):
-    response = engine(tmp_path, lambda text: CheckedParse(), Llm([2, 4, 6]), FakeReader("new"), explain=True).turn(
-        DialogueRequest(text="安いのがいい", state={"include": ["tag:action"], "turn": 1}, last={"said": "アクション"},
-                        wishes=[{"text": "アクション"}]))
-    assert [wish["text"] for wish in response["wishes"]] == ["アクション", "安いのがいい"]
-    assert response["turn"]["reply"]["intro"].startswith("はっきりした条件は読み取れませんでしたが、上の3件を")

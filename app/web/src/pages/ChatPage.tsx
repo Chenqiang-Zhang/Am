@@ -83,7 +83,7 @@ export default function ChatPage({ heroEntrance = false, ...controls }: Props) {
         {conversation.map((m, i) => (
           <ChatBubble key={i} role={m.role} content={m.content} avatar={m.role === "assistant"} />
         ))}
-        {loading && <ThinkingBubble steps={[t.thinking]} />}
+        {loading && <ThinkingBubble step={t.thinking} />}
         {!loading && options.length > 0 && (
           <QuickReplies options={options} onPick={send} allowOther disabled={loading} />
         )}

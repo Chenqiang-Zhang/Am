@@ -4,33 +4,30 @@ The retriever's order knows tags, graph paths and popularity only; a wish such a
 has no tag and cannot move it. So the first POOL games go to the LLM with what the graph has on them (tags, paths to
 the conditions, price, a review passage or two), and it picks the TOP to show first; the rest of the list keeps the
 retriever's order. The answer is limited to the given games by the JSON schema, and a failed call leaves the
-retriever's order as it is. Prompt, cards and shuffling are those of eval/crs/select_proto.py, where the picks fit
+retriever's order as it is. Prompt, cards and shuffling are those of eval/crs/select_proto.py, where three picks fit
 30 wishes better than the retriever's first three (1.77 against 1.49 of 2) and held the hidden target in 96 of 270
-dialogues against 69. The games are shuffled, since in the retriever's order the picks leaned to the first ones.
+dialogues against 69. TOP has since gone from three to five, which was not measured. The games are shuffled, since in the retriever's order the picks leaned to the first ones.
 
-The server keeps no session, so the browser carries the user's earlier wishes (`Wish`) and sends them each turn.
+The user's earlier wishes are in the state the browser sends back (ChatState.wishes).
 """
 
 import hashlib
 import re
 
-from pydantic import BaseModel, Field
+from .chat_evidence import Complete, facts
+from .chat_state import Wish
 
-from .chat_evidence import facts
-from .chat_evidence import Complete
-
-POOL, TOP = 20, 3
+POOL, TOP = 20, 5
 TAGS_SHOWN = 10
 REVIEW_CHARS = 160
-MAX_WISHES = 5
 
 PROMPT = """あなたはゲーム推薦の店員です。お客さんの希望と、条件に合いそうなゲームの候補を渡します。
-候補を読み比べて、お客さんの希望にいちばん合う3本を、合う順に選んでください。
+候補を読み比べて、お客さんの希望にいちばん合う{top}本を、合う順に選んでください。
 
 - 希望のすべての部分を見る。「タグにない希望」は、候補のタグやレビューから当てはまるかを読み取る。
 - 避けたいことに当てはまりそうな候補は選ばない。
 - 有名かどうか、候補の並び順は関係ない。
-- 3本は別々の候補にする。"""
+- {top}本は別々の候補にする。""".format(top=TOP)
 LATER = "\n- 希望が複数あるときは、前から順に言ったもの。「いまの条件」と食い違うときは、「いまの条件」が正しい。"
 
 REVIEWS_QUERY = """
@@ -39,15 +36,6 @@ MATCH (g:Game {appid: id})<-[:ABOUT]-(r:Review)
 WHERE size(r.text) > 40
 RETURN id AS appid, r.text AS text ORDER BY r.votes_up DESC, r.review_id
 """
-
-
-class Wish(BaseModel):
-    """What the user typed in one turn, and its words that no tag covers."""
-
-    text: str = Field(max_length=300)
-    wanted: list[str] = Field(default_factory=list, max_length=10)
-    avoided: list[str] = Field(default_factory=list, max_length=10)
-    english: list[str] = Field(default_factory=list, max_length=10)  # the wanted ones, to look for in the reviews
 
 
 def passage(text: str, words: list[str]) -> str | None:

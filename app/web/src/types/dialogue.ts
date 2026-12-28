@@ -88,17 +88,37 @@ export interface DialogueCandidate {
   explanation?: Explanation | null;
 }
 
+// What the server read from the user's message, or did with it. From the second message on, the server reads the
+// text with the question on screen and the last turns in view. include, exclude, anchors and the prices are then
+// what the message added; an answer to the question is in `answer` (typed: true), and what the message took back
+// in removed, reversed, dropped_anchors and cleared_budget.
 export interface UserTurn {
-  text?: string | null; // live dialogues: what the user typed (include etc. are what the parser read from it)
+  text?: string | null; // live dialogues: what the user typed (include etc. are what was read from it)
   max_price?: number | null;
-  unmatched?: string[]; // words the parser could not link to the graph
+  min_price?: number | null; // a lower bound the message named
+  unmatched?: string[]; // words no tag was found for: not used as conditions, which the screen says
   include: Attribute[];
   exclude: Attribute[];
   anchors: GameRef[];
   relation: Relation | null;
-  answer?: { question: Attribute; answer: Answer | null } | null; // the reply to the previous turn's question
-  undone?: string[] | null; // live dialogues: the user corrected the last turn, and these conditions were taken back
-  repeated?: boolean; // live dialogues: the user only said the last turn's avoided word again
+  removed?: SidedAttribute[]; // conditions dropped as the message said
+  kept?: SidedAttribute[]; // conditions the message spoke for that were there before: nothing changed
+  reversed?: ReversedAttribute[]; // conditions the message turned from wanted to avoided, or back
+  dropped_anchors?: GameRef[]; // reference games dropped as the message said
+  cleared_budget?: boolean; // the message dropped the budget
+  kept_budget?: boolean; // the message complained about the budget, which stays as it was
+  // the reply to the previous turn's question: its button, or the message read as one (typed)
+  answer?: { question: Attribute; answer: Answer | null; typed?: boolean } | null;
+  unanswered?: Attribute | null; // a question was pending and the message did not answer it
+  fallback?: boolean; // the server could not read the message; the conditions are unchanged
+}
+
+export interface SidedAttribute extends Attribute {
+  side: "include" | "exclude"; // the side it was on before the turn
+}
+
+export interface ReversedAttribute extends Attribute {
+  now: "include" | "exclude"; // the side it is on after the turn
 }
 
 // Why the questioner picked this attribute: it splits the candidate pool most evenly (highest entropy,
@@ -118,18 +138,31 @@ export interface DialogueTurn {
   state: DialogueState; // the state the games were retrieved for
   candidates: DialogueCandidate[];
   question: Attribute | null; // asked after the list; null when the system stopped asking or it hit
-  instead?: string | null; // live dialogues: the user's word the question offers an alternative to ("3D": 2D)
-  covered?: { word: string; tags: Attribute[] }[]; // live dialogues: tags avoided for a word that has no tag of its own
+  selected?: string[]; // appids of the games the LLM put first (app/api/dialogue_select.py); empty when it did not
+  weighed?: string[]; // words of user.unmatched that this choice took into account
+  covered?: Cover[]; // words avoided by the tags that go with them, as there is no tag for the word itself
+  offer?: Offer | null; // the question offers its tag in place of words no tag was found for (user.unmatched)
   answer: Answer | null;
   why: QuestionWhy | null;
   hit_rank: number | null;
   relax?: Relaxation[]; // live dialogues, when nothing fits: conditions to drop and the games there would then be
-  selected?: string[]; // live dialogues: games the LLM put first, among those the graph found
-  explaining?: string[]; // live dialogues: games whose reason the LLM is still writing
-  reply?: Reply | null; // live dialogues: the system's words, the LLM's acknowledgement and the program's counts
+  reply?: Reply | null; // live dialogues: the system's words, written by the LLM from the turn's facts
 }
 
-// What the system says in a live turn (app/api/dialogue_words.py): before the cards, and the next question.
+// "3Dは苦手", and the graph has no 3D tag: would only the games with the tag 2D do (include), or the games without some
+// tag (exclude)? A no leaves the conditions as they are. app/api/chat_offer.py.
+export interface Offer {
+  side: "include" | "exclude";
+  words: string; // the user's
+}
+
+// "3Dは苦手": the tags avoided for the word (app/api/dialogue_cover.py).
+export interface Cover {
+  word: string; // the user's
+  tags: Attribute[];
+}
+
+// What the system says in a live turn (app/api/chat_evidence.py): before the cards, and the next question.
 export interface Reply {
   intro: string;
   ask: string | null;
@@ -155,12 +188,18 @@ export interface RecordedDialogue {
 // POST /dialogue/turn. The browser keeps `state` (graph IDs, opaque to the screen) and sends it back each turn.
 export type CardActionKind = "similar" | "same_developer" | "reject";
 
+// The server's state (app/api/chat_state.py, ChatState), sent back as it came: the screen reads none of it (it shows
+// the turn's `state` view). Named here are the fields the server reads the next message with.
+export interface ServerState {
+  pending?: string | null; // the question on screen after this response (an attribute key); null when none
+  recent?: unknown[]; // the last few turns: what the user said, what was read from it and what was asked
+  [field: string]: unknown;
+}
+
 export interface DialogueTurnRequest {
   dialogue_id?: string;
-  state?: unknown;
-  wishes?: unknown; // the last response's, sent back as they came
+  state?: ServerState;
   text?: string;
-  last?: { said: string; question: string | null; instead: string | null; covered: string[]; state: unknown }; // the turn before, to read a typed reply against
   answer?: { key: string; answer: Answer };
   confirm?: string[];
   confirm_relation?: boolean;
@@ -171,10 +210,17 @@ export interface DialogueTurnRequest {
   lang: "ja" | "en";
 }
 
+// POST /dialogue/stream (app/api/dialogue.py, DialogueEngine.stream): a turn in parts, each as soon as it is there.
+export type DialogueEvent =
+  | { event: "read"; state: DialogueState } // the message is read: the conditions it left
+  // the reply, the games and the next question; its words (asking) and the reasons of the games in `writing` come later
+  | { event: "turn"; response: DialogueTurnResponse; asking: boolean; writing: string[] }
+  | { event: "ask"; ask: string | null }
+  | { event: "reason"; appid: string; explanation: Explanation }; // none for a game the LLM left out
+
 export interface DialogueTurnResponse {
   dialogue_id: string;
   retriever: "tier" | "hard";
-  state: unknown;
-  wishes: unknown;
+  state: ServerState;
   turn: DialogueTurn;
 }

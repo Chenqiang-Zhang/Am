@@ -11,6 +11,7 @@ from collections.abc import Callable
 
 from .chat_nlu import Complete
 from .chat_questioner import QuestionCatalog
+from .chat_state import ChatState, Cover
 
 RICH_TAGS = 8  # a game with a couple of tags lacks the opposite one for no reason, so it is no evidence
 MIN_GAMES = 30  # games a candidate tag needs
@@ -86,3 +87,41 @@ class Coverer:
         with self._lock:
             self._found[word, opposite] = keys
         return keys
+
+
+# ---- a cover in the conversation (chat_state.Cover) ----
+
+class CoveredNames:
+    """The names, with each cover's id under the user's own word."""
+
+    def __init__(self, names, covers: list[Cover]) -> None:
+        self._names = names
+        self._words = {cover.id: cover.word for cover in covers}
+
+    def __getattr__(self, name: str):
+        return getattr(self._names, name)
+
+    def attribute(self, key: str, lang: str = "en") -> dict:
+        if key in self._words:
+            return {"key": key, "kind": "tag", "label": self._words[key]}
+        return self._names.attribute(key, lang)
+
+
+def as_said(state: ChatState) -> ChatState:
+    """The state as the user would put it: each cover's id in `exclude` instead of its tags."""
+    held = {key for cover in state.covers for key in cover.keys}
+    return state.model_copy(update={"exclude": [key for key in state.exclude if key not in held]
+                                    + [cover.id for cover in state.covers if cover.keys]})
+
+
+def as_searched(said: ChatState) -> ChatState:
+    """The other way round, after a message was read: the tags of each cover still avoided, less those that the user
+    has now named. A cover that the message took back, or turned round, holds no tags any more."""
+    ids = {cover.id for cover in said.covers}
+    named = set(said.include) | set(said.exclude)
+    covers = [cover.model_copy(update={"keys": [key for key in cover.keys if key not in named]
+                                       if cover.id in said.exclude else []}) for cover in said.covers]
+    own = [key for key in said.exclude if key not in ids]
+    return said.model_copy(update={
+        "covers": covers, "exclude": own + [key for cover in covers for key in cover.keys if key not in own],
+        **{name: [key for key in getattr(said, name) if key not in ids] for name in ("include", "tentative", "asked")}})

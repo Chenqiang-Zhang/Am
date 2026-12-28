@@ -1,6 +1,6 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
 import type { Lang } from "./types/recommend";
-import type { Answer, Attribute, Relation } from "./types/dialogue";
+import type { Answer, Attribute, Offer, Relation } from "./types/dialogue";
 
 interface DialogueDict {
   modeLive: string;
@@ -12,8 +12,9 @@ interface DialogueDict {
   examples: string[]; // what to try first, as buttons under the greeting
   answerPlaceholder: string; // the input's hint while a question waits for its answer
   answerHint: string;
-  thinkingText: string[]; // what the server does for a typed message, in order
-  thinkingAnswer: string[]; // ... and for a button
+  reading: string; // while the server reads a typed message
+  searching: string; // ... and then looks for games, up to its reply
+  noAnswer: string; // the connection ended before the reply
   newChat: string;
   stateEmpty: string;
   stateHelp: string;
@@ -27,7 +28,10 @@ interface DialogueDict {
     anchorCleared: string;
   };
   readNothing: string;
+  readFailed: string; // the server could not read the message (turn.user.fallback): the conditions are unchanged
   unmatched: (words: string[]) => string;
+  weighed: (words: string[], picks: number) => string; // no tag either, but the LLM's picks took the words into account
+  covered: (word: string, tags: string[]) => string; // avoided by the tags that go with the word
   cardSaid: Record<"similar" | "same_developer" | "reject", (name: string) => string>;
   confirmSaid: (labels: string[]) => string;
   removeSaid: (labels: string[]) => string;
@@ -50,7 +54,15 @@ interface DialogueDict {
   opening: (tags: string[], anchor: string | null, relation: Relation | null) => string;
   answers: Record<Answer, string>;
   question: (attribute: Attribute) => string;
+  offer: (offer: Offer, label: string) => string; // the question when it offers another tag for the user's words
+  offerCovered: (label: string) => string; // the same when the word is already avoided by other tags
+  offerYes: (offer: Offer, label: string) => string;
+  offerNo: string;
   listIntro: (count: number) => string;
+  picked: (count: number) => string; // heading of the games the LLM put first
+  allMet: (count: number) => string; // the list's two parts, when some games meet only some of the conditions
+  someMet: (count: number) => string;
+  noneMetAll: string;
   listHit: (rank: number) => string;
   stopped: string;
   passed: string;
@@ -72,7 +84,7 @@ interface DialogueDict {
   turnOf: (turn: number, total: number) => string;
   showAll: (count: number) => string;
   showLess: string;
-  showMore: (count: number) => string; // the live list starts with the top games only
+  showMore: (count: number, partial: number) => string; // the live list starts with the top games only
   simulatedAnswer: string;
   why: {
     title: string;
@@ -95,14 +107,15 @@ interface DialogueDict {
     noReviews: string;
     reviewCount: (count: number) => string;
     without: (label: string) => string;
+    missing: (label: string) => string;
     more: string;
     details: (reviews: number) => string;
-    writingReason: string;
     like: string;
     sameDeveloper: string;
     notThis: string;
     tentative: string;
     tentativeTitle: string;
+    writing: string; // in place of a reason the LLM is still writing
   };
 }
 
@@ -207,8 +220,9 @@ const ja: Dict = {
     livePlaceholder: "例：協力プレイできるホラーで、2000円以下のもの",
     answerPlaceholder: "文章でも答えられます（例：いらない、どちらでも、はい。あと安いもの）",
     answerHint: "下の欄に文章で答えても大丈夫です",
-    thinkingText: ["文章を読み取っています", "グラフから候補を探しています", "合うゲームを選んでいます"],
-    thinkingAnswer: ["候補を絞り込んでいます", "合うゲームを選んでいます"],
+    reading: "文章を読み取っています",
+    searching: "合うゲームを探しています",
+    noAnswer: "途中で接続が切れました。もう一度送ってください。",
     newChat: "新しい会話",
     stateEmpty: "まだありません",
     stateHelp: "話しかけると、読み取った条件がここに集まります。",
@@ -223,7 +237,13 @@ const ja: Dict = {
     },
     examples: ["協力プレイできるホラーゲーム", "Portalみたいなパズルゲーム", "1000円以下で遊べる短いゲーム"],
     readNothing: "条件を読み取れませんでした。ジャンルやゲーム名を入れて言い直してください。",
-    unmatched: (words) => `${words.map((w) => `「${w}」`).join("")}はグラフの言葉に結びつけられませんでした。`,
+    readFailed: "うまく読み取れませんでした。条件はそのままです。",
+    weighed: (words, picks) =>
+      `${words.map((w) => `「${w}」`).join("")}に合うタグがないので絞り込みには使えませんが、上位 ${picks} 本を選ぶときに考えに入れました。`,
+    covered: (word, tags) =>
+      `「${word}」というタグはないので、近いタグ（${tags.join("、")}）が付いたゲームを避けて探します。`,
+    unmatched: (words) =>
+      `${words.map((w) => `「${w}」`).join("")}に当てはまるタグが見つからなかったので、条件には入れていません。`,
     cardSaid: {
       similar: (name) => `${name}に近いものがいい`,
       same_developer: (name) => `${name}と同じ開発元のものがいい`,
@@ -266,7 +286,16 @@ const ja: Dict = {
       if (attribute.kind === "studio") return `開発元が ${attribute.label} のゲームがいいですか？`;
       return `「${attribute.label}」のゲームがいいですか？`;
     },
+    offer: (offer, label) =>
+      `「${label}」のゲーム${offer.side === "include" ? "だけに絞り" : "を外し"}ますか？（「${offer.words}」に合うタグがないので、代わりに）`,
+    offerCovered: (label) => `「${label}」のゲームだけに絞りますか？`,
+    offerYes: (offer, label) => (offer.side === "include" ? `「${label}」に絞る` : `「${label}」を外す`),
+    offerNo: "このままでいい",
     listIntro: (count) => `条件に合いそうなゲームを ${count} 本選びました。`,
+    picked: (count) => `特におすすめ（${count} 本）`,
+    allMet: (count) => `すべての条件に合うゲーム（${count} 本）`,
+    someMet: (count) => `一部の条件だけ合うゲーム（${count} 本）`,
+    noneMetAll: "すべての条件に合うゲームは見つかりませんでした。",
     listHit: (rank) => `探していたゲームが ${rank} 番目に入っていました。`,
     stopped: "質問ではこれ以上絞り込めないので、次の候補を見せます。",
     passed: "見送り",
@@ -294,7 +323,8 @@ const ja: Dict = {
     next: "次へ",
     turnOf: (turn, total) => `ターン ${turn} / ${total}`,
     showAll: (count) => `根拠をすべて見る（${count}）`,
-    showMore: (count) => `ほか ${count} 件も見る`,
+    showMore: (count, partial) =>
+      `ほか ${count} 本も見る` + (partial > 0 && partial < count ? `（うち ${partial} 本は一部の条件だけ合うゲーム）` : ""),
     showLess: "閉じる",
     simulatedAnswer: "模擬ユーザの答え",
     why: {
@@ -320,14 +350,15 @@ const ja: Dict = {
       noReviews: "レビューなし",
       reviewCount: (count) => `レビュー ${count} 件`,
       without: (label) => `${label}なし`,
+      missing: (label) => `合わない条件：${label}`,
       more: "もっと見る",
       details: (reviews) => (reviews > 0 ? `レビュー ${reviews} 件・詳細` : "詳細"),
-      writingReason: "おすすめの理由を書いています…",
       like: "これに近いもの",
       sameDeveloper: "同じ開発元で",
       notThis: "これは違う",
       tentative: "仮",
       tentativeTitle: "文章から読み取った仮の条件です。合わないゲームも、近い候補として出ることがあります。",
+      writing: "おすすめの理由を書いています",
     },
   },
 };
@@ -386,8 +417,9 @@ const en: Dict = {
     livePlaceholder: "e.g. a co-op horror game under $15",
     answerPlaceholder: "You can also type an answer (e.g. no, either is fine, yes, and cheap)",
     answerHint: "Or type your answer below",
-    thinkingText: ["Reading your message", "Searching the graph", "Choosing the best fits"],
-    thinkingAnswer: ["Narrowing the list", "Choosing the best fits"],
+    reading: "Reading your message",
+    searching: "Looking for games",
+    noAnswer: "The connection ended early. Please send it again.",
     newChat: "New chat",
     stateEmpty: "None yet",
     stateHelp: "Tell me what you want and the conditions I read gather here.",
@@ -402,7 +434,12 @@ const en: Dict = {
     },
     examples: ["A co-op horror game", "A puzzle game like Portal", "A short game under $5"],
     readNothing: "No condition could be read. Try again with a genre or a game's name.",
-    unmatched: (words) => `Could not link ${words.map((w) => `"${w}"`).join(", ")} to the graph.`,
+    readFailed: "Sorry, I couldn't read that. Your conditions are unchanged.",
+    weighed: (words, picks) =>
+      `There is no tag for ${words.map((w) => `"${w}"`).join(", ")}, so it does not narrow the list, but I had it in mind when choosing the top ${picks}.`,
+    covered: (word, tags) =>
+      `There is no tag for "${word}", so I leave out games with the tags close to it (${tags.join(", ")}).`,
+    unmatched: (words) => `I found no tag for ${words.map((w) => `"${w}"`).join(", ")}, so it is not one of the conditions.`,
     cardSaid: {
       similar: (name) => `Something like ${name}`,
       same_developer: (name) => `By the same developer as ${name}`,
@@ -445,7 +482,16 @@ const en: Dict = {
       if (attribute.kind === "studio") return `Should it be made by ${attribute.label}?`;
       return `Do you want it to be "${attribute.label}"?`;
     },
+    offer: (offer, label) =>
+      `${offer.side === "include" ? "Show only" : "Leave out"} games tagged "${label}"? (There is no tag for "${offer.words}".)`,
+    offerCovered: (label) => `Show only games tagged "${label}"?`,
+    offerYes: (offer, label) => (offer.side === "include" ? `Only "${label}"` : `Leave out "${label}"`),
+    offerNo: "Keep it as it is",
     listIntro: (count) => `Here are ${count} games that may fit.`,
+    picked: (count) => `Top picks (${count})`,
+    allMet: (count) => `Meets every condition (${count})`,
+    someMet: (count) => `Meets only some conditions (${count})`,
+    noneMetAll: "No game meets every condition.",
     listHit: (rank) => `The game you wanted is number ${rank}.`,
     stopped: "Questions can't narrow it down further, so here are the next games.",
     passed: "Passed",
@@ -473,7 +519,8 @@ const en: Dict = {
     next: "Next",
     turnOf: (turn, total) => `Turn ${turn} / ${total}`,
     showAll: (count) => `All evidence (${count})`,
-    showMore: (count) => `Show ${count} more`,
+    showMore: (count, partial) =>
+      `Show ${count} more` + (partial > 0 && partial < count ? ` (${partial} meet only some conditions)` : ""),
     showLess: "Close",
     simulatedAnswer: "Simulated user's answer",
     why: {
@@ -499,14 +546,15 @@ const en: Dict = {
       noReviews: "No reviews",
       reviewCount: (count) => `${count} review${count === 1 ? "" : "s"}`,
       without: (label) => `no ${label}`,
+      missing: (label) => `not met: ${label}`,
       more: "More",
       details: (reviews) => (reviews > 0 ? `${reviews} review${reviews === 1 ? "" : "s"} · details` : "Details"),
-      writingReason: "Writing the reason…",
       like: "More like this",
       sameDeveloper: "Same developer",
       notThis: "Not this",
       tentative: "tentative",
       tentativeTitle: "Read from your text, not confirmed: games without it may be shown as close matches.",
+      writing: "Writing why it fits",
     },
   },
 };

@@ -9,6 +9,8 @@ Two LLM calls at most, and the LLM never writes an ID:
    is returned in `unmatched`, to ask back about.
 
 The result is a TurnUpdate plus `unmatched`. Prices in yen are converted at JPY_PER_USD, the graph being in USD.
+`Parser.parse` is the two halves `extract` and `link_mentions`; the second half also links the new mentions of a
+later message, which chat_context.py reads in the context of the conversation instead of extracting them alone.
 
 v3 (PARSER_V3_PLAN.md) adds rules around the two calls, each for an error v2 made on dev:
 
@@ -19,14 +21,26 @@ v3 (PARSER_V3_PLAN.md) adds rules around the two calls, each for an error v2 mad
 - A tag linked with an embedding similarity under MIN_TAG_SIMILARITY is asked back about instead: the graph has
   no tag for "猫" or "ペンギン", and the nearest one is not what the user meant.
 - Prices written with kanji numerals ("千円") are price words, not something to ask back about.
+
+After v3, a guard for number words (numbers_fit), for an error of a real session: the graph has no "3D" tag, and
+the link LLM took the nearest names, "2D" or "3D Vision", so "3Dゲームが苦手です" excluded 2D games. When a tag
+mention's English rendering carries a number word, the LLM's pick is dropped, and the mention asked back about, if
+the tag's numbers say otherwise: a dimension word ("2D", "2.5D", "3D") goes only to a tag with the same one, and
+when the rendering is nothing else, to the tag of exactly that name; another number ("1990s", "4 players") only to
+a tag without a different number. The guard looks at the final choice only: the link prompt is the same as without
+it, so the other mentions' picks do not change. A mention of only number words joins the tag mention written right
+after it when the two name a tag ("3D" + "Platformer"). Games and studios ("Portal 2") are not concerned.
 """
 
 import hashlib
+import http.client
 import json
 import os
 import re
+import time
+import unicodedata
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -271,6 +285,142 @@ def is_price(text: str) -> bool:
     return bool(PRICE_WORDS.search(text))
 
 
+# ---- number words in tag links ----
+
+WORD = re.compile(r"[a-z0-9]*\d\.\d[a-z0-9]*|[a-z0-9]+")  # "2.5d" is one word; any other mark splits words
+ORDINALS = {"1st": "first", "2nd": "second", "3rd": "third"}  # spelled out in tag names ("Third Person")
+# words a rendering adds around its number words without naming another feature ("3D games", "2D graphics"),
+# compared after _stem
+GENERIC_WORDS = frozenset({"game", "title", "style", "type", "genre", "graphic", "visual", "art", "look", "view",
+                           "perspective", "degree", "a", "an", "the", "of", "and", "or", "with", "in", "on", "for"})
+
+
+def words(name: str) -> list[str]:
+    """The words of an English rendering or a tag name, lowercased (letters other than a-z are dropped), for
+    comparing number words: "1990's" as "1990s", "2.5D" one word, "3-D" and "8-bit" as "3d" and "8bit", "40,000"
+    and "40000" as "40k", a two-digit decade as the 1900s' ("80s" as "1980s"), "1st" to "3rd" spelled out."""
+    text = unicodedata.normalize("NFKC", name).lower().replace("&amp;", "&").replace("’", "'")
+    text = re.sub(r"(?<=\d)'s\b", "s", text)
+    text = re.sub(r"(?<=\d),(?=\d{3}\b)", "", text)
+    text = re.sub(r"(?<=\d)-(?=[a-z]{1,3}\b)", "", text)
+    found = []
+    for word in WORD.findall(text):
+        word = re.sub(r"^(\d+)000$", r"\1k", ORDINALS.get(word, word))
+        found.append("19" + word if re.fullmatch(r"[3-9]0s", word) else word)
+    return found
+
+
+def number_words(name: str) -> frozenset[str]:
+    """The words with a digit: "3d", "2.5d", "4x", "1990s", "40k", "6dof", "360", the "3" of "Match 3", the "hl2"
+    of "Mods (require HL2)"."""
+    return frozenset(w for w in words(name) if re.search(r"\d", w))
+
+
+def _stem(word: str) -> str:
+    """Enough of a stem to match "Platformer" with "platformers" or "platforming", "Fighter" with "fighting"."""
+    if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+        word = word[:-1]
+    for suffix in ("ing", "er"):
+        if word.endswith(suffix) and len(word) > len(suffix) + 2:
+            return word[:-len(suffix)]
+    return word
+
+
+def content_words(name: str) -> frozenset[str]:
+    """The other words, stemmed, but the generic ones ("games", "style", "the")."""
+    stems = (_stem(w) for w in words(name) if not re.search(r"\d", w))
+    return frozenset(s for s in stems if s not in GENERIC_WORDS)
+
+
+DIMENSION = re.compile(r"\d+(?:\.\d+)?d")  # "2d", "2.5d", "3d"
+
+
+def _dimensions(numbers: frozenset[str]) -> frozenset[str]:
+    return frozenset(word for word in numbers if DIMENSION.fullmatch(word))
+
+
+def _numbers(words: frozenset[str]) -> frozenset[str]:
+    """The numbers in number words: the "4" of "4x" and of "4v", the "2.5" of "2.5d", the "2" of "hl2"."""
+    return frozenset(number for word in words for number in re.findall(r"\d+(?:\.\d+)?", word))
+
+
+def numbers_fit(rendering: str, name: str) -> bool:
+    """Whether a tag name (or one of a tag group's names) may stand for a mention's English rendering, as far as
+    number words go. Always, for a rendering without a number word. Otherwise:
+
+    - Dimension words ("2D", "2.5D", "3D", which the link LLM mixed up: "3D" as "2D" or "3D Vision"): the name must
+      carry the same number words, and as other words none when the rendering has none ("3D" fits neither "2D"
+      nor "3D Vision" nor "3D Platformer"); else none ("2D pixel art" fits "2D") or some of the rendering's, with
+      all of them or no others ("3D platformers" fits "3D Platformer"; "3D action" fits no tag).
+    - Other number words: the name must carry no other number ("1980s retro" fits "1980s", not "1990's"; "2 player"
+      does not fit "4 Player Local"). A name without one fits ("8-bit" may be "Retro", "World War 2" "World War
+      II"), and so does another rendering of the same number ("4v", written for "4人", fits "4 Player Local").
+    """
+    numbers = number_words(rendering)
+    if not numbers:
+        return True
+    wanted = content_words(rendering)
+    for one in name.split(" / "):
+        theirs = number_words(one)
+        if _dimensions(theirs) != _dimensions(numbers):
+            continue
+        if not _dimensions(numbers):
+            if not theirs or _numbers(theirs) == _numbers(numbers):
+                return True
+            continue
+        has = content_words(one)
+        if theirs == numbers and (not has or (wanted and has & wanted and (wanted <= has or has <= wanted))):
+            return True
+    return False
+
+
+def tag_fits(mention: Mention, entry: Entry) -> bool:
+    """numbers_fit for a tag mention, on its English rendering (its words when it has none, as in candidates). When
+    the rendering lost the words' own dimension ("3D酔い" as "Motion Sickness"), no tag with a dimension fits."""
+    if mention.kind != "tag":
+        return True
+    rendering = mention.english or mention.text
+    if _dimensions(number_words(mention.text)) and not _dimensions(number_words(rendering)) \
+            and _dimensions(number_words(entry.name)):
+        return False
+    return numbers_fit(rendering, entry.name)
+
+
+JOINER = re.compile(r"[のな・\s-]?")  # what may stand between the two words of one tag ("3Dのプラットフォーマー")
+
+
+def joined(text: str, first: Mention, second: Mention, tags: list[Entry]) -> "Mention | None":
+    """The two mentions as one, if they are tag mentions of the same polarity, the first written just before the
+    second, one of them only number words, and their English renderings together name a tag that fits them."""
+    if first is second or first.kind != "tag" or second.kind != "tag" or first.polarity != second.polarity \
+            or not first.text or not second.text:
+        return None
+    renderings = (first.english or first.text, second.english or second.text)
+    if not any(number_words(r) and not content_words(r) for r in renderings):
+        return None
+    start, after = text.find(first.text), text.find(second.text)
+    end = start + len(first.text)
+    if start < 0 or after < end or not JOINER.fullmatch(text[end:after]):
+        return None
+    english = " ".join(renderings)
+    entry = exact_entry(tags, english)
+    if entry is None or not numbers_fit(english, entry.name):
+        return None
+    return Mention(text=text[start:after + len(second.text)], kind="tag", polarity=first.polarity, english=english)
+
+
+def join_number_words(text: str, mentions: list[Mention], tags: list[Entry]) -> list[Mention]:
+    """Mentions with each pair that joined() makes one replaced by it. The extraction splits "3Dのプラットフォーマー"
+    into "3D" and "Platformer", as the prompt asks of "2Dアクション"; "3D" alone fits no tag, "3D Platformer" is one."""
+    result = list(mentions)
+    for first in mentions:
+        for second in mentions:
+            if first in result and second in result and (one := joined(text, first, second, tags)) is not None:
+                result[result.index(first)] = one
+                result.remove(second)
+    return result
+
+
 class Parser:
     def __init__(self, indexes: dict[str, NameIndex], complete: Complete, embed: Embed) -> None:
         self.indexes = indexes
@@ -342,11 +492,18 @@ class Parser:
             chosen[i] = chosen[i][:MAX_CHOICES]
         return chosen
 
-    def parse(self, text: str) -> Parse:
-        extraction = self.extract(text)
-        mentions = [m for m in {(m.text, m.kind): m for m in extraction.mentions}.values() if not is_price(m.text)]
+    def link_mentions(self, text: str, mentions: list[Mention]) -> dict:
+        """The mentions of `text` (from `extract`, or from chat_context.py's review of a later message) linked to graph
+        IDs: the filters, the candidates, the link call and the rules after it. The second half of `parse`.
+
+        Returns include, exclude (less what include has), anchors, unmatched (the wishes of kind "other", then the
+        mentions nothing was linked to: to ask back about), links (each linkable mention with the IDs it got: text,
+        english, polarity, ids) and others (the wishes of kind "other").
+        """
+        mentions = [m for m in {(m.text, m.kind): m for m in mentions}.values() if not is_price(m.text)]
         # "同じ会社" as a studio or a wish: the words name the relation, not a company (v3)
         mentions = [m for m in mentions if not names_relation_only(m.text) and m.text.strip() not in NOT_CONDITIONS]
+        mentions = join_number_words(text, mentions, self.indexes["tag"].entries)  # "3D" + "Platformer"
         linkable = [m for m in mentions if m.kind != "other"]
         unmatched = [m.text for m in mentions if m.kind == "other"]
         candidates, similarity = self.candidates(linkable)
@@ -358,11 +515,17 @@ class Parser:
             elif mention.kind == "tag" and chosen.get(i) and \
                     similarity[i].get(chosen[i][0].id, 1.0) < MIN_TAG_SIMILARITY:
                 chosen[i] = []  # only a distant tag: ask back instead (v3)
+            # however it was picked, a number word only to a tag that fits it; checked after the link call, which
+            # sees every candidate (a shorter list there changed the LLM's picks for the other mentions)
+            if mention.kind == "tag":
+                chosen[i] = [e for e in chosen.get(i, []) if tag_fits(mention, e)]
         include: list[str] = []
         exclude: list[str] = []
         anchors: list[str] = []
+        links: list[dict] = []
         for i, mention in enumerate(linkable):
             ids = [e.id for e in chosen.get(i, [])]
+            links.append({"text": mention.text, "english": mention.english, "polarity": mention.polarity, "ids": ids})
             if not ids:
                 unmatched.append(mention.text)
             elif mention.kind == "game":
@@ -371,30 +534,66 @@ class Parser:
             else:
                 target = include if mention.polarity == "include" else exclude
                 target.extend(k for k in ids if k not in target)
+        return {"include": include, "exclude": [k for k in exclude if k not in include], "anchors": anchors,
+                "unmatched": unmatched, "links": links, "others": [m.text for m in mentions if m.kind == "other"]}
+
+    def parse(self, text: str) -> Parse:
+        extraction = self.extract(text)
+        linked = self.link_mentions(text, extraction.mentions)
         price = extraction.max_price
         if price == 0 and FREE_TO_PLAY.search(text) and not PRICE_WORDS.search(FREE_TO_PLAY.sub("", text)):
             price = None  # "基本無料" names a kind of game, not a budget
         if price is not None and extraction.currency == "JPY":
             price = round(price / JPY_PER_USD, 2)
-        relation = extraction.relation if anchors else None
-        if anchors and relation in (None, "similar"):  # a relation said in words beats a missing one (v3)
+        relation = extraction.relation if linked["anchors"] else None
+        if linked["anchors"] and relation in (None, "similar"):  # a relation said in words beats a missing one (v3)
             relation = stated_relation(text) or relation
-        return Parse(include=include, exclude=[k for k in exclude if k not in include], anchors=anchors,
-                     relation=relation, max_price=price, unmatched=unmatched)
+        return Parse(include=linked["include"], exclude=linked["exclude"], anchors=linked["anchors"],
+                     relation=relation, max_price=price, unmatched=linked["unmatched"])
 
 
 # ---- the Ollama server ----
 
-def ollama_complete(messages: list[dict], schema: dict, base_url: str = NLU_BASE_URL, model: str = NLU_MODEL) -> dict:
+OLLAMA_TIMINGS = ("prompt_eval_count", "prompt_eval_duration", "eval_count", "eval_duration", "load_duration")
+
+
+def ollama_complete(messages: list[dict], schema: dict, base_url: str = NLU_BASE_URL, model: str = NLU_MODEL,
+                    timeout: float = 600, timings: list | None = None, max_tokens: int | None = None) -> dict:
+    """One chat call with the JSON schema as the output format (temperature 0, seed 0, no thinking): the parsed
+    JSON, or {} when the output is not JSON. `timeout` is the socket's, in seconds. `max_tokens` caps the output (a
+    model now and then goes on for ever inside a string; what it cut off is no JSON). With `timings`, the call's model,
+    seconds and Ollama's own counts and durations (OLLAMA_TIMINGS, in nanoseconds) are appended to it."""
     body = json.dumps({"model": model, "messages": messages, "format": schema, "stream": False, "think": False,
-                       "options": {"temperature": 0, "seed": 0}}).encode()
+                       "options": {"temperature": 0, "seed": 0,
+                                   **({"num_predict": max_tokens} if max_tokens else {})}}).encode()
     request = urllib.request.Request(base_url + "/api/chat", body, {"Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=600) as response:
-        content = json.loads(response.read())["message"]["content"]
+    start = time.perf_counter()
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        raw = json.loads(response.read())
+    content = raw["message"]["content"]
+    if timings is not None:
+        timings.append({"model": model, "seconds": round(time.perf_counter() - start, 3),
+                        **{key: raw.get(key) for key in OLLAMA_TIMINGS}})
     try:
         return json.loads(content)
     except json.JSONDecodeError:
         return {}
+
+
+def ollama_stream(messages: list[dict], schema: dict, base_url: str = NLU_BASE_URL, model: str = NLU_MODEL,
+                  timeout: float = 600, max_tokens: int | None = None) -> Iterator[str]:
+    """The same call as `ollama_complete`, its output in pieces as the model writes it. Closing the iterator ends the
+    call, and the model stops writing."""
+    body = json.dumps({"model": model, "messages": messages, "format": schema, "stream": True, "think": False,
+                       "options": {"temperature": 0, "seed": 0,
+                                   **({"num_predict": max_tokens} if max_tokens else {})}}).encode()
+    request = urllib.request.Request(base_url + "/api/chat", body, {"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            for line in response:
+                yield json.loads(line).get("message", {}).get("content", "")
+    except http.client.HTTPException as error:  # cut off in the middle
+        raise OSError("the model's answer broke off") from error
 
 
 def ollama_embed(texts: list[str], base_url: str = NLU_BASE_URL, model: str = EMBED_MODEL) -> np.ndarray:

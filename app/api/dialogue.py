@@ -1,29 +1,30 @@
-"""The dialogue recommender's turn (POST /dialogue/turn).
+"""The dialogue recommender's turn (POST /dialogue/stream, and POST /dialogue/turn for the whole turn at once).
 
-The browser keeps the state (ChatState, graph IDs only) and sends it back with each turn, so the server holds no
-session; the state is validated as untrusted input. One turn:
+The browser keeps the state (ChatState: graph IDs, the question on screen and the last turns) and sends it back with
+each turn, so the server holds no session; the state is validated as untrusted input. One turn:
 
-1. The user's input becomes state updates. Buttons are firm: an answer to the question, confirming or removing a
-   tentative condition, a card's "something like this" / "same developer" (a new anchor) or "not this" (rejected).
-   Free text is first read against the turn before it (dialogue_reading.ReplyReader): it can answer the question,
-   as a button would, or correct what was understood, which takes the last turn's conditions back unless the text
-   itself overrides them. What is left goes through the parser, and its include keys and relation are tentative.
+1. The user's input becomes state updates. A first message (no recent turns and no question on screen) goes through
+   the parser (chat_nlu.py), and its include keys and relation are tentative. A later typed message is read with the
+   conversation in view (chat_context.py): it may add conditions, answer the question on screen, or take back or
+   turn round a condition it names; when it cannot be read, nothing changes and the question is asked again.
+   Buttons are firm and come after the text: an answer to the question, confirming or removing a tentative
+   condition, a card's "something like this" / "same developer" (a new anchor) or "not this" (rejected).
 2. The retriever returns the list (LIST_SIZE games), which is recorded as shown, then the pool for the next
-   question (POOL_SIZE), as in the evaluation (eval/crs/simulator.py).
-3. When the user avoids something the graph has no tag for but has the opposite of ("3D": 2D), the tags that go
-   with it are avoided (dialogue_cover.py: First-Person, FPS ...), and the question is whether to look for the
-   opposite; otherwise the questioner chooses.
+   question (POOL_SIZE), as in the evaluation (eval/crs/simulator.py). When the text has words that no tag was
+   found for, the question is instead whether to use another tag in their place, if there is one (chat_offer.py):
+   a yes adds the condition, a no changes nothing. When the user avoids such a word and the graph has its opposite
+   ("3D": 2D), the tags that go with the word are avoided at once (dialogue_cover.py: First-Person, FPS ...), and the
+   question is whether to keep to the opposite.
+3. The LLM picks the TOP games to show first from the retriever's first POOL (dialogue_select.py; without a selector
+   the order is the retriever's). The question and the counts come from the retriever's own list, so they are what
+   the evaluations measured whatever the LLM picks.
 4. The response carries the new state and what the screen shows (dialogue_view.py). With an explainer, the LLM
-   writes the acknowledgement and the question's wording; counts and what could not be read are the program's
-   sentences (dialogue_words.py).
-   At the same time the LLM picks the TOP games to show first from the retriever's first POOL
-   (dialogue_select.py, DIALOGUE_SELECT=formula turns it off). The question and the counts come from the
-   retriever's own list, so they are what the evaluations measured whatever the LLM picks.
-5. The LLM writes the top games' reasons from their graph evidence only. That is the longest step, so `stream`
-   gives the turn first, naming the games whose reason is still to come (`explaining`), and the reasons after it.
+   writes the system's reply (what was read, how many games fit, the next question in plain words) from the turn's
+   facts, then the top games' reasons from their graph evidence only (chat_evidence.py).
 
-A "no" to a price band means the budget is not a condition, not "more than that": the evaluations' simulated user
-answers from a target's price and so may mean the latter, a person hardly ever does.
+A turn takes several seconds, most of them in the LLM, so `DialogueEngine.stream` gives it in parts, each as soon as
+it is there: the conditions once the message is read, then the reply and the games, then the next question, then the
+reasons. The next message needs nothing from the reasons, so the user can answer while they are being written.
 
 The retriever is G-tier by default (DIALOGUE_RETRIEVER=tier): tentative conditions rank instead of filter, and
 only the games meeting the most of them come back (B_TIER_PLAN.md; on the test split it beat both G and
@@ -35,40 +36,52 @@ import json
 import os
 import time
 import uuid
-from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable, Generator
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, Field
 
-from .chat_evidence import Explainer, facts
-from .chat_questioner import (
-    POOL_SIZE, PRICE_BANDS, EntropyQuestioner, QuestionCatalog, entropy_table, price_key)
+from .chat_evidence import Explainer, turn_facts
+from .chat_questioner import POOL_SIZE, EntropyQuestioner, QuestionCatalog, entropy_table
 from .chat_state import (
     ATTRIBUTE_KEY,
     APPID,
     MAX_ANCHORS,
     MAX_ATTRIBUTES,
+    MAX_COVERS,
+    MAX_KEPT,
     MAX_SEEN_GAMES,
+    MAX_WISHES,
+    Answer,
     Candidate,
     ChatState,
+    Cover,
+    Offer,
+    RecentAnswer,
+    RecentRead,
+    RecentTurn,
     Relation,
     Retriever,
     TurnUpdate,
+    Wish,
     _clean,
     apply_update,
     attribute_kind,
+    attribute_value,
     record_question,
     record_shown,
 )
-from .dialogue_cover import Coverer
-from .dialogue_reading import AVOIDING, Instead, Reading, ReplyReader
-from .dialogue_select import MAX_WISHES, POOL, Selector, Wish
+from .dialogue_cover import CoveredNames, Coverer, as_said, as_searched
+from .dialogue_select import POOL, Selector
 from .dialogue_view import Names, candidate_view, question_why, state_view
-from .dialogue_words import acknowledgement_facts, compose
 from .models import Lang
+
+if TYPE_CHECKING:  # chat_context.py loads chat_nlu.py (numpy, the prompts): main.py imports it on first use
+    from .chat_context import ContextReading
+    from .chat_offer import Suggestion
+    from .dialogue_reading import Instead, Unread
 
 LIST_SIZE = 10
 RELAX_COUNT_CAP = 100  # "100 or more" is enough to choose what to drop
@@ -76,8 +89,6 @@ MAX_TEXT = 300
 TIER_WEIGHT = 100.0  # eval/crs/run_e1.py TIER_WEIGHT; with soft_tier it only picks the tier, never the order
 RETRIEVER_MODE = os.environ.get("DIALOGUE_RETRIEVER", "tier")
 LOG_ROOT = Path(os.environ.get("DIALOGUE_LOG_ROOT", "data/logs/dialogue"))
-
-Answer = Literal["yes", "no", "no_preference"]
 
 ACTION_WORDS = {
     "ja": {"similar": "「{name}」に似たゲームを求めた", "same_developer": "「{name}」と同じ開発元のゲームを求めた",
@@ -90,6 +101,29 @@ ACTION_WORDS = {
            "clear_anchor": "dropped the base game"},
 }
 
+RELATION_WORDS = {"similar": "「{name}」に似たゲーム", "same_developer": "「{name}」と同じ開発元のゲーム",
+                  "co_played": "「{name}」を遊んだ人がよく遊ぶゲーム"}  # for the selector's Japanese prompt
+
+
+def _update(parsed: TurnUpdate) -> TurnUpdate:
+    """The parser's result (a Parse, which adds `unmatched`) as a plain TurnUpdate."""
+    return TurnUpdate(**parsed.model_dump(include=set(TurnUpdate.model_fields)))
+
+
+def _with_answer(read: RecentRead, answer: "AnswerInput | None") -> RecentRead:
+    """`read` with the effect of a button's answer, which comes after the text: yes puts its key in include (a price
+    band: max_price), no in exclude (min_price), and the key leaves the other side; no preference takes it out."""
+    if answer is None:
+        return read
+    if attribute_kind(answer.key) == "price":
+        if answer.answer == "no_preference":
+            return read
+        price = "max_price" if answer.answer == "yes" else "min_price"
+        return RecentRead(**{**read.model_dump(), price: float(attribute_value(answer.key))})
+    include = [key for key in read.include if key != answer.key] + ([answer.key] if answer.answer == "yes" else [])
+    exclude = [key for key in read.exclude if key != answer.key] + ([answer.key] if answer.answer == "no" else [])
+    return RecentRead(**{**read.model_dump(), "include": include, "exclude": exclude})
+
 
 class AnswerInput(BaseModel):
     key: str
@@ -101,22 +135,10 @@ class CardAction(BaseModel):
     action: Literal["similar", "same_developer", "reject"]
 
 
-class LastTurn(BaseModel):
-    """The turn before, as the browser has it, to read a typed reply against and to take its conditions back."""
-
-    said: str = Field(default="", max_length=MAX_TEXT)
-    question: str | None = None  # the attribute key on screen
-    instead: str | None = Field(default=None, max_length=MAX_TEXT)  # the word that question offered it instead of
-    covered: list[str] = Field(default_factory=list, max_length=MAX_ATTRIBUTES)  # the tags avoided for that word
-    state: ChatState | None = None  # the state before that turn
-
-
 class DialogueRequest(BaseModel):
     dialogue_id: str | None = None  # the browser's id for the conversation; the server makes one if missing
     state: ChatState | None = None
     text: str | None = Field(default=None, max_length=MAX_TEXT)
-    last: LastTurn | None = None
-    wishes: list[Wish] = Field(default_factory=list, max_length=MAX_WISHES)  # as the last response gave them
     answer: AnswerInput | None = None
     confirm: list[str] = Field(default_factory=list)  # tentative keys the user confirmed
     confirm_relation: bool = False  # the user confirmed the anchors' relation read from free text
@@ -128,24 +150,10 @@ class DialogueRequest(BaseModel):
 
 
 Parse = Callable[[str], TurnUpdate]
-RELATION_WORDS = {"similar": "「{name}」に似たゲーム", "same_developer": "「{name}」と同じ開発元のゲーム",
-                  "co_played": "「{name}」を遊んだ人がよく遊ぶゲーム"}  # for the selector's Japanese prompt
-CONDITIONS = ("include", "exclude", "anchors", "relation", "max_price", "min_price", "tentative", "tentative_relation")
-
-
-def answer_update(key: str, answer: Answer, last: LastTurn | None = None) -> TurnUpdate:
-    if answer == "yes":
-        return TurnUpdate(include=[key])
-    if last is not None and last.instead and last.question == key:
-        return TurnUpdate(no_preference=[key])  # who avoids 3D and declines 2D does not avoid 2D as well
-    if attribute_kind(key) == "price":  # the budget is no condition: no other band is worth asking about either
-        return TurnUpdate(no_preference=[key] + [price_key(band) for band in PRICE_BANDS])
-    return TurnUpdate(exclude=[key]) if answer == "no" else TurnUpdate(no_preference=[key])
-
-
-def overrides(update: TurnUpdate, state: ChatState) -> bool:
-    """Whether the update itself turns a condition of the state around."""
-    return bool(set(update.include) & set(state.exclude) or set(update.exclude) & set(state.include))
+# a later message read in context (chat_context.ContextReader.read): (state, question on screen, text, lang)
+Context = Callable[[ChatState, "str | None", str, Lang], "ContextReading"]
+# what to do about the words no tag was found for (chat_offer.Suggester): (state after the text, turn.user, words, lang)
+Suggest = Callable[[ChatState, dict, list[str], Lang], "Suggestion"]
 
 
 class DialogueEngine:
@@ -154,8 +162,9 @@ class DialogueEngine:
     def __init__(self, retriever: Retriever, catalog: QuestionCatalog, names: Names,
                  game_info: Callable[[list[str]], dict[str, dict]], parse: Parse | None,
                  mode: str = RETRIEVER_MODE, log_root: Path | None = LOG_ROOT,
-                 explainer: Explainer | None = None, reader: ReplyReader | None = None,
-                 coverer: Coverer | None = None, selector: Selector | None = None) -> None:
+                 explainer: Explainer | None = None, context: Context | None = None,
+                 suggest: Suggest | None = None, coverer: Coverer | None = None,
+                 selector: Selector | None = None) -> None:
         self.retriever = retriever
         self.catalog = catalog
         self.questioner = EntropyQuestioner(catalog)
@@ -165,148 +174,27 @@ class DialogueEngine:
         self.mode = mode
         self.log_root = log_root
         self.explainer = explainer
-        self.reader = reader
+        self.context = context
+        self.suggest = suggest
         self.coverer = coverer
         self.selector = selector
 
-    def conditions(self, state: ChatState, before: ChatState, lang: Lang) -> list[str]:
-        """The conditions `state` has and `before` has not, in words."""
-        ja = lang == "ja"
-        label = lambda key: self.names.attribute(key, lang)["label"]
-        words = [f"「{label(k)}」が欲しい" if ja else f'"{label(k)}" wanted'
-                 for k in state.include if k not in before.include]
-        words += [f"「{label(k)}」を避けたい" if ja else f'"{label(k)}" avoided'
-                  for k in state.exclude if k not in before.exclude]
-        words += [f"「{self.names.game(a)['name']}」が基準" if ja else f'starting from "{self.names.game(a)["name"]}"'
-                  for a in state.anchors if a not in before.anchors]
-        if state.max_price is not None and state.max_price != before.max_price:
-            words.append(f"予算は ${state.max_price:g} まで" if ja else f"up to ${state.max_price:g}")
-        return words
-
-    def last_conditions(self, state: ChatState, last: LastTurn, lang: Lang) -> list[str]:
-        """What the last turn added, in words; tags avoided for the user's word count as that word."""
-        if not (last.instead and last.covered):
-            return self.conditions(state, last.state or ChatState(), lang)
-        own = state.model_copy(update={"exclude": [key for key in state.exclude if key not in last.covered]})
-        return ([f"「{last.instead}」を避けたい" if lang == "ja" else f'"{last.instead}" avoided']
-                + self.conditions(own, last.state or ChatState(), lang))
-
-    def cover(self, items: list[Instead], update: TurnUpdate, state: ChatState) -> list[tuple[str, list[str]]]:
-        """The tags to avoid for each avoided word without a tag, leaving out what the user wants."""
-        if self.coverer is None:
-            return []
-        wanted = set(state.include) | set(update.include)
-        avoided = set(state.exclude) | set(update.exclude)
-        covered = []
-        for item in items:
-            keys = [key for key in self.coverer.cover(item.word, item.key) if key not in wanted]
-            room = MAX_ATTRIBUTES - len(avoided)
-            new = [key for key in keys if key not in avoided][:max(room, 0)]
-            keys = [key for key in keys if key in avoided or key in new]
-            avoided |= set(new)
-            if keys:
-                covered.append((item.word, keys))
-        return covered
-
-    def wishes(self, request: DialogueRequest, understood: dict) -> list[Wish]:
-        """The user's typed wishes so far, this turn's last; a taken-back one is dropped. A wish counts even when
-        the parser read nothing in it ("something cheap"), but not a bare "that is wrong"."""
-        wishes = list(request.wishes)
-        if understood["undone"] is not None and wishes and request.last and wishes[-1].text in request.last.said:
-            wishes.pop()
-        parsed = understood.get("parsed")
-        if parsed is not None and not understood["repeated"] and (
-                understood["reading"] != "correction" or understood["update"] != TurnUpdate()
-                or understood["unmatched"] or understood["instead"]):
-            avoided = set(getattr(parsed, "avoided", []))
-            english = getattr(parsed, "english", {})
-            wanted = [word for word in understood["unmatched"] if word not in avoided]
-            wishes.append(Wish(text=understood["wish"][:MAX_TEXT], wanted=wanted[:10],
-                               avoided=[word for word in understood["unmatched"] if word in avoided][:10],
-                               english=[english[word] for word in wanted if word in english][:10]))
-        return wishes[-MAX_WISHES:]
-
-    def select(self, candidates: list[Candidate], state: ChatState, wishes: list[Wish], first: bool) -> list[str]:
-        """The selector's picks. `first`: the conditions are only what this one wish said, so it speaks for them."""
-        info = self.game_info([candidate.appid for candidate in candidates])
-        views = [candidate_view(c, state, self.catalog, self.names, info, "ja") for c in candidates]
-        conditions = [] if first else self.conditions(
-            state.model_copy(update={"anchors": []}), ChatState(), "ja") + [
-            RELATION_WORDS[state.relation or "similar"].format(name=self.names.game(a)["name"]) for a in state.anchors]
-        return self.selector.select(views, wishes, conditions)
-
-    def read(self, text: str, last: LastTurn, state: ChatState) -> Reading:
-        """The typed text against the last turn, in Japanese as the parser's prompts are."""
-        if self.reader is None:
-            return Reading()
-        question = None
-        if last.question and ATTRIBUTE_KEY.match(last.question):
-            label = self.names.attribute(last.question, "ja")["label"]
-            kind = attribute_kind(last.question)
-            question = (f"「{last.instead}」の代わりに、「{label}」のゲームを探しますか？" if last.instead
-                        else f"予算は {label} 以下がよいですか？" if kind == "price"
-                        else f"開発元「{label}」のゲームが欲しいですか？" if kind == "studio"
-                        else f"「{label}」のゲームが欲しいですか？")
-        understood = "、".join(self.last_conditions(state, last, "ja"))
-        if last.instead and not last.covered:
-            understood = "、".join(filter(None, [understood, f"「{last.instead}」は条件にできなかった"]))
-        understood = understood or "条件は読み取れなかった"
-        return self.reader.read(text, last.said, understood, question)
-
-    def updates(self, request: DialogueRequest, state: ChatState) -> tuple[ChatState, list[TurnUpdate], dict]:
-        """The state to update (the last turn's conditions taken back on a correction), the request's updates in
-        the order to apply, and what was understood (for the screen). In a request with both, a button comes after
-        the text, so it wins; an answer read from the text comes before the rest of the text."""
+    def button_updates(self, request: DialogueRequest, state: ChatState) -> list[TurnUpdate]:
+        """The request's button updates, which come after its text so that a button wins: the answer to the
+        question, then the tentative keys the user confirmed and the keys the user took off."""
         updates: list[TurnUpdate] = []
-        understood: dict = {"text": None, "unmatched": [], "instead": [], "answer": request.answer, "undone": None,
-                            "reading": None, "covered": [], "repeated": False}
-        text = (request.text or "").strip()
-        if text:
-            if self.parse is None:
-                raise ParserUnavailable()
-            understood["text"] = text
-            wish = text
-            if request.last is not None and request.answer is None:
-                reading = self.read(text, request.last, state)
-                understood["reading"] = reading.kind
-                if reading.kind in ("yes", "no", "any"):
-                    answer: Answer = "no_preference" if reading.kind == "any" else reading.kind
-                    understood["answer"] = AnswerInput(key=request.last.question, answer=answer)
-                    updates.append(answer_update(request.last.question, answer, request.last))
-                    wish = reading.rest
-            if wish:
-                parsed = self.parse(wish)
-                update = TurnUpdate(**parsed.model_dump(include=set(TurnUpdate.model_fields)))
-                understood.update(parsed=parsed, wish=wish, update=update, unmatched=list(getattr(parsed, "unmatched", []) or []),
-                                  instead=list(getattr(parsed, "instead", []) or []))
-                last = request.last
-                kept = [key for key in last.covered if key in state.exclude] if last is not None and last.instead else []
-                again = [item for item in understood["instead"] if last is not None and item.word == last.instead]
-                if understood["reading"] == "correction" and kept and (
-                        again or update == TurnUpdate() and not understood["unmatched"] and AVOIDING.search(text)):
-                    understood["repeated"] = True  # the word was read right and its tags are avoided: nothing to undo
-                    understood["covered"] = [(last.instead, kept)]
-                    understood["unmatched"] = [word for word in understood["unmatched"] if word != last.instead]
-                elif understood["reading"] == "correction" and not overrides(update, state):
-                    earlier = last.state or ChatState()
-                    understood["undone"] = self.last_conditions(state, last, request.lang)
-                    state = ChatState(**{**state.model_dump(),
-                                         **{field: getattr(earlier, field) for field in CONDITIONS}})
-                if not understood["repeated"]:
-                    understood["covered"] = self.cover(understood["instead"], update, state)
-                words = {word for word, _ in understood["covered"]}
-                understood["unmatched"] = [word for word in understood["unmatched"] if word not in words]
-                cover = [key for _, keys in understood["covered"] for key in keys]
-                updates.append(update.model_copy(update={"tentative": True, "exclude": cover + update.exclude}))
         if request.answer is not None and ATTRIBUTE_KEY.match(request.answer.key):
-            updates.append(answer_update(request.answer.key, request.answer.answer, request.last))
+            key, answer = request.answer.key, request.answer.answer
+            updates.append(TurnUpdate(include=[key]) if answer == "yes"
+                           else TurnUpdate(exclude=[key]) if answer == "no"
+                           else TurnUpdate(no_preference=[key]))
         confirm = [key for key in _clean(request.confirm, ATTRIBUTE_KEY, 30) if key in state.tentative]
         if confirm:
             updates.append(TurnUpdate(include=confirm))
         remove = _clean(request.remove, ATTRIBUTE_KEY, 30)
         if remove:
             updates.append(TurnUpdate(no_preference=remove))
-        return state, updates, understood
+        return updates
 
     def apply(self, state: ChatState, request: DialogueRequest, updates: list[TurnUpdate]) -> ChatState:
         turn = state.turn + 1
@@ -353,124 +241,370 @@ class DialogueEngine:
                 found.append((-count, i, {**option, "count": count, "capped": count >= RELAX_COUNT_CAP}))
         return [option for _, _, option in sorted(found)]
 
+    def cover(self, items: "list[Instead]", update: TurnUpdate, state: ChatState) -> "tuple[ChatState, list[Cover], list[Instead]]":
+        """The state with the tags that go with each avoided word also avoided, those covers (new ones, and one said
+        again), and the items they serve. What the user wants or avoids by name is left out."""
+        covers, found, served = list(state.covers), [], []
+        wanted, avoided = set(state.include) | set(update.include), set(state.exclude) | set(update.exclude)
+        for item in items if self.coverer is not None else []:
+            same = self.coverer.cover(item.word, item.key)
+            held = next((c for c in covers if c.keys and (c.word == item.word or set(c.keys) & set(same))), None)
+            if held is not None:
+                found += [held] if held not in found else []
+                served.append(item)
+                continue
+            keys = [key for key in same if key not in wanted | avoided][:max(MAX_ATTRIBUTES - len(avoided), 0)]
+            if keys and len(covers) < MAX_COVERS:
+                covers.append(Cover(id=f"tag:covered_{len(covers)}", word=item.word, keys=keys))
+                found.append(covers[-1])
+                served.append(item)
+                avoided |= set(keys)
+        exclude = state.exclude + [key for c in found for key in c.keys if key not in state.exclude]
+        return state.model_copy(update={"covers": covers, "exclude": exclude}), found, served
+
+    def wishes(self, before: ChatState, text: str, reading: "ContextReading | None", user: dict,
+               unread: "list[Unread]") -> list[Wish]:
+        """The typed wishes, this message's last. A first message counts even when nothing was read in it
+        ("something cheap"); a later one when it changes something or has words without a tag, so that a change of
+        mind stands after what it takes back. One that only answers the question, or says nothing new, does not."""
+        if reading is not None:
+            changes = reading.changes
+            if reading.fallback:
+                return before.wishes
+            said = any(changes["added"].values()) or changes["max_price"] is not None or changes["min_price"] is not None \
+                or any(changes[name] for name in ("removed", "reversed", "dropped_anchors", "cleared"))
+            if not said and not user["unmatched"]:
+                return before.wishes
+        left = [word for word in unread if word.word in user["unmatched"]]
+        wanted = [word for word in left if not word.avoided]
+        wish = Wish(text=text, wanted=[word.word for word in wanted][:10],
+                    avoided=[word.word for word in left if word.avoided][:10],
+                    english=[word.english for word in wanted if word.english][:10])
+        return [*before.wishes, wish][-MAX_WISHES:]
+
+    def select(self, found: list[Candidate], state: ChatState, first: bool) -> list[str]:
+        """The selector's picks. `first`: the conditions are only what this one wish said, so it speaks for them."""
+        if self.selector is None or not found:
+            return []
+        info = self.game_info([candidate.appid for candidate in found])
+        views = [candidate_view(c, state, self.catalog, self.names, info, "ja") for c in found]
+        return self.selector.select(views, state.wishes, [] if first else self.conditions(state))
+
+    def conditions(self, state: ChatState) -> list[str]:
+        """The conditions in words, for the selector's Japanese prompt."""
+        names, said = CoveredNames(self.names, state.covers), as_said(state)
+        words = [f"「{names.attribute(key, 'ja')['label']}」が欲しい" for key in said.include]
+        words += [f"「{names.attribute(key, 'ja')['label']}」を避けたい" for key in said.exclude]
+        words += [RELATION_WORDS[state.relation or "similar"].format(name=names.game(a)["name"]) for a in state.anchors]
+        if state.max_price is not None:
+            words.append(f"予算は ${state.max_price:g} まで")
+        if state.min_price is not None:
+            words.append(f"${state.min_price:g} より高いもの")
+        return words
+
+    def offer(self, state: ChatState, after: ChatState, user: dict, unread: list[str], lang: Lang,
+              suggestion: "Suggestion | None" = None) -> "tuple[Offer | None, list[str], Suggestion | None]":
+        """A condition to offer for the words no tag was found for, the words that stay unread, and what the LLM
+        made of them. Words that ask for nothing new, or for a condition this message set or took back, are not
+        unread. A condition is offered once, and only if games would be left (`after` has the shown ones)."""
+        if self.suggest is None or not unread:
+            return None, unread, None
+        suggestion = suggestion or self.suggest(state, user, unread, lang)
+        settled = {"include": set(state.include), "exclude": set(state.exclude)}
+        handled = {item["key"] for name in ("removed", "reversed", "kept") for item in user[name]}
+        idle, chosen = set(suggestion.idle), None
+        for offer in suggestion.offers:
+            if offer.key in handled or offer.key in settled[offer.side]:
+                idle.add(offer.words)
+            elif chosen is None and offer.key not in state.include + state.exclude + state.asked:
+                tried = apply_update(after, TurnUpdate(**{offer.side: [offer.key]}))
+                chosen = offer if self.retriever.retrieve(tried, 1) else None
+        return chosen, [word for word in unread if word not in idle], suggestion
+
     def turn(self, request: DialogueRequest) -> dict:
-        """The whole turn at once, with the reasons on their games."""
-        events = self.stream(request)
-        response = next(events)
-        for event in events:
-            for view in response["turn"]["candidates"]:
-                view["explanation"] = event["explanations"].get(view["appid"])
-        response["turn"]["explaining"] = []
+        """The whole turn at once: the response of `stream`, with what came after it filled in."""
+        response: dict = {}
+        for event in self.stream(request):
+            if event["event"] == "turn":
+                response = event["response"]
+            elif event["event"] == "ask":
+                response["turn"]["reply"]["ask"] = event["ask"]
+            elif event["event"] == "reason":
+                view = next(view for view in response["turn"]["candidates"] if view["appid"] == event["appid"])
+                view["explanation"] = event["explanation"]
         return response
 
-    def stream(self, request: DialogueRequest) -> Iterator[dict]:
-        """The turn, then {"explanations": {appid: reason}} when there are reasons to write. A browser that leaves
-        in between closes the generator; the turn is logged all the same."""
+    def stream(self, request: DialogueRequest) -> Generator[dict, None, None]:
+        """The turn in parts, each given as soon as it is there:
+
+        - {"event": "read", "state"}: the conditions as the screen shows them, once the message is read
+        - {"event": "turn", "response", "asking", "writing"}: the reply, the games and the next question, with what the
+          LLM is still writing: the question's words (`asking`; the reply's "ask" is None here) and the reasons of the
+          games in `writing` (every explanation is None here)
+        - {"event": "ask", "ask"}: the question's words, or None for the screen's own; only when `asking`
+        - {"event": "reason", "appid", "explanation"}: for each game of `writing` that the LLM gave a reason for
+
+        ParserUnavailable is raised before the first part. The turn is logged when it ends, also when it is closed
+        after the second part (the user went on without waiting for the rest).
+        """
         start = time.perf_counter()
+        sent = request
         dialogue_id = request.dialogue_id or uuid.uuid4().hex
         before = request.state or ChatState()
-        base, updates, understood = self.updates(request, before)
+        if before.offer is not None and request.answer is not None and request.answer.key == before.offer.key:
+            # yes / no to the offer, as an answer about its key (a no does not say that the user avoids it)
+            answer = AnswerInput(key=request.answer.key, answer=before.offer.answer(request.answer.answer))
+            request = request.model_copy(update={"answer": answer})
+        text = (request.text or "").strip()
+        lang = request.lang
+        button = request.answer if request.answer is not None and ATTRIBUTE_KEY.match(request.answer.key) else None
+        # an older screen sends a button with the text it split it from: the button is the answer, and the text does
+        # not answer the same question again
+        pending = before.pending if button is None or button.key != before.pending else None
+        parsed: TurnUpdate | None = None
+        reading: ContextReading | None = None
+        unmatched: list[str] = []
+        instead: list[Instead] = []  # the avoided words of which the graph has only the opposite
+        unread: list[Unread] = []
+        suggestion: Suggestion | None = None
+        covered: list[Cover] = []
+        base, said_before = before, as_said(before)
+        names = CoveredNames(self.names, before.covers)
+        if text and (before.recent or before.pending):  # a later message: read with the conversation in view
+            if self.context is None:
+                raise ParserUnavailable()
+            reading = self.context(said_before, pending, text, lang)
+            base, unmatched = as_searched(reading.state), list(reading.unmatched)
+            for cover in before.covers:  # the user wants the word after all, and there is still no tag for it
+                if cover.id in reading.state.include:
+                    unmatched = list(dict.fromkeys(unmatched + [cover.word]))
+                    reading.read.include = [key for key in reading.read.include if key != cover.id]
+                    reading.changes["reversed"] = [key for key in reading.changes["reversed"] if key != cover.id]
+                    reading.changes["removed"] = list(dict.fromkeys(reading.changes["removed"] + [cover.id]))
+            back = {cover.word for cover, now in zip(before.covers, base.covers) if cover.keys and not now.keys
+                    and cover.id not in reading.state.include}
+            unmatched = [word for word in unmatched if word not in back]  # "3Dが嫌だなんて言ってないよ" took it back
+            instead = [item for item in reading.info.get("instead", []) if item.word in unmatched]
+            unread = reading.info.get("unread", [])
+            updates = self.button_updates(request, before)
+        elif text:  # a first message (or an older client's state): the parser alone
+            if self.parse is None:
+                raise ParserUnavailable()
+            result = self.parse(text)
+            unmatched = list(getattr(result, "unmatched", []) or [])
+            instead, unread = list(getattr(result, "instead", [])), list(getattr(result, "unread", []))
+            parsed = _update(result)
+            updates = [parsed.model_copy(update={"tentative": True})] + self.button_updates(request, before)
+        else:
+            updates = self.button_updates(request, before)
+        user = self.user_view(said_before, text, parsed, reading, button, pending, unmatched, lang, names)
+        if instead and reading is not None and self.suggest is not None:  # "3Dが嫌だなんて言った？" avoids nothing
+            suggestion = self.suggest(base, user, unmatched, lang)
+            instead = [item for item in instead if item.word not in suggestion.idle]
+        if instead:
+            base, covered, instead = self.cover(instead, parsed or TurnUpdate(), base)
+            unmatched = [word for word in unmatched if word not in {item.word for item in instead}]
+            names = CoveredNames(self.names, base.covers)
+            for cover in covered:
+                item = names.attribute(cover.id, lang)
+                if cover.id in {c.id for c in before.covers if c.keys}:
+                    if all(kept["key"] != cover.id for kept in user["kept"]):
+                        user["kept"].append({**item, "side": "exclude"})
+                else:
+                    user["exclude"].append(item)
+            user["unmatched"] = unmatched
         state = self.apply(base, request, updates)
-        found = self.retriever.retrieve(state, POOL if self.selector else LIST_SIZE)
+        # a tag of a cover that a button took off, or that the user now wants, is no longer held
+        state = state.model_copy(update={"covers": [
+            cover.model_copy(update={"keys": [key for key in cover.keys if key in state.exclude]})
+            for cover in state.covers]})
+        yield {"event": "read", "state": state_view(state, self.names, lang)}
+        found = self.retriever.retrieve(state, POOL if self.selector is not None else LIST_SIZE)
         shown = found[:LIST_SIZE]
-        wishes = self.wishes(request, understood)
-        beside = ThreadPoolExecutor(max_workers=1)  # the selector starts as early as it can: it is the slowest part
-        first = before == ChatState() and len(wishes) == 1
-        picking = beside.submit(self.select, found, state, wishes, first) if self.selector and shown else None
-        beside.shutdown(wait=False)
         after = record_shown(state, [candidate.appid for candidate in shown])
         pool: list[Candidate] = self.retriever.retrieve(after, POOL_SIZE) if shown else []
-        taken = set(after.include) | set(after.exclude) | set(after.asked)
-        instead = next((item for item in understood["instead"] if item.key not in taken), None) if shown else None
-        last = request.last
-        if (understood["undone"] == [] or understood["repeated"]) and last is not None and last.instead and last.question \
-                and "update" in understood and understood["update"] == TurnUpdate() and last.question in after.asked:
-            instead = Instead(word=last.instead, key=last.question)  # said again, not answered: offer it again
-        question = instead.key if instead else self.questioner.choose(after, pool) if pool else None
-        entropy = entropy_table(after, pool, self.catalog) if question and not instead else {}
+        offer = None
+        if reading is not None and reading.fallback is not None and pending:
+            question, offer = pending, before.offer  # it could not be read: the question on screen is asked again
+        else:
+            if shown:
+                offer, unmatched, suggestion = self.offer(state, after, user, unmatched, lang, suggestion)
+                user["unmatched"] = unmatched
+                taken = state.include + state.exclude + state.asked
+                opposite = next((item for item in instead if item.key not in taken), None)
+                if opposite is not None:
+                    tried = apply_update(after, TurnUpdate(include=[opposite.key]))
+                    if self.retriever.retrieve(tried, 1):
+                        offer = Offer(key=opposite.key, side="include", words=opposite.word)
+            question = offer.key if offer else self.questioner.choose(after, pool) if pool else None
+        entropy = entropy_table(after, pool, self.catalog) if question and not offer else {}
         if question is not None:
             after = record_question(after, question)
+        after = after.model_copy(update={"pending": question, "offer": offer})
+        if text or button is not None:  # the turns the next message is read with (not those of other buttons)
+            if reading is not None:
+                read = reading.read
+            elif parsed is not None:
+                read = RecentRead(include=parsed.include, exclude=parsed.exclude, anchors=parsed.anchors,
+                                  relation=parsed.relation, max_price=parsed.max_price,
+                                  min_price=parsed.min_price)
+            else:
+                read = RecentRead()
+            answered = RecentAnswer(key=button.key, answer=button.answer) if button is not None \
+                else reading.answered if reading is not None else None
+            new = [cover.id for cover in covered if cover.id not in {c.id for c in before.covers}]
+            read = read.model_copy(update={"exclude": read.exclude + new})
+            entry = RecentTurn(user=text or None, button=answered, read=_with_answer(read, button), asked=question,
+                               offer=offer)
+            after = after.model_copy(update={"recent": (list(before.recent) + [entry])[-MAX_KEPT:]})
+        if request.clear_budget and after.recent:  # no turn of its own: a later message must not bring the limits back
+            last = after.recent[-1]
+            read = last.read.model_copy(update={"dropped": ["max_price", "min_price"]})
+            after = after.model_copy(update={"recent": [*after.recent[:-1], last.model_copy(update={"read": read})]})
         relax = self.relaxations(state) if not shown else []
+        if text:
+            wishes = self.wishes(before, text, reading, user, unread)
+            state, after = (s.model_copy(update={"wishes": wishes}) for s in (state, after))
+        counted = [c.appid for c in shown] + [c.appid for c in pool]
+        picks = self.select(found, state, first=before == ChatState() and bool(text))
+        if picks:
+            by_appid = {candidate.appid: candidate for candidate in found}
+            shown = ([by_appid[appid] for appid in picks] + [c for c in found if c.appid not in picks])[:LIST_SIZE]
+            after = after.model_copy(update={"shown": record_shown(state, [c.appid for c in shown]).shown})
         seconds = time.perf_counter() - start
 
-        lang = request.lang
-        parsed_update: TurnUpdate | None = understood.get("update")
+        info = self.game_info([candidate.appid for candidate in shown])
+        views = [candidate_view(c, state, self.catalog, self.names, info, lang) for c in shown]
         response = {
             "dialogue_id": dialogue_id,
             "retriever": self.mode,
-            "state": None,  # filled in below, with the games: they wait for the selector
-            "wishes": [wish.model_dump() for wish in wishes],
+            "state": after.model_dump(),
             "turn": {
                 "turn": state.turn,
-                "user": {
-                    "text": understood["text"],
-                    "include": [self.names.attribute(k, lang) for k in (parsed_update.include if parsed_update else [])],
-                    "exclude": [self.names.attribute(k, lang) for k in (parsed_update.exclude if parsed_update else [])],
-                    "anchors": [self.names.game(a) for a in (parsed_update.anchors if parsed_update else [])],
-                    "relation": parsed_update.relation if parsed_update else None,
-                    "max_price": parsed_update.max_price if parsed_update else None,
-                    "unmatched": understood["unmatched"],
-                    "answer": ({"question": self.names.attribute(understood["answer"].key, lang),
-                                "answer": understood["answer"].answer} if understood["answer"] else None),
-                    "undone": understood["undone"],
-                    "repeated": understood["repeated"],
-                },
+                "user": user,
                 "state": state_view(state, self.names, lang),
-                "candidates": [],
-                "selected": [],  # the games the LLM put first
+                "candidates": views,
+                "selected": picks,  # the games the LLM put first
+                # the words without a tag that the picks still took into account
+                "weighed": [word for word in user["unmatched"]
+                            if picks and any(word in wish.wanted + wish.avoided for wish in state.wishes)],
+                "covered": [{"word": cover.word, "tags": [self.names.attribute(key, lang) for key in cover.keys]}
+                            for cover in covered],
                 "question": self.names.attribute(question, lang) if question else None,
-                "instead": instead.word if instead else None,
-                "covered": [{"word": word, "tags": [self.names.attribute(key, lang) for key in keys]}
-                            for word, keys in understood["covered"]],
+                "offer": {"side": offer.side, "words": offer.words} if offer else None,
                 "answer": None,
                 "why": question_why(question, pool, entropy, self.catalog, self.names, lang)
-                if question and not instead else None,
+                if question and not offer else None,
                 "hit_rank": None,
                 "relax": [{**option, "attribute": self.names.attribute(option["key"], lang) if option["key"] else None}
                           for option in relax],
                 "reply": None,
             },
         }
-        explain_start = time.perf_counter()
-        actions = self.action_lines(request, lang)
-        written = self.explainer.reply(acknowledgement_facts(response["turn"], actions, lang), lang) \
-            if self.explainer is not None else None
-        picks = picking.result() if picking else []
-        by_appid = {candidate.appid: candidate for candidate in found}
-        counted = [c.appid for c in shown] + [c.appid for c in pool]
-        shown = ([by_appid[appid] for appid in picks] + [c for c in found if c.appid not in picks])[:LIST_SIZE]
-        after = after.model_copy(update={"shown": record_shown(state, [c.appid for c in shown]).shown})
-        info = self.game_info([candidate.appid for candidate in shown])
-        views = [candidate_view(c, state, self.catalog, self.names, info, lang) for c in shown]
-        response["state"] = after.model_dump()
-        response["turn"].update(candidates=views, selected=picks, explaining=[])
         for view in views:
             view["explanation"] = None
+        reply, parts, asking = None, None, False
+        writing: list[str] = []
+        write_start = time.perf_counter()
         if self.explainer is not None:
             fully_met = sum(all(self.catalog.has(appid, key) for key in state.tentative) for appid in counted)
+            told = {**response["turn"], "state": state_view(as_said(state), names, lang)}  # "3D", not the tags for it
             capped = len(pool) >= POOL_SIZE
-            response["turn"]["explaining"] = [v["appid"] for v in views[:self.explainer.top] if facts(v, lang)]
-            response["turn"]["reply"] = compose(
-                written, response["turn"], actions, lang, POOL_SIZE if capped else len(counted),
-                fully_met if state.tentative else None, capped, understood["undone"],
-                instead.word if instead else None, last.instead if last else None, understood["repeated"],
-                considered=bool(picks))
-        reply_seconds = time.perf_counter() - explain_start
-        reply, explaining = response["turn"]["reply"], bool(response["turn"]["explaining"])
+            lines = turn_facts(told, self.action_lines(request, lang), lang,
+                               POOL_SIZE if capped else len(counted), fully_met if state.tentative else None, capped)
+            parts = self.explainer.reply_parts(lines, lang, len(views),
+                                               [item["label"] for item in told["state"]["exclude"]])
+            reply = next(parts, None)
+            asking = reply is not None and question is not None and offer is None  # the screen words an offer itself
+            if not asking:
+                parts.close()  # the model need not write the rest
+            response["turn"]["reply"] = reply
+            writing = [candidate["appid"] for candidate, _ in self.explainer.told(views, lang)]
+        context = None
+        if reading is not None:
+            context = {"path": reading.info.get("path", "review"), "meaning": reading.info.get("meaning"),
+                       "raw": reading.info.get("raw"), "links": reading.info.get("links"),
+                       "confirm": reading.info.get("confirm"), "confirm_failed": reading.info.get("confirm_failed"),
+                       "reread": reading.info.get("reread"), "misread": reading.info.get("misread"),
+                       "objects": reading.info.get("objects"), "sides": reading.info.get("sides"),
+                       "address": reading.info.get("address"), "tone": reading.info.get("tone"),
+                       "agreed": reading.info.get("agreed"), "money": reading.info.get("money"),
+                       "limit": reading.info.get("limit"), "amount": reading.info.get("amount"),
+                       "about": reading.info.get("about"), "earlier": reading.info.get("earlier"),
+                       "decided_by": reading.info.get("decided_by"), "dear": reading.info.get("dear"),
+                       "not_meant": reading.info.get("not_meant"),
+                       "offer_reply": reading.info.get("offer_reply"),
+                       "changes": reading.changes,
+                       "unmatched": reading.unmatched, "fallback": reading.fallback,
+                       "prompt_chars": reading.info.get("prompt_chars"), "calls": reading.info.get("calls", [])}
+        elif text:
+            context = {"path": "first", "unmatched": unmatched}
+        if suggestion is not None:
+            context["offer"] = {**suggestion.info, "offered": offer.model_dump() if offer else None,
+                                "idle": suggestion.idle}
         explanations: dict = {}
-        reasons_seconds = 0.0
         try:
-            yield response
-            if explaining:
-                reasons_start = time.perf_counter()
-                explanations = self.explainer.explain(views, lang)
-                reasons_seconds = time.perf_counter() - reasons_start
+            yield {"event": "turn", "response": response, "asking": asking, "writing": writing}
+            if asking:
+                reply = next(parts, reply)
+                parts.close()
+                yield {"event": "ask", "ask": reply["ask"]}
+            if writing:
+                for appid, explanation in self.explainer.explain_parts(views, lang):
+                    explanations[appid] = explanation
+                    yield {"event": "reason", "appid": appid, "explanation": explanation}
         finally:
-            self.log(dialogue_id, request, before, state, shown, len(pool), question, seconds, relax,
-                     explanations, reply_seconds + reasons_seconds, reply, understood["reading"],
-                     understood["covered"], reply_seconds, picks, [c.appid for c in found])
-        if explaining:
-            yield {"explanations": explanations}
+            self.log(dialogue_id, sent, before, state, shown, len(pool), question, seconds, relax,
+                     explanations, time.perf_counter() - write_start, reply, context, picks, [c.appid for c in found])
+
+    def user_view(self, before: ChatState, text: str, parsed: TurnUpdate | None, reading: "ContextReading | None",
+                  button: "AnswerInput | None", pending: str | None, unmatched: list[str], lang: Lang,
+                  names: Names) -> dict:
+        """The response's turn.user: what the turn read from the text and did with it (app/web/src/types/dialogue.ts
+        UserTurn, and turn_facts for the reply). A first message gives what the parser read. A later one gives in
+        include / exclude / anchors and the prices what it added (new conditions, the keys it turned round, the
+        amounts it stated), its answer to the question in `answer` (typed), and what it took back apart: removed
+        (with the side each was on), reversed (with the side each is on now), dropped_anchors, cleared_budget. `kept`
+        has the conditions it spoke for that were there before (with their side): said again, or defended in a
+        protest; `kept_budget`: the message complained about the budget, which stays as it was. `unanswered` is the question on screen when the message did not answer it, `fallback` whether it
+        could not be read (nothing changed)."""
+        attribute = lambda key: names.attribute(key, lang)  # noqa: E731
+        user = {"text": text or None, "include": [], "exclude": [], "anchors": [], "relation": None, "max_price": None,
+                "min_price": None, "unmatched": unmatched, "removed": [], "kept": [], "reversed": [],
+                "dropped_anchors": [], "cleared_budget": False, "kept_budget": False, "answer": None, "unanswered": None, "fallback": False}
+        if parsed is not None:
+            user.update(include=[attribute(k) for k in parsed.include], exclude=[attribute(k) for k in parsed.exclude],
+                        anchors=[self.names.game(a) for a in parsed.anchors], relation=parsed.relation,
+                        max_price=parsed.max_price, min_price=parsed.min_price)
+        elif reading is not None and reading.fallback is not None:
+            user["fallback"] = True
+        elif reading is not None:
+            changes = reading.changes
+            added, turned = changes["added"], changes["reversed"]
+            on_side = lambda k: {**attribute(k), "side": "include" if k in before.include else "exclude"}  # noqa: E731
+            again = [k for side in ("include", "exclude") for k in added[side] if k in getattr(before, side)]
+            added = {**added, **{side: [k for k in added[side] if k not in again] for side in ("include", "exclude")}}
+            # a key turned round is usually also a new mention (the review restates it on its new side): once
+            include = dict.fromkeys(added["include"] + [k for k in turned if k in before.exclude])
+            exclude = dict.fromkeys(added["exclude"] + [k for k in turned if k in before.include])
+            user.update(
+                include=[attribute(k) for k in include], exclude=[attribute(k) for k in exclude],
+                anchors=[self.names.game(a) for a in added["anchors"]], relation=changes.get("relation"),
+                max_price=changes["max_price"], min_price=changes["min_price"],
+                removed=[on_side(k) for k in changes["removed"]],
+                kept=[on_side(k) for k in dict.fromkeys(changes["kept"] + again)],
+                reversed=[{**attribute(k), "now": "include" if k in before.exclude else "exclude"} for k in turned],
+                dropped_anchors=[self.names.game(a) for a in changes["dropped_anchors"]],
+                cleared_budget=bool(changes["cleared"]), kept_budget=bool(changes.get("kept_budget")),
+                unanswered=attribute(pending) if pending and reading.answered is None else None)
+        if button is not None:
+            user["answer"] = {"question": attribute(button.key), "answer": button.answer, "typed": False}
+        elif reading is not None and reading.answered is not None:
+            user["answer"] = {"question": attribute(reading.answered.key), "answer": reading.answered.answer,
+                              "typed": True}
+        if user["answer"] and before.offer is not None and before.offer.key == user["answer"]["question"]["key"]:
+            user["answer"]["offer"] = True  # it took the offer, or declined it ("no_preference")
+        return user
 
     def action_lines(self, request: DialogueRequest, lang: Lang) -> list[str]:
         """The user's button actions of this request in words, for the reply (the response does not carry them)."""
@@ -488,11 +622,13 @@ class DialogueEngine:
     def log(self, dialogue_id: str, request: DialogueRequest, before: ChatState, state: ChatState,
             shown: list[Candidate], pool_size: int, question: str | None, seconds: float,
             relax: list[dict] | None = None, explanations: dict | None = None,
-            explain_seconds: float = 0.0, reply: dict | None = None, reading: str | None = None,
-            covered: list | None = None, reply_seconds: float = 0.0,
+            explain_seconds: float = 0.0, reply: dict | None = None, context: dict | None = None,
             selected: list[str] | None = None, found: list[str] | None = None) -> None:
         """One JSON line per turn, to see later how often G-tier falls back to a lower tier on real input, and
-        what the LLM wrote as reasons from which facts (for E4)."""
+        what the LLM wrote as reasons from which facts (for E4). `context` is how the text was read (None without
+        text): path "first" (the parser), "review" or "fallback" (chat_context.py), and for those two the review's
+        meaning, its raw output, the links, the changes, the unread words, why it fell back, the prompt's length
+        and each LLM call's timings, enough to replay the reading without the LLM."""
         if self.log_root is None:
             return
         now = datetime.now(timezone.utc)
@@ -512,10 +648,8 @@ class DialogueEngine:
             "seconds": round(seconds, 3),
             "explanations": explanations or {},
             "reply": reply,
-            "reading": reading,
-            "covered": covered or [],
-            "explain_seconds": round(explain_seconds, 3),  # the reply and the reasons
-            "reply_seconds": round(reply_seconds, 3),  # with the selector, which runs beside the reply
+            "explain_seconds": round(explain_seconds, 3),
+            "context": context,
             "selected": selected or [],
             "found": found or [],  # what the selector chose from, in the retriever's order
         }
@@ -529,4 +663,4 @@ class DialogueEngine:
 
 
 class ParserUnavailable(Exception):
-    """Free text came in, but the parser (Ollama) could not be loaded."""
+    """Free text came in, but the parser (Ollama) could not be loaded, or no reader of later messages was given."""

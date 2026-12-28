@@ -164,6 +164,9 @@
 
 .ng {
   composes: check;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--color-danger-bg);
   color: var(--color-danger-text);
 }
 
@@ -177,8 +180,7 @@
 }
 
 /* the reason, in the system's words: the part to read first after the name */
-.reason,
-.reasonWriting {
+.reason {
   margin: 2px 0;
   padding: 7px 11px;
   border-left: 3px solid var(--color-primary);
@@ -187,16 +189,19 @@
   font-size: 13.5px;
   line-height: 1.6;
   color: #e4e0fb;
+  animation: reasonIn 0.35s ease both;
 }
 
+@keyframes reasonIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* as high as a reason of two lines, so that the cards below hardly move when it comes */
 .reasonWriting {
+  composes: reason;
+  min-height: calc(3.2em + 14px);
   color: var(--color-text-muted);
-  animation: writing 1.4s ease-in-out infinite alternate;
-}
-
-@keyframes writing {
-  from { opacity: 0.55; }
-  to   { opacity: 1; }
 }
 
 .chips {
