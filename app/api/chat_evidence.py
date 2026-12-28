@@ -210,6 +210,9 @@ def _true_part(intro: str, shown: int, avoided: list[str], split: bool) -> str:
     return "".join(true).strip()
 
 
+# Without these words (the budget alone, or "変えていない") the reply took the amount of an ironic message for the budget
+KEPT_JA = "この発言は予算の変更ではない（出てきた金額は予算ではない）。"
+KEPT_EN = "This message does not change the budget (an amount in it is not one). "
 TURN_WORDS = {
     "ja": {"said": "ユーザの発言：「{text}」", "read_include": "読み取った欲しい条件：{items}",
            "read_exclude": "読み取った避けたい条件：{items}", "read_anchor": "読み取ったゲーム：{items}（{relation}）",
@@ -221,7 +224,9 @@ TURN_WORDS = {
            "kept_include": "前から欲しい条件で、変えていない：{items}", "kept_exclude": "前から避けたい条件で、変えていない：{items}",
            "reversed_in": "避ける条件から欲しい条件に変えた：{items}", "reversed_out": "欲しい条件から避ける条件に変えた：{items}",
            "dropped_anchor": "基準のゲームから外した：{items}", "cleared_budget": "予算の条件を外した",
-           "changed_budget": "予算の条件を改めた",
+           "changed_budget": "予算の条件を改めた", "kept_budget": KEPT_JA + "前からの予算のまま：${price:g} まで{yen}",
+           "kept_min_budget": KEPT_JA + "前からの予算のまま：${price:g} より上",
+           "kept_no_budget": "この発言は予算の希望ではない（出てきた金額は予算ではない）。予算の条件は前からない",
            "answer": "ユーザの答え：「{label}」→ {answer}", "typed_answer": "ユーザの答え（文章から読んだ）：「{label}」→ {answer}",
            "declined": "ユーザは、いまの条件のままでいいと言った",
            "unanswered": "質問「{label}」への答えは読み取らなかった", "action": "ユーザの操作：{text}",
@@ -246,7 +251,9 @@ TURN_WORDS = {
            "kept_include": "Wanted all along, unchanged: {items}", "kept_exclude": "Avoided all along, unchanged: {items}",
            "reversed_in": "Changed from avoided to wanted: {items}", "reversed_out": "Changed from wanted to avoided: {items}",
            "dropped_anchor": "No longer searching from: {items}", "cleared_budget": "Dropped the budget",
-           "changed_budget": "Changed the budget",
+           "changed_budget": "Changed the budget", "kept_budget": KEPT_EN + "It is still up to ${price:g}{yen}",
+           "kept_min_budget": KEPT_EN + "It is still more than ${price:g}",
+           "kept_no_budget": "This message asks for no budget (an amount in it is not one). There was none before either",
            "answer": 'The user\'s answer: "{label}" -> {answer}',
            "typed_answer": 'The user\'s answer (read from text): "{label}" -> {answer}',
            "declined": "The user said the conditions are fine as they are",
@@ -309,6 +316,10 @@ def turn_facts(turn: dict, actions: list[str], lang: Lang = "ja", total: int | N
         if user.get("cleared_budget"):
             limited = state.get("max_price") is not None or state.get("min_price") is not None
             lines.append(w["changed_budget" if limited else "cleared_budget"])
+        elif user.get("kept_budget"):
+            most, least = state.get("max_price"), state.get("min_price")
+            lines.append(w["kept_budget"].format(price=most, yen=yen(most)) if most is not None else
+                         w["kept_min_budget"].format(price=least) if least is not None else w["kept_no_budget"])
         if user["include"]:
             lines.append(w["read_include"].format(items=labels(user["include"])))
         if user["exclude"]:

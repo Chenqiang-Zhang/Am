@@ -390,6 +390,8 @@ class DialogueEngine:
                        "agreed": reading.info.get("agreed"), "money": reading.info.get("money"),
                        "limit": reading.info.get("limit"), "amount": reading.info.get("amount"),
                        "about": reading.info.get("about"), "earlier": reading.info.get("earlier"),
+                       "decided_by": reading.info.get("decided_by"), "dear": reading.info.get("dear"),
+                       "not_meant": reading.info.get("not_meant"),
                        "offer_reply": reading.info.get("offer_reply"),
                        "changes": reading.changes,
                        "unmatched": reading.unmatched, "fallback": reading.fallback,
@@ -422,12 +424,12 @@ class DialogueEngine:
         amounts it stated), its answer to the question in `answer` (typed), and what it took back apart: removed
         (with the side each was on), reversed (with the side each is on now), dropped_anchors, cleared_budget. `kept`
         has the conditions it spoke for that were there before (with their side): said again, or defended in a
-        protest. `unanswered` is the question on screen when the message did not answer it, `fallback` whether it
+        protest; `kept_budget`: the message complained about the budget, which stays as it was. `unanswered` is the question on screen when the message did not answer it, `fallback` whether it
         could not be read (nothing changed)."""
         attribute = lambda key: self.names.attribute(key, lang)  # noqa: E731
         user = {"text": text or None, "include": [], "exclude": [], "anchors": [], "relation": None, "max_price": None,
                 "min_price": None, "unmatched": unmatched, "removed": [], "kept": [], "reversed": [],
-                "dropped_anchors": [], "cleared_budget": False, "answer": None, "unanswered": None, "fallback": False}
+                "dropped_anchors": [], "cleared_budget": False, "kept_budget": False, "answer": None, "unanswered": None, "fallback": False}
         if parsed is not None:
             user.update(include=[attribute(k) for k in parsed.include], exclude=[attribute(k) for k in parsed.exclude],
                         anchors=[self.names.game(a) for a in parsed.anchors], relation=parsed.relation,
@@ -451,7 +453,7 @@ class DialogueEngine:
                 kept=[on_side(k) for k in dict.fromkeys(changes["kept"] + again)],
                 reversed=[{**attribute(k), "now": "include" if k in before.exclude else "exclude"} for k in turned],
                 dropped_anchors=[self.names.game(a) for a in changes["dropped_anchors"]],
-                cleared_budget=bool(changes["cleared"]),
+                cleared_budget=bool(changes["cleared"]), kept_budget=bool(changes.get("kept_budget")),
                 unanswered=attribute(pending) if pending and reading.answered is None else None)
         if button is not None:
             user["answer"] = {"question": attribute(button.key), "answer": button.answer, "typed": False}

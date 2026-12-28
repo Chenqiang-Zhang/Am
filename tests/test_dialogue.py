@@ -403,9 +403,16 @@ def test_the_response_says_what_a_later_message_took_back_turned_round_and_answe
     assert user["removed"] == [{"key": "tag:horror", "kind": "tag", "label": "Horror", "side": "include"}]
     assert user["reversed"] == [{"key": "tag:action", "kind": "tag", "label": "Action", "now": "include"}]
     assert user["dropped_anchors"] == [{"appid": "4", "name": "Game 4"}]
-    assert user["cleared_budget"] and user["min_price"] == 5.0 and user["max_price"] is None
+    assert user["cleared_budget"] and user["min_price"] == 5.0 and user["max_price"] is None and not user["kept_budget"]
     assert user["unanswered"] == {"key": "studio:valve", "kind": "studio", "label": "Valve"}
     assert user["answer"] is None and not user["fallback"]
+
+    def complained(state, pending, text):
+        return ContextReading(state=state, changes=changes(kept_budget=True))
+
+    user = engine(FakeParser(), tmp_path, FakeContext(complained)).turn(
+        DialogueRequest(state=before, text="..."))["turn"]["user"]
+    assert user["kept_budget"] and not user["cleared_budget"]
 
     def answered(state, pending, text):
         return ContextReading(state=state, answered=RecentAnswer(key=pending, answer="no_preference"),
@@ -430,7 +437,7 @@ def test_the_response_says_what_a_later_message_took_back_turned_round_and_answe
 def test_the_log_says_how_the_text_was_read(tmp_path):
     info = {"path": "review", "meaning": "m", "raw": {"q": "unanswered"}, "links": [], "prompt_chars": 1234,
             "confirm": {"c0": {"wants": "no"}}, "tone": "complains", "agreed": "ok",
-            "earlier": {"15で": {"limit": "at_most"}},
+            "earlier": {"15で": {"limit": "at_most"}}, "decided_by": "system", "not_meant": "system",
             "calls": [{"model": "x", "seconds": 1.0}]}
 
     def reading(state, pending, text):
@@ -447,7 +454,7 @@ def test_the_log_says_how_the_text_was_read(tmp_path):
                                  "confirm": {"c0": {"wants": "no"}}, "confirm_failed": None,
                                  "reread": None, "misread": None, "objects": None, "sides": None, "address": None,
                                  "tone": "complains", "agreed": "ok", "money": None, "limit": None, "amount": None, "about": None,
-                                 "earlier": {"15で": {"limit": "at_most"}},
+                                 "earlier": {"15で": {"limit": "at_most"}}, "decided_by": "system", "dear": None, "not_meant": "system",
                                  "offer_reply": None, "changes": changes(), "unmatched": ["夜中"], "fallback": None, "prompt_chars": 1234,
                                  "calls": [{"model": "x", "seconds": 1.0}]}
     assert log[2]["context"] is None and "correction" not in log[2]

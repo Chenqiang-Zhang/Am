@@ -48,6 +48,13 @@ for stays, one that nobody asked for goes, and the budget is not asked about aga
 MAX_RECENT turns, but where a budget came from is looked for in all MAX_KEPT, back to the turn that last dropped it
 (RecentRead.dropped).
 
+These questions take irony at its word: "勝手に10ドル以下にされてて草" set $10, "高いのでもいいって言ったっけ" lifted the limit. So a
+change of the budget is checked before it counts (ContextReader._not_meant), with one narrow question on the message
+alone: who made the amount it writes the budget (DECIDED_PROMPT), and when dearer games would come in or cheap ones go,
+whether the user would buy dear ones (DEAR_PROMPT). A change that the user does not mean is taken for a complaint, and
+when that settles nothing the budget stays (the reply is told so). Asked what the message does to the budget, or to say
+it plainly first, the model took irony at its word again.
+
 Whether a message takes an offer (chat_offer.py: "only the games with 2D?") is asked on its own, without the
 conversation (OFFER_REPLY_PROMPT). In the review "いいえ" to "leave out the difficult games?" came back as a yes, right
 after a message that disliked difficulty. Asked this way 128 of 130 replies are read right, some of which the prompt
@@ -76,7 +83,10 @@ turns of simulated users. With 14 more (budgets), reading the budget apart took 
 instead of 50 one the wrong way round; of the 146 whose texts were never looked at, 134 instead of 107, and 8 instead
 of 21. With 13 more (complaints about the budget), what the user said before took them from 273 to 278 of 307 (harmful:
 17 to 12). Of 199 such messages written apart from the prompts, 187 instead of 145 left the right budget, and 4 instead
-of 24 a wrong one; of the 93 whose texts were never looked at, 85 instead of 70, and 4 instead of 10.
+of 24 a wrong one; of the 93 whose texts were never looked at, 85 instead of 70, and 4 instead of 10. With 12 more
+(irony about money, and look-alikes that mean what they say), the check took them from 286 to 290 of 319 (harmful: 16
+to 12). Of 175 such messages written apart from the prompts, 146 instead of 125 left the right budget, and 22 instead of
+36 a wrong one; of the 87 whose texts were never looked at, 73 instead of 60, and 12 instead of 19.
 """
 
 from __future__ import annotations
@@ -344,6 +354,25 @@ amount:
 - "other": 払う金額の話ではない"""
 AMOUNTS = {"too_much": "at_most", "at_most": "at_most", "can_pay": "can_pay",
            "too_little": "at_least", "minimum": "at_least", "other": "none"}
+
+# Two checks before the budget changes, on the message alone. The questions above take irony at its word: "勝手に10ドル以下に
+# されてて草" set $10, "高いのでもいいって言ったっけ" and "金持ちに見えるんだ、へえ" lifted the limit. Asked with the conversation in view,
+# or for everything a message does to the budget at once, the model hears a wish in nearly each of them.
+DECIDED_PROMPT = """ゲームを探しているユーザの発言に、金額が出てきます。その金額を予算に決めたのは誰かを答えてください。
+
+decided_by:
+- "self": 本人。その金額まで、またはその金額以上にしてほしい、その金額しか出せないと、自分から言っている
+- "system": 本人ではない。システムがそう決めた、そう思い込んでいる、と本人が驚いたり、呆れたり、文句や冗談を言ったりしている
+- "other": 予算の話ではない"""
+DECIDED_BY = ["self", "system", "other"]
+DEAR_PROMPT = """ゲームを探しているユーザの発言を読んで、その人が高いゲームを買ってもいいと思っているかを答えてください。皮肉や反語（「…に見える？」）は、言葉どおりではなく本心で判断します。
+
+dear:
+- "yes": 高くてもいい、もっと出せる、値段は気にしない
+- "never_said": 高くてもいいなんて言っていない、いつそう言ったのか、と聞き返している
+- "no": 高いのは買いたくない、出せない。高いものを出されて困っている、呆れている
+- "unsaid": どれでもない"""
+DEAR = ["yes", "never_said", "no", "unsaid"]
 MONEY_WORDS = (r"[一二三四五六七八九十百千万]\s*(?:円|ドル)|ワンコイン|無料|タダ|\bfree\b|"
                r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten|twelve|fifteen|twenty|thirty|forty|fifty|sixty|"
                r"seventy|eighty|ninety|hundred)\b.*\b(?:dollars?|bucks?)\b")
@@ -1246,8 +1275,7 @@ class ContextReader:
                                  "decline": BUTTON_TO_ANSWER[offer.answer("no")], "other": "none"}[decided]
                 if decided != "other" and not grounded(review.quote, "", message):
                     review.quote = message
-            answered, budget = self._budget_complaint(pending, turns, items, review, linked, message, info) or \
-                self._budget(pending, history, items, review, message, info)
+            answered, budget = self._on_budget(pending, turns, items, review, linked, message, info)
             review.verdicts.update(budget)
             known, unsaid = {}, set()
             if REREAD:
@@ -1274,6 +1302,8 @@ class ContextReader:
                 changes["answer"] = "none"
             if review.restored is not None:  # not in `changes`: the message does not say this amount
                 after = after.model_copy(update={"max_price": review.restored})
+        changes["kept_budget"] = (review.no_budget_questions or bool(info.get("not_meant"))) and \
+            (after.max_price, after.min_price) == (state.max_price, state.min_price)
         changes["kept"] = [i.value for i in items if i.id in info.get("agrees", []) and i.kind in ("include", "exclude")
                            and i.value in getattr(after, i.kind)]
         read, answered = _what_was_read(state, pending, changes)
@@ -1306,8 +1336,117 @@ class ContextReader:
         return choose(self.complete, "money", MONEY_PROMPT, money_text(history, items, pending, message),
                       [value for value in MONEY if value != "ok" or (pending or "").startswith("price:")], info)
 
+    def _on_budget(self, pending: str | None, turns: list[dict], items: list[Item], review: Review, linked: dict,
+                   message: str, info: dict) -> tuple[str, dict[str, str]]:
+        """What the message does to the budget: what a complaint does (_budget_complaint), or else what _budget makes of
+        it, unless its change is not what the user means (_not_meant). An amount that is no budget is left out, and the
+        rest of the message decides ("うん、それで。友達は60ドルのやつ買ってたけど"). Otherwise it was a complaint after all, and when
+        that settles nothing either, the budget stays as it is."""
+        heard = replace(review, verdicts=dict(review.verdicts))
+        settled = self._budget_complaint(pending, turns, items, review, linked, message, info)
+        if settled:
+            return settled
+
+        def as_heard() -> None:
+            for name in ("answer", "filled", "max_price", "min_price", "currency", "budget_settled"):
+                setattr(review, name, getattr(heard, name))
+
+        history = turns[-MAX_RECENT:]
+        kept = {item.id: "keep" for item in items if item.kind == "max_price"}  # never a lower limit
+        settled = self._budget(pending, history, items, review, message, info)
+        doubt = self._not_meant(pending, history, items, review, settled[1], message, info)
+        if doubt == "aside":
+            info["limit"] = "none"
+            as_heard()
+            review.max_price = review.min_price = None
+            answered, verdicts = self._budget(pending, history, items, review, message, info, stray=True)
+            settled = answered, kept | verdicts
+            doubt = self._not_meant(pending, history, items, review, settled[1], message, info)
+        if not doubt:
+            return settled
+        info["not_meant"] = doubt
+        if doubt == "hides":  # it may be a protest about another condition: _reread finds out ("え、逆なんだけど")
+            review.min_price, review.answer = None, "either"
+            return settled
+        as_heard()
+        settled = self._budget_complaint(pending, turns, items, review, linked, message, info, doubt)
+        if settled:
+            return settled
+        review.max_price = review.min_price = review.currency = None
+        review.budget_settled = review.no_budget_questions = True
+        if not (pending or "").startswith("price:"):
+            return "", kept
+        review.filled, review.answer = review.answer == "none", "either"
+        return "sure", kept
+
+    def _not_meant(self, pending: str | None, history: list[dict], items: list[Item], review: Review,
+                   settled: dict[str, str], message: str, info: dict) -> str:
+        """Why the user does not mean the change that _budget (`review`, `settled`) makes: the amount in the message is
+        one that the system put there ("system") or no budget at all ("aside"; DECIDED_PROMPT), or the change allows
+        dearer games ("dear") or hides the cheap ones ("hides") and the user wants no dear ones (DEAR_PROMPT). "" when
+        nothing speaks against it, when nothing changes, or when the call fails."""
+        held = {item.kind: item.value for item in items if item.kind.endswith("_price")}
+        cap, floor = held.get("max_price"), held.get("min_price")
+        text = re.sub(r"(?<=\d),(?=\d)", "", _plain(message))
+        stated = [amount for amount in (review.max_price, review.min_price) if amount is not None]
+        most, least = (_written_amount(_usd(amount, review.currency), message, len(stated) == 1)
+                       for amount in (review.max_price, review.min_price))
+        asked = float(pending.split(":", 1)[1]) if (pending or "").startswith("price:") else None
+        if asked is not None and not stated:
+            most, least = asked if review.answer == "yes" else None, asked if review.answer == "no" else None
+        if least is not None and info.get("amount") == "minimum":
+            return ""  # "20ドル以上って言ったじゃん！": LIMIT_PROMPT and AMOUNT_PROMPT have both heard it
+        # an amount of money, or the number itself ("15で"), but not that of "うん、3人で遊べるの" to "$10 or less?"
+        written = MONEY_AMOUNT.search(text) or any(float(number) in (*stated, most, least)
+                                                   for number in re.findall(r"\d+(?:\.\d+)?", text))
+        dropped = any(settled.get(item.id, review.verdicts.get(item.id, "keep")) != "keep"
+                      for item in items if item.kind == "max_price")
+        changed = most is not None and most != cap or least is not None and least != floor or \
+            dropped and info.get("tone") != "changes"  # "さっきの5ドルってのやっぱ忘れて" names the limit it takes back
+        if changed and written and info.get("limit") != "none":
+            by = self._decided_by(message, info)
+            if by == "other":
+                return "aside"
+            # "10ドルはちょっと高いかなぁ" to "$10 or less?" is about the system's amount, and an answer; so is "10ドル以下のって
+            # チープなの多いイメージだからパスで", but cheap games are hidden only when the amount is too little to the user
+            if by == "system" and not (
+                    asked is not None and asked in (most, least)
+                    and self._speaks_to(pending, history, items, message, info) in ("question", "both")
+                    and (asked == most or self._said_amount(message, "", info) == "too_little")):
+                return "system"
+        # irony is a wish for dearer games to _budget: "10ドル以下っていうの、もういいや" and "予算の話なんてしてないよ" are none
+        dearer = info.get("money") in ("more", "any")
+        lifts = most > cap if None not in (most, cap) else most is None and dropped and dearer
+        hides = bool(least) and least > (floor or 0)
+        dear = self._dear(message, info) if lifts or hides else ""
+        if lifts and dear == "no":
+            # "さっきの3000円、聞かなかったことにして" is no wish for dear games to this question alone, but a change of mind to two
+            # others; "やっぱり20ドルまで出す。それより高いのは無理" is none either, and asks for that amount
+            means_it = dearer and info.get("tone") == "changes" or \
+                bool(stated) and self._said_amount(message, "", info) == "at_most"
+            return "" if means_it else "dear"
+        if lifts and dear == "never_said":
+            return "dear"
+        # "金持ちに見えるんだ、へえ" to "$10 or less?". A plain "いいえ" is a "no", and so is "10ドル以下のってチープなの多いイメージだからパスで",
+        # which says why it means it
+        doubted = hides and (dear == "never_said" or dear == "no" and (dearer or bool(stated)) and not (
+            written and self._said_amount(message, "", info) == "too_little"))
+        return "hides" if doubted else ""
+
+    def _dear(self, message: str, info: dict) -> str:
+        """Whether the user would buy dear games (DEAR_PROMPT), asked once a turn; "" when the call fails."""
+        if "dear" not in info:
+            choose(self.complete, "dear", DEAR_PROMPT, f"発言: 「{message}」", DEAR, info)
+        return info["dear"] if info["dear"] in DEAR else ""
+
+    def _decided_by(self, message: str, info: dict) -> str:
+        """Who made the amount in the message the budget (DECIDED_PROMPT), asked once a turn; "" when the call fails."""
+        if "decided_by" in info:
+            return info["decided_by"] if info["decided_by"] in DECIDED_BY else ""
+        return choose(self.complete, "decided_by", DECIDED_PROMPT, f"発言: 「{message}」", DECIDED_BY, info)
+
     def _budget_complaint(self, pending: str | None, turns: list[dict], items: list[Item], review: Review,
-                          linked: dict, message: str, info: dict) -> tuple[str, dict[str, str]] | None:
+                          linked: dict, message: str, info: dict, doubt: str = "") -> tuple[str, dict[str, str]] | None:
         """What a complaint about the budget does ("10ドル以下なんて頼んだっけ？", "誰が3000円も出すって言った？"), as _budget gives
         it; None when the message is none, or when what the user said before cannot be told (its turn is no longer
         there, or a call failed). A complaint seldom says which limit it wants, and a rhetorical question reads the wrong
@@ -1315,7 +1454,8 @@ class ContextReader:
         complaint, and one that nobody asked for goes, back to a higher one that was set before it. One that the user
         only agreed to ("はい" to "$10 or less?") goes unless the complaint is about dear games (a lower limit, a no to
         that question: about cheap ones). The complaint does not answer the question on screen, and never hides cheap
-        games; the budget is not asked about again."""
+        games; the budget is not asked about again. With `doubt` (_not_meant) it is known to be a complaint: "金持ちに見えるんだ、へえ"
+        is none to TONE_PROMPT."""
         history = turns[-MAX_RECENT:]
         asked = float(pending.split(":", 1)[1]) if (pending or "").startswith("price:") else None
         held = {item.kind: item for item in items if item.kind.endswith("_price")}
@@ -1329,18 +1469,19 @@ class ContextReader:
             return None
         if asked is not None and not held and review.answer == "yes":
             return None
-        if choose(self.complete, "tone", TONE_PROMPT, money_text(history, items, pending, message), TONES,
-                  info) != "complains":
+        if not doubt and choose(self.complete, "tone", TONE_PROMPT, money_text(history, items, pending, message), TONES,
+                                info) != "complains":
             return None
         about = ["q"] if asked is not None else [item.id for item in held.values()]
         topic, money = self._topic(self._listed(items, pending), message, info), \
             self._money(pending, history, items, message, info)
-        if topic not in about and (money in ("", "other") or asked is not None and topic == "none"):
+        money = "less" if doubt == "dear" else money
+        if not doubt and topic not in about and (money in ("", "other") or asked is not None and topic == "none"):
             return None  # "怖いの無理なんだってば、なんでホラー入れるの", "え、逆なんだけど" to "$10 or less?"
         if asked in given and review.answer == "yes" and money in ("less", "ok"):
             return None  # "だから5ドル以下がいいって言ってるじゃん" to "$5 or less?", with $10 set
         new = [amount for amount in given if amount not in (asked, *(item.value for item in held.values()))]
-        if "max_price" not in held and (new or money in ("less", "ok")):
+        if "max_price" not in held and not (doubt and held) and (new or money in ("less", "ok")):
             return None  # "安いのって何回言わせるの" to "$10 or less?"
         several = len(set(AMOUNT_WORDS.findall(text))) > 1  # "10ドルじゃなくて20ドルまでって言ったじゃん"
         name = given[(new or list(given))[0]] if given and several else ""
@@ -1361,11 +1502,16 @@ class ContextReader:
         if len(one) == 1:  # of the two
             held = {one[0].kind: one[0]}
         floor, cap = held.get("min_price"), held.get("max_price")
+        # "「ものによる」が10ドル以下に化けるの？", also when a vague answer passed for a yes or for a wish for cheap games
+        wrote = {amount for amount, _ in _money_written(re.sub(r"(?<=\d),(?=\d)", "", text))}
+        disowned = cap is not None and doubt != "dear" and wrote == {cap.value} and \
+            self._decided_by(message, info) == "system"
         settled: dict[str, str] = {}
         most = None
         for item in held.values():
             # "値段は気にしないって言ったよね？": the limit may be one that the user has taken back since
-            own = self._own_limit(item, turns, item.value in given and money != "less", money in ("any", "more"), info)
+            denied = item.value in given and money != "less" or disowned and item is cap
+            own = self._own_limit(item, turns, denied, money in ("any", "more"), info)
             if own is None:
                 return None
             settled[item.id] = "keep" if own else "remove"
@@ -1377,7 +1523,7 @@ class ContextReader:
         if cap and settled[cap.id] == "keep":
             # "15ドルまでって言ったじゃん" sets it; "誰が3000円も出すって言った？" does not
             if new and self._said_amount(message, name, info) in ("at_most", "can_pay"):
-                most = new[0]
+                most = self._set_by_complaint(new[0], message, doubt, info)
         elif cap:
             agreed = self._agreed_to(cap, turns, info)
             if agreed is None:
@@ -1385,12 +1531,14 @@ class ContextReader:
             says = self._said_amount(message, name, info) \
                 if new or agreed and money != "less" and MONEY_AMOUNT.search(text) else ""
             # "誰が2000円も出すって言った？", and "10ドルまでって言ったよね？" but not "10ドルまでなんて言ってないよ"
-            dear = says == ("too_much" if new and new[0] > cap.value else "at_most")
-            if agreed and (money == "less" or dear or asked in given):  # the amount on screen, not the one that is set
+            above = bool(new) and new[0] > cap.value
+            dear = says == ("too_much" if above else "at_most") or bool(doubt) and above
+            if agreed and not (disowned and not cap.pressed) and (  # (a button is no vague answer)
+                    money == "less" or dear or asked in given):  # the one on screen, not the set one
                 settled[cap.id] = "keep"
             if new and says == "at_most":  # not "I'd happily pay triple that" (can_pay)
-                most = new[0]
-            elif settled[cap.id] == "remove":
+                most = self._set_by_complaint(new[0], message, doubt, info)
+            if most is None and settled[cap.id] == "remove":
                 review.restored = self._limit_before(cap, turns, info)
                 if least and settled.get(least.id) != "remove" and (review.restored or 0) <= least.value:
                     review.restored = None
@@ -1399,6 +1547,12 @@ class ContextReader:
         if asked is not None:  # its words take nothing else back; read() does not report it as an answer
             review.filled, review.answer = review.answer == "none", "either"
         return "sure" if asked is not None else "", settled
+
+    def _set_by_complaint(self, amount: float, message: str, doubt: str, info: dict) -> float | None:
+        """The amount that a complaint asks for ("15ドルまでって言ったじゃん"), None when it is the system's: "勝手に10ドル以下にされてて草"
+        with $20 or less, "いつから60ドルも出せる人になったの私" with $10 or less. (Not DEAR_PROMPT: "1万円までって言ったじゃん" is a
+        "never_said" to it.)"""
+        return None if doubt or self._decided_by(message, info) in ("system", "other") else amount
 
     def _said_amount(self, message: str, amount: str, info: dict) -> str:
         """What the message says of the amount it writes (`amount`, when it writes several; AMOUNT_PROMPT), asked once a
@@ -1460,7 +1614,8 @@ class ContextReader:
         said = info.setdefault("earlier", {}).setdefault(text, {})
         if "tone" not in said:
             choose(self.complete, "tone", TONE_PROMPT, money_text(turns[:number], [limit], None, text), TONES, said)
-        return said["tone"] == "changes"
+        # nor was "高いのでもいいって言ったっけ" one when it was sent (_not_meant)
+        return said["tone"] == "changes" and self._dear(text, said) != "never_said"
 
     def _own_limit(self, limit: Item, turns: list[dict], denied: bool, back: bool, info: dict) -> bool | None:
         """Whether the user's own words, in an earlier message, ask for the limit: an amount that was read as this one,
@@ -1502,7 +1657,7 @@ class ContextReader:
         return None
 
     def _budget(self, pending: str | None, history: list[dict], items: list[Item], review: Review, message: str,
-                info: dict) -> tuple[str, dict[str, str]]:
+                info: dict, stray: bool = False) -> tuple[str, dict[str, str]]:
         """Puts right what the review made of the budget, which it turns round: a no to "$20 or less?" is a wish for
         dearer games to it, whatever the words. Gives whether this settles the answer to the budget question ("sure",
         "check" when the message can still be a protest about another condition, "" when it does not), and the verdicts
@@ -1516,7 +1671,9 @@ class ContextReader:
         - With a budget set and another question on screen or none, the same question, but the message may be about any
           of the conditions, so it must be about the budget (TOPIC_PROMPT). An upper limit goes only when the review
           changes the budget too, a lower one ("more than $10"), which the user seldom asked for, also when it does not.
-        - A lower limit turns into an upper one only when the user's own words ask for cheap games."""
+        - A lower limit turns into an upper one only when the user's own words ask for cheap games.
+
+        `stray`: the message writes an amount that is no budget (it is not in `review`)."""
         asked = float(pending.split(":", 1)[1]) if (pending or "").startswith("price:") else None
         held = {item.kind: item for item in items if item.kind.endswith("_price")}
         floor, cap = held.get("min_price"), held.get("max_price")
@@ -1538,7 +1695,6 @@ class ContextReader:
             # "10ドルから25ドルの間" to "$10 or less?" was heard as a yes, against its own amounts
             review.filled, review.answer = review.answer == "none", "no" if least >= asked else "yes"
             return "sure", {}
-        stray = False
         if written and given:
             several = len(set(AMOUNT_WORDS.findall(text))) > 1
             name = f"{given[0]:g}{'円' if review.currency == 'JPY' else 'ドル'}" if several else ""

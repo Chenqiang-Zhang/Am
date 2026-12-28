@@ -358,6 +358,18 @@ def test_turn_facts_say_what_a_later_message_took_back_turned_round_and_answered
     # a budget that went, with none in its place
     gone = {**turn, "user": {**user, "min_price": None}, "state": {**turn["state"], "min_price": None}}
     assert "予算の条件を外した" in turn_facts(gone, [], "ja") and "Dropped the budget" in turn_facts(gone, [], "en")
+    # a complaint that left the budget as it was: without this line the reply took its amount for the budget
+    kept = {**TURN["user"], "unmatched": [], "kept_budget": True}
+    ja0, en0 = "この発言は予算の変更ではない（出てきた金額は予算ではない）。", "This message does not change the budget (an amount in it is not one). "
+    for most, least, ja, en in (
+            (10.0, None, ja0 + "前からの予算のまま：$10 まで（約1,500円）", en0 + "It is still up to $10"),
+            (None, 5.0, ja0 + "前からの予算のまま：$5 より上", en0 + "It is still more than $5"),
+            (None, None, "この発言は予算の希望ではない（出てきた金額は予算ではない）。予算の条件は前からない",
+             "This message asks for no budget (an amount in it is not one). There was none before either")):
+        same = {**TURN, "user": kept, "state": {**TURN["state"], "max_price": most, "min_price": least}}
+        assert ja in turn_facts(same, [], "ja") and en in turn_facts(same, [], "en")
+        silent = {**same, "user": {**kept, "kept_budget": False}}
+        assert ja not in turn_facts(silent, [], "ja") and en not in turn_facts(silent, [], "en")
     # no answer read to the question on screen; a message that could not be read
     unanswered = {**TURN["user"], "unmatched": [], "unanswered": tag("tag:multiplayer", "マルチプレイ")}
     assert "質問「マルチプレイ」への答えは読み取らなかった" in turn_facts({**TURN, "user": unanswered}, [], "ja")

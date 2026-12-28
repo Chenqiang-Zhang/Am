@@ -106,6 +106,7 @@ export interface UserTurn {
   reversed?: ReversedAttribute[]; // conditions the message turned from wanted to avoided, or back
   dropped_anchors?: GameRef[]; // reference games dropped as the message said
   cleared_budget?: boolean; // the message dropped the budget
+  kept_budget?: boolean; // the message complained about the budget, which stays as it was
   // the reply to the previous turn's question: its button, or the message read as one (typed)
   answer?: { question: Attribute; answer: Answer | null; typed?: boolean } | null;
   unanswered?: Attribute | null; // a question was pending and the message did not answer it
