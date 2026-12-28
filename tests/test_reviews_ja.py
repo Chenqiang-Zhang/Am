@@ -1,7 +1,7 @@
 import json
 
 from app.api.reviews_ja import ReviewTranslations
-from utils.translate_reviews import batches, key_of, needs_translation, pending, read_answer
+from utils.translate_reviews import batches, key_of, language, needs_translation, pending, read_answer
 
 
 def line(text, ja):
@@ -44,3 +44,9 @@ def test_only_whole_answers_are_kept():
              {"key": "e", "text": "six\nseven\neight", "game": "G"}]
     answer = "<<<0>>>\n一\n二行目\n\n<<<1>>>\n二\n<<<1>>>\nもう一度\n<<<2>>>\n短い\n<<<3>>> [G] 四\n五\n<<<4>>> [G]\n六\n<<<9>>>\n知らない"
     assert read_answer(answer, batch) == {"a": "一\n二行目", "d": "四\n五"}  # also beside its number; not without a line
+
+
+def test_the_language_named_to_a_local_model():
+    assert [language(text)[1] for text in ("This is the best game", "10/10", "Muy buen juego para jugar con amigos",
+                                           "Muito bom, o jogo é para você", "Отличная игра", "추천합니다", "推荐")] == [
+        "en", "en", "es", "pt", "ru", "ko", "zh"]
