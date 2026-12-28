@@ -10,11 +10,14 @@ from utils.graph_reader import GraphReader
 from utils.llm_client import LlmClient
 
 from .chat import chat
-from .chat_evidence import Explainer
 from .chat_queries import GraphRetriever
 from .chat_questioner import load_catalog
+from .chat_state import tag_key
 from .dialogue import TIER_WEIGHT, DialogueEngine, DialogueRequest, ParserUnavailable, RETRIEVER_MODE
+from .dialogue_cover import Coverer
+from .dialogue_reading import CheckedParser, ReplyReader
 from .dialogue_view import Names, game_info
+from .dialogue_words import DialogueWriter
 from .models import (
     ChatRequest,
     ChatResponse,
@@ -38,6 +41,18 @@ def get_llm_client() -> LlmClient:
     return LlmClient("chat")
 
 
+# "checked" reads with qwen3.5:9b, a check of each linked tag and typed replies in context (dialogue_reading.py);
+# "frozen" is the parser as evaluated (chat_nlu.py, NLU_MODEL)
+READER_MODE = os.environ.get("DIALOGUE_READER", "checked")
+READER_MODEL = os.environ.get("DIALOGUE_READER_MODEL", "qwen3.5:9b")
+
+
+def _read_complete(messages: list[dict], schema: dict) -> dict:
+    from .chat_nlu import ollama_complete
+
+    return ollama_complete(messages, schema, model=READER_MODEL)
+
+
 _parser_lock = threading.Lock()
 _parser_box: dict = {}
 
@@ -49,7 +64,8 @@ def _parse(text: str):
     with _parser_lock:
         if "parser" not in _parser_box:
             try:
-                _parser_box["parser"] = load_parser(get_graph_reader())
+                parser = load_parser(get_graph_reader())
+                _parser_box["parser"] = CheckedParser(parser, _read_complete) if READER_MODE != "frozen" else parser
             except (OSError, RuntimeError) as error:  # Ollama is not reachable, or lacks the model
                 raise ParserUnavailable() from error
     try:
@@ -74,10 +90,18 @@ def get_dialogue_engine() -> DialogueEngine:
     reader = get_graph_reader()
     tier = RETRIEVER_MODE == "tier"
     retriever = GraphRetriever(reader, soft_weight=TIER_WEIGHT if tier else None, soft_tier=tier)
-    return DialogueEngine(retriever, load_catalog(reader), Names(reader), lambda appids: game_info(reader, appids),
+    catalog, names = load_catalog(reader), Names(reader)
+    kinds: dict[str, set[str]] = {}
+    for tag_id in names.tag_by_id:
+        kinds.setdefault(tag_key(tag_id), set()).add(tag_id.split(":", 1)[0])
+    features = frozenset(key for key, kind in kinds.items() if kind == {"feature"})
+    checked = READER_MODE != "frozen"
+    return DialogueEngine(retriever, catalog, names, lambda appids: game_info(reader, appids),
                           _parse, mode="tier" if tier else "hard",
-                          explainer=Explainer(_explain_complete) if os.environ.get("DIALOGUE_EXPLAIN", "1") != "0"
-                          else None)
+                          explainer=DialogueWriter(_explain_complete)
+                          if os.environ.get("DIALOGUE_EXPLAIN", "1") != "0" else None,
+                          reader=ReplyReader(_read_complete) if checked else None,
+                          coverer=Coverer(catalog, names.tag, _read_complete, features) if checked else None)
 
 
 @asynccontextmanager

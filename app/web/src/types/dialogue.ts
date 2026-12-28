@@ -96,7 +96,9 @@ export interface UserTurn {
   exclude: Attribute[];
   anchors: GameRef[];
   relation: Relation | null;
-  answer?: { question: Attribute; answer: Answer | null }; // the reply to the previous turn's question
+  answer?: { question: Attribute; answer: Answer | null } | null; // the reply to the previous turn's question
+  undone?: string[] | null; // live dialogues: the user corrected the last turn, and these conditions were taken back
+  repeated?: boolean; // live dialogues: the user only said the last turn's avoided word again
 }
 
 // Why the questioner picked this attribute: it splits the candidate pool most evenly (highest entropy,
@@ -116,14 +118,16 @@ export interface DialogueTurn {
   state: DialogueState; // the state the games were retrieved for
   candidates: DialogueCandidate[];
   question: Attribute | null; // asked after the list; null when the system stopped asking or it hit
+  instead?: string | null; // live dialogues: the user's word the question offers an alternative to ("3D": 2D)
+  covered?: { word: string; tags: Attribute[] }[]; // live dialogues: tags avoided for a word that has no tag of its own
   answer: Answer | null;
   why: QuestionWhy | null;
   hit_rank: number | null;
   relax?: Relaxation[]; // live dialogues, when nothing fits: conditions to drop and the games there would then be
-  reply?: Reply | null; // live dialogues: the system's words, written by the LLM from the turn's facts
+  reply?: Reply | null; // live dialogues: the system's words, the LLM's acknowledgement and the program's counts
 }
 
-// What the system says in a live turn (app/api/chat_evidence.py): before the cards, and the next question.
+// What the system says in a live turn (app/api/dialogue_words.py): before the cards, and the next question.
 export interface Reply {
   intro: string;
   ask: string | null;
@@ -153,6 +157,7 @@ export interface DialogueTurnRequest {
   dialogue_id?: string;
   state?: unknown;
   text?: string;
+  last?: { said: string; question: string | null; instead: string | null; covered: string[]; state: unknown }; // the turn before, to read a typed reply against
   answer?: { key: string; answer: Answer };
   confirm?: string[];
   confirm_relation?: boolean;

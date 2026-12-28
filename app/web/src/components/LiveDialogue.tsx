@@ -15,7 +15,6 @@ import ChatBubble, { ThinkingBubble } from "./ChatBubble";
 import DialogueStatePanel from "./DialogueStatePanel";
 import GameCard from "./GameCard";
 import { cardFromCandidate } from "./cardData";
-import { priceOverrides, readAnswer } from "./freeAnswer";
 import Mascot from "./Mascot";
 import QuestionWhy from "./QuestionWhy";
 import { stateChanges, type StateChange } from "./stateChanges";
@@ -26,7 +25,7 @@ const FIRST_CARDS = 3; // the games with reasons; the rest open on demand, so th
 const EXAMPLE_ICONS = ["👻", "🧩", "💰"];
 const EMPTY_STATE: DialogueState = { include: [], exclude: [], anchors: [], relation: null, max_price: null, min_price: null };
 
-type Input = Omit<DialogueTurnRequest, "lang" | "state" | "dialogue_id">;
+type Input = Omit<DialogueTurnRequest, "lang" | "state" | "dialogue_id" | "last">;
 
 interface LiveTurn {
   said: string; // the user's bubble: what they typed, or what their button means
@@ -51,6 +50,8 @@ export default function LiveDialogue({ devMode, heroEntrance = false, modes }: P
   const d = t.dialogue;
   const [turns, setTurns] = useState<LiveTurn[]>([]);
   const [serverState, setServerState] = useState<unknown>(undefined);
+  // the state before the last turn: the server goes back to it when the user says it was misread
+  const [stateBefore, setStateBefore] = useState<unknown>(undefined);
   const [dialogueId, setDialogueId] = useState<string | undefined>(undefined);
   const [pending, setPending] = useState<Pending | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -98,7 +99,17 @@ export default function LiveDialogue({ devMode, heroEntrance = false, modes }: P
     setPending({ said, steps: body.text ? d.thinkingText : d.thinkingAnswer });
     setError(null);
     try {
-      const res = await dialogueTurn({ ...body, state: serverState, dialogue_id: dialogueId, lang });
+      const last = latest && {
+        said: latest.said,
+        question: latest.turn.question?.key ?? null,
+        instead: latest.turn.instead ?? null,
+        covered: latest.turn.covered?.find((c) => c.word === latest.turn.instead)?.tags.map((tag) => tag.key) ?? [],
+        state: stateBefore ?? null,
+      };
+      const res = await dialogueTurn({ ...body, state: serverState, dialogue_id: dialogueId, last, lang });
+      // after a correction the conditions are those of `stateBefore` again; the misread ones must not come back. The
+      // same word said again is still the last turn's, so a later correction must go back to before it.
+      if (!res.turn.user.undone && !res.turn.user.repeated) setStateBefore(serverState);
       setServerState(res.state);
       setDialogueId(res.dialogue_id);
       setRetriever(res.retriever);
@@ -118,20 +129,13 @@ export default function LiveDialogue({ devMode, heroEntrance = false, modes }: P
     e.preventDefault();
     const text = input.trim();
     if (!text) return;
-    // a typed reply to the question goes as the button's answer, and the words after it as free text
-    const read = question ? readAnswer(text, question.label) : null;
-    if (question && read && question.kind === "price" && priceOverrides(read)) {
-      send({ text: read.rest! }, text, true);
-    } else if (question && read) {
-      send({ answer: { key: question.key, answer: read.answer }, ...(read.rest ? { text: read.rest } : {}) }, text, true);
-    } else {
-      send({ text }, text, true);
-    }
+    send({ text }, text, true); // the server reads whether it answers the question, corrects or adds something
   }
 
   function reset() {
     setTurns([]);
     setServerState(undefined);
+    setStateBefore(undefined);
     setDialogueId(undefined);
     setError(null);
     setInput("");

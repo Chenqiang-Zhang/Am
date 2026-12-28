@@ -88,7 +88,7 @@ def test_engine_puts_reasons_on_the_top_cards_and_logs_them(tmp_path):
                             explainer=Explainer(complete, top=2))
     response = engine.turn(DialogueRequest(state=ChatState(exclude=["tag:horror"]), card={"appid": "3", "action": "reject"}))
     cards = response["turn"]["candidates"]
-    assert response["turn"]["reply"] is None  # the fake LLM wrote no intro
+    assert response["turn"]["reply"] == {"intro": "条件に合うゲームは23件あります。", "ask": None}  # counts are the program's
     assert any("- ユーザの操作：「Game 3」は違うと言った" in call[0][1]["content"] for call in complete.calls)
     assert cards[0]["explanation"]["text"] == "ホラーではありません。"
     assert cards[0]["explanation"]["all_facts"][0]["kind"] == "exclude"
