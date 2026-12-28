@@ -58,6 +58,14 @@ def test_a_wanted_dimension_names_the_other_whatever_the_llm_picks(pick, relatio
     assert parsed.instead == [Instead(word="3D", key="tag:2d", avoided=False)]
 
 
+def test_the_tag_gaming_is_no_candidate(monkeypatch):
+    # "オンラインゲームは嫌" once excluded "Gaming", the games about games
+    monkeypatch.setitem(globals(), "TAGS", [Entry("tag:gaming", "Gaming"), *TAGS[1:]])
+    parser, calls = checked_parser(mention("オンラインゲーム", "Online Gaming"), 0, "same")
+    assert parser.parse("オンラインゲームは嫌").exclude == ["tag:relaxing"]  # the LLM's first pick is the nearest other tag
+    assert not any(": Gaming" in part["content"] for call in calls for part in call)
+
+
 def test_the_opposite_of_another_wanted_word_is_only_dropped():
     parser, _ = checked_parser(mention("忙しい", "Hectic", "include"), 0, "opposite")
     parsed = parser.parse("忙しいゲームがいい")

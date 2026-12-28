@@ -39,6 +39,10 @@ REACTIONS = {"苦手", "大丈夫", "無理", "嫌", "嫌い", "好き", "遊ば
 RELATIONS = ["same", "close", "opposite", "different"]
 
 
+# tags that a word can be linked to only by its "ゲーム": "オンラインゲームは嫌" excluded "Gaming" (games about games)
+NAMES_NOTHING = {"tag:gaming"}
+
+
 class Instead(BaseModel):
     word: str  # what the graph has no tag for
     key: str  # the tag that means the opposite
@@ -85,6 +89,10 @@ class CheckedParser(Parser):
         raw = self.complete([{"role": "system", "content": CHECK_PROMPT}, {"role": "user", "content": text}], schema)
         raw = raw if isinstance(raw, dict) else {}
         return [raw.get(key) if raw.get(key) in RELATIONS else "same" for key in keys]
+
+    def candidates(self, mentions: list[Mention]) -> tuple[list[list[Entry]], list[dict[str, float]]]:
+        found, similarity = super().candidates(mentions)
+        return [[entry for entry in entries if entry.id not in NAMES_NOTHING] for entries in found], similarity
 
     def link(self, text: str, mentions: list[Mention], candidates: list[list[Entry]]) -> dict[int, list[Entry]]:
         self._found.mentions = mentions

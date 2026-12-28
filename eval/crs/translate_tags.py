@@ -24,6 +24,7 @@ KIND_ORDER = ("usertag", "genre", "feature")
 # same as another tag's, or not what a player would write. Reviewed 2026-11-09; listed so they can be audited.
 OVERRIDES = {
     "tag:rpg": "RPG", "tag:online_co_op": "オンライン協力プレイ", "tag:singleplayer": "シングルプレイ",
+    "tag:single_player": "シングルプレイ",
     "tag:platformer": "プラットフォーマー", "tag:fps": "FPS", "tag:shooter": "シューター",
     "tag:2d": "2D", "tag:historical": "歴史もの", "tag:rogue_lite": "ローグライト", "tag:nudity": "ヌード表現",
     "tag:free_to_play": "基本無料", "tag:funny": "笑える", "tag:isometric": "アイソメトリック視点",

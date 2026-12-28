@@ -780,6 +780,42 @@ def new_exclusions(linked: dict, state: ChatState, pending: str | None, message:
             and not set(link["ids"]) & known and grounded(link["text"], link.get("english", ""), message)]
 
 
+# what says of the thing before it that it is fine too: "3Dでもいいよ", "ホラーゲームもありかな", "協力も入れて"; not "ホラーじゃなくて
+# もいい" (the thing itself must stand before it), nor "ホラーでもいいなんて言ってない"
+FINE_TOO = re.compile(
+    r"(ゲーム|系|もの|やつ|の|な)*(で)?も(いい|良い|よい|ok|大丈夫|平気|構わない|かまわない|あり(?!ま|え)|アリ|入れて|いれて|追加(?!しな)|欲しい|ほしい"
+    r"|やりたい|やってみたい|遊びたい|遊べる)(?!.{0,6}(なんて|とは|って(言|い)|わけ|じゃな|では?な))", re.IGNORECASE)
+
+
+def fine_too(words: str, message: str) -> bool:
+    """Whether the message says right after these words of its own (or with their end) that the thing is fine too."""
+    words, message = _plain(words or ""), _plain(message)
+    own = FINE_TOO.search(words)
+    words = words[:own.start()] if own else words
+    return bool(words) and any(FINE_TOO.match(message, found.end()) for found in re.finditer(re.escape(words), message))
+
+
+def lifted(item: Item, message: str) -> bool:
+    """Whether the message says that the excluded thing is fine after all."""
+    return item.kind == "exclude" and any(fine_too(label, message) for label in item.labels)
+
+
+WISHED_TOO = re.compile(r"も(入れて|いれて|追加|欲しい|ほしい|やりたい|やってみたい|遊びたい)")
+
+
+def only_lifted(item: Item, message: str) -> bool:
+    """Whether it says no more than that: "ホラーでもいいよ" is no wish for horror, "ホラーもやってみたい" is one."""
+    return lifted(item, message) and not WISHED_TOO.search(_plain(message))
+
+
+def new_wishes(linked: dict, state: ChatState, pending: str | None, message: str) -> list[str]:
+    """The words of the message that wish for something that is neither a condition yet nor the question on screen."""
+    known = set(state.include + state.exclude + state.anchors) | {pending}
+    return [link["text"] for link in linked.get("links") or []
+            if link["polarity"] == "include" and link["ids"] and link["text"] and not set(link["ids"]) & known
+            and grounded(link["text"], "", message)]
+
+
 STANCES = ["want", "avoid", "none"]
 PRESENT = {"include": "want", "anchor": "want", "exclude": "avoid"}  # what the words of a condition should say
 AGAINST = {"include": "avoid", "anchor": "avoid", "exclude": "want"}
@@ -980,11 +1016,14 @@ def quoted(quote: str, text: str) -> bool:
 
 
 def read_confirm(raw, items: list[Item], message: str, said: list[str], review: Review,
-                 pending: str | None = None, defended: dict[str, list[str]] | None = None) -> dict[str, str]:
+                 pending: str | None = None, defended: dict[str, list[str]] | None = None,
+                 wishes: list[str] | None = None) -> dict[str, str]:
     """What the second look makes of each item: "keep", "reverse" (it turns round) or "remove". Without the user's own
     words for it the item stays: for a dislike, words of any message (`said`: all of them so far) that say more than
     the item's name; for a withdrawal, words of any message too, but when this message answers the question on screen
-    only its words beside the answer ("うーん、パスで" takes nothing else back), unless they name the item. An
+    only its words beside the answer ("うーん、パスで" takes nothing else back), unless they name the item or the
+    answer states a new wish (`wishes`, the words of new_wishes: "やっぱり一人で遊びたい", a no to multiplayer, takes co-op
+    back; not "forget the price, is there something I can play with my wife?", where the wish stands beside it). An
     earlier message shows neither when it speaks for the item (`defended`, by item id: "インディー嫌だなんて言った？"), nor
     when the item was not read from it and it does not name it: after "ホラー嫌いって言ったよね？" the second look gave
     "ホラーは苦手なんだよね" as the words that take adventure back. An exclusion turns into a wish only when the review said so too."""
@@ -999,11 +1038,19 @@ def read_confirm(raw, items: list[Item], message: str, said: list[str], review: 
         about = [text for text in said if item.kind not in PRESENT or text in item.origin or names_item(item.labels, text)]
         return [message] + [text for text in about if text not in (defended or {}).get(item.id, [])]
 
+    # "協力もありにして" adds to the other wishes and takes none back, unless there is only one or the other (2D, 3D)
+    added = [wish for wish in wishes or [] if fine_too(wish, message)]
+
     def withdraws(gone: str, item: Item) -> bool:
+        if added and item.kind == "include" and not names_item(item.labels, message) \
+                and not any(_other_number(item.labels, wish) for wish in added) \
+                and (not quoted(gone, message) or any(_within(wish, gone) or _within(gone, wish) for wish in added)):
+            return False
         if not answered:
             return any(quoted(gone, text) for text in heard(item))
         return quoted(gone, message) and (
-            wished or not (_within(gone, answer) or _within(answer, gone)) or names_item(item.labels, gone))
+            wished or not (_within(gone, answer) or _within(answer, gone)) or names_item(item.labels, gone)
+            or any(_within(wish, answer) and (_within(wish, gone) or _within(gone, wish)) for wish in wishes or []))
 
     found = {}
     for item in items:
@@ -1920,6 +1967,8 @@ class ContextReader:
         sources: dict[str, dict[str, str]] = {}
 
         def side(item: Item) -> str:
+            if item.id not in sides and lifted(item, message):  # the LLM turned "3Dでもいいよ" into "3Dでなくていい"
+                sides[item.id] = "for"
             if item.id not in sides:
                 sides[item.id] = self._side(item.labels[0], message, info)
             return sides[item.id]
@@ -2065,6 +2114,7 @@ class ContextReader:
             wanted = [link for link in wanted if link not in in_doubt or not set(link["ids"]) & set(held)
                       or self._side(link["text"], message, info) != "against"]
             keys = {key for link in wanted if link in in_doubt for key in link["ids"]}
+            keys -= {item.value for item in items if only_lifted(item, message)}
             for item in items:
                 if item.id not in known and item.kind in ("include", "exclude") and item.value in keys:
                     known[item.id] = "keep" if item.kind == "include" else "reverse"
@@ -2109,6 +2159,10 @@ class ContextReader:
         named = {item.id: "remove" for item in changing if names_item(item.labels, message)}
         # a base game the message names is dropped on the review's word
         settled = {item.id: "remove" for item in changing if item.kind == "anchor" and item.id in named}
+        # an exclusion that the message lifts in plain words, and the wish for the other of two that came with it
+        free = [item for item in items if lifted(item, message)]
+        settled.update({item.id: "remove" for item in changing if item in free or item.kind == "include" and any(
+            _other_number(item.labels, label) for other in free for label in other.labels)})
         doubtful = [item for item in changing if item.id not in settled]
         if CONFIRM_EXCLUSIONS:
             doubtful += new_exclusions(linked, state, pending, message)
@@ -2126,7 +2180,7 @@ class ContextReader:
                 return named
             if isinstance(info["confirm"], dict) and info["confirm"]:
                 return settled | read_confirm(info["confirm"], doubtful, message, said, review, pending,
-                                              info.get("defended"))
+                                              info.get("defended"), new_wishes(linked, state, pending, message))
         info["confirm_failed"] = "invalid output"
         return named
 

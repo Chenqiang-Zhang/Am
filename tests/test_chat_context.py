@@ -16,7 +16,7 @@ class FakeNames:
     LABELS = {"tag:2d": ("2D", "2D"), "tag:3d": ("3D", "3D"), "tag:4x": ("4X", "4X"), "tag:horror": ("ホラー", "Horror"),
               "tag:co_op": ("協力プレイ", "Co-op"), "tag:online_co_op": ("オンライン協力", "Online Co-Op"),
               "tag:puzzle": ("パズル", "Puzzle"), "tag:cute": ("かわいい", "Cute"), "tag:racing": ("レース", "Racing"),
-              "studio:valve": ("Valve", "Valve")}
+              "tag:singleplayer": ("シングルプレイ", "Singleplayer"), "studio:valve": ("Valve", "Valve")}
     GAMES = {"400": "Portal", "620": "Portal 2", "105600": "Terraria"}
 
     def attribute(self, key, lang="en"):
@@ -319,6 +319,79 @@ def test_the_words_that_answer_the_question_take_nothing_else_back():
     reading = read(state, "お金は気にしない", pending="price:10", c0="drop", q="either", q_words="",
                    confirm={"c0": looks(withdraw="お金は気にしない")})  # the review gave the answer without its words
     assert reading.changes["vetoed"] == ["c0"] and reading.state.include == ["tag:puzzle"]
+
+
+def test_a_new_wish_takes_back_what_it_rules_out_also_as_the_answer_to_the_question():
+    # "やっぱり一人で遊びたい", asked about multiplayer after co-op: the review takes the whole message as the no
+    message = "やっぱり一人で遊びたい"
+    wish = [link("一人で遊びたい", ["tag:singleplayer"], english="Single-player")]
+    reading = read(TWO_MESSAGES, message, pending="tag:cute", links=wish, c0="drop", q="avoid", q_words=message,
+                   confirm={"c0": looks(withdraw=message)})
+    assert reading.changes["removed"] == ["tag:puzzle"] and reading.state.include == ["tag:singleplayer"]
+    assert reading.state.exclude == ["tag:horror"]
+    # still wanted beside the new wish, or other words of the answer: it stays
+    for confirm in ({"c0": looks(wants="yes")}, {"c0": looks(withdraw="かわいいのは別に")}):
+        reading = read(TWO_MESSAGES, "かわいいのは別に、一人で遊びたい", pending="tag:cute", links=wish, c0="drop",
+                       q="avoid", q_words="かわいいのは別に、一人で遊びたい", confirm=confirm)
+        assert reading.changes["vetoed"] == ["c0"] and "tag:puzzle" in reading.state.include
+    # a wish beside the answer
+    message = "値段は忘れて、一人で遊べるのある？"
+    reading = read(TWO_MESSAGES, message, pending="price:10", links=[link("一人で遊べる", ["tag:singleplayer"])], c0="drop",
+                   q="either", q_words="値段は忘れて", confirm={"c0": looks(withdraw=message)})
+    assert reading.changes["vetoed"] == ["c0"] and reading.state.include == ["tag:puzzle", "tag:singleplayer"]
+    # an exclusion is no wish
+    reading = read(TWO_MESSAGES, "一人は嫌", pending="tag:cute", links=[link("一人", ["tag:singleplayer"], "exclude")],
+                   c0="drop", q="avoid", q_words="一人は嫌", confirm={"c0": looks(withdraw="一人は嫌")})
+    assert reading.changes["vetoed"] == ["c0"]
+
+
+@pytest.mark.parametrize("message, wanted", [("やっぱりホラーでもいいよ", []), ("ホラーもやってみたい", ["tag:horror"])])
+def test_what_is_fine_after_all_is_not_yet_a_wish(message, wanted):
+    state = ChatState(exclude=["tag:horror"], recent=[turn("ホラーは苦手", {"exclude": ["tag:horror"]})])
+
+    def complete(messages, schema):  # every call hears a wish
+        keys = schema["properties"]
+        if "meaning" in keys:
+            return {"meaning": "", "c0": "want", "relation": None, "max_price": None, "min_price": None, "currency": None,
+                    "mentions": [{"text": "ホラー", "kind": "tag", "polarity": "include", "english": "Horror"}]}
+        if "p0" in keys:
+            stance = "avoid" if "苦手" in messages[-1]["content"] else "want"
+            return {"p0": {"words": "ホラー", "stance": stance}}
+        return {"plain": "ホラーがいい", "side": "for"} if "side" in keys else {}
+
+    links = [link("ホラー", ["tag:horror"], english="Horror")]
+    reading = cc.ContextReader(Linker(links, ()), NAMES, complete).read(state, None, message, "ja")
+    assert reading.state.exclude == [] and reading.state.include == wanted
+
+
+@pytest.mark.parametrize("words, message, said", [
+    ("3D", "3Dでもいいよ", True), ("ホラー", "ホラーゲームもありかな", True), ("協力", "協力もありにして", True),
+    ("協力もありにして", "協力もありにして", True), ("協力", "協力プレイ、でもいい話がいい", False),
+    ("ホラー", "ホラーじゃなくてもいいや", False), ("ホラー", "ホラーでもいいなんて言ってない", False),
+    ("ホラー", "ホラーもありません", False), ("ホラー", "ホラーも欲しくない", False), ("ホラー", "ホラーも大丈夫じゃない", False),
+    ("アニメ調", "アニメ調でもそうじゃなくてもいいってこと", False), ("ホラー", "ホラーはもういいや", False), ("", "でもいいよ", False)])
+def test_what_a_message_says_is_fine_too(words, message, said):
+    assert cc.fine_too(words, message) is said
+
+
+def test_a_wish_added_with_mo_takes_no_other_wish_back():
+    also = [link("レース", ["tag:racing"], english="Racing")]
+    for gone in ("パズルっぽいの", "レースもありにして"):  # of the earlier message, and of this one
+        reading = read(TWO_MESSAGES, "レースもありにして", links=also, c0="drop", confirm={"c0": looks(withdraw=gone)})
+        assert reading.state.include == ["tag:puzzle", "tag:racing"] and reading.changes["vetoed"] == ["c0"]
+    message = "パズルはやめて、レースもありにして"  # but one that the message names goes
+    reading = read(TWO_MESSAGES, message, links=also, c0="drop", confirm={"c0": looks(withdraw="パズルはやめて")})
+    assert reading.state.include == ["tag:racing"]
+
+
+def test_an_exclusion_that_is_fine_after_all_goes_without_asking_the_llm():
+    state = ChatState(include=["tag:2d"], exclude=["tag:3d"], recent=[
+        turn("3Dゲームが苦手です", {"exclude": ["tag:3d"]}, asked="tag:2d"), turn("はい", {"include": ["tag:2d"]})])
+    reading = read(state, "3Dでもいいよ", c0="drop", c1="drop", confirm={"c0": looks(), "c1": looks()})
+    assert reading.state.include == [] and reading.state.exclude == []  # nor is it held to 2D any longer
+    assert "confirm" not in reading.info and "sides" not in reading.info
+    reading = read(state, "3Dはやっぱり無理", c1="drop", confirm={"c1": looks()})
+    assert reading.state.exclude == ["tag:3d"]
 
 
 def test_when_the_second_look_fails_only_what_the_message_names_goes():
