@@ -5,7 +5,7 @@
   height: 34px;
   border-radius: 50%;
   background-color: #1b2a3a;
-  background-image: var(--sprite);
+  background-image: var(--face);
   background-repeat: no-repeat;
   background-size: 150% auto;
   background-position: 46% 14%;
@@ -14,13 +14,26 @@
   box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.08);
 }
 
-/* the whole runner, bobbing in place */
+/* a frame of the sheet is 40 x 50 pixels of the art, --s times as large here; the first six are the run */
+.sprite {
+  width: calc(40px * var(--s));
+  height: calc(50px * var(--s));
+  background: var(--sheet) 0 0 / calc(280px * var(--s)) auto no-repeat;
+  image-rendering: pixelated;
+  animation: run 0.6s steps(6, end) infinite;
+}
+
+@keyframes run {
+  to { background-position-x: calc(-240px * var(--s)); }
+}
+
+/* the whole runner, running in place */
 .hero {
   position: relative;
   display: inline-grid;
   place-items: end center;
-  width: 112px;
-  height: 128px;
+  width: 120px;
+  height: 132px;
 }
 
 .halo {
@@ -31,12 +44,11 @@
   filter: blur(4px);
 }
 
-.heroImg {
-  position: relative;
-  width: 96px;
-  height: auto;
-  image-rendering: pixelated;
-  animation: bob 0.9s steps(2, end) infinite;
+.heroRunner {
+  composes: sprite;
+  --s: 3;
+  position: absolute;
+  bottom: -6px;
 }
 
 .shadow {
@@ -48,15 +60,9 @@
   background: rgba(0, 0, 0, 0.45);
 }
 
-/* the run in moves the whole figure; the bob stays on the image (one animation per element: an element that
-   already bobs would keep its bob running over the run in) */
+/* the run in moves the whole figure; the steps stay on the runner */
 .enter {
-  animation: runIn 0.7s steps(7, end) both;
-}
-
-@keyframes bob {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-4px); }
+  animation: runIn 0.8s ease-out both;
 }
 
 @keyframes runIn {
@@ -69,19 +75,17 @@
   position: relative;
   display: inline-block;
   width: 84px;
-  height: 36px;
+  height: 46px;
   overflow: hidden;
   flex: none;
 }
 
 .runner {
+  composes: sprite;
+  --s: 1;
   position: absolute;
-  left: 26px;
-  bottom: 5px;
-  width: 24px;
-  height: auto;
-  image-rendering: pixelated;
-  animation: hop 0.24s steps(2, end) infinite;
+  left: 20px;
+  bottom: 2px;
 }
 
 .ground {
@@ -93,11 +97,6 @@
   background: repeating-linear-gradient(to right, var(--color-primary) 0 8px, var(--color-accent) 8px 12px);
   animation: scroll 0.4s linear infinite;
   width: 200%;
-}
-
-@keyframes hop {
-  0%, 100% { transform: translateY(0) rotate(-2deg); }
-  50% { transform: translateY(-3px) rotate(2deg); }
 }
 
 @keyframes scroll {

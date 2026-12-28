@@ -4,10 +4,10 @@ import HelpModal from "./HelpModal";
 import Mascot from "./Mascot";
 import styles from "./PageHeader.module.css";
 
-export type Tab = "chat" | "dialogue" | "recommend";
+export type Tab = "dialogue" | "recommend";
 
-// The dialogue first: it is the system the research is about. The chat is the earlier LLM-only chat.
-export const TAB_ORDER: Tab[] = ["dialogue", "recommend", "chat"];
+// The dialogue first: it is the system the research is about.
+export const TAB_ORDER: Tab[] = ["dialogue", "recommend"];
 
 export interface PageControls {
   tab: Tab;
@@ -29,16 +29,9 @@ function TabIcon({ tab }: { tab: Tab }) {
       </svg>
     );
   }
-  if (tab === "recommend") {
-    return (
-      <svg {...common}>
-        <path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z" />
-      </svg>
-    );
-  }
   return (
     <svg {...common}>
-      <path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z" />
+      <path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z" />
     </svg>
   );
 }
@@ -47,7 +40,7 @@ function TabIcon({ tab }: { tab: Tab }) {
 export default function PageHeader({ tab, onTabChange, devMode, onDevModeChange }: PageControls) {
   const { t, lang, setLang } = useI18n();
   const [helpOpen, setHelpOpen] = useState(false);
-  const label: Record<Tab, string> = { dialogue: t.tabDialogue, recommend: t.tabRecommend, chat: t.tabChat };
+  const label: Record<Tab, string> = { dialogue: t.tabDialogue, recommend: t.tabRecommend };
 
   return (
     <header className={styles.header}>

@@ -1,5 +1,5 @@
-import { useEffect, useState, type CSSProperties } from "react";
-import pixelRunner from "../assets/pixel-runner-v2.png";
+import { useEffect, useState } from "react";
+import RunnerStage from "./RunnerStage";
 import styles from "./SplashScreen.module.css";
 
 interface Props {
@@ -7,7 +7,10 @@ interface Props {
   onStart?: () => void;
   minDurationMs?: number;
 }
-export default function SplashScreen({ onDone, onStart, minDurationMs = 1750 }: Props) {
+
+// The title screen: the runner collects its five items while it "loads", then the menu starts the app. A click or Enter
+// skips the run.
+export default function SplashScreen({ onDone, onStart, minDurationMs = 4200 }: Props) {
   const [showMenu, setShowMenu] = useState(false);
   const [fadingOut, setFadingOut] = useState(false);
 
@@ -31,25 +34,22 @@ export default function SplashScreen({ onDone, onStart, minDurationMs = 1750 }: 
   }
 
   useEffect(() => {
-    if (!showMenu || fadingOut) return;
+    if (fadingOut) return;
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Enter" || event.key === " ") {
+      if ((event.key === "Enter" || event.key === " ") && !event.repeat) {
         event.preventDefault();
-        startGame();
+        if (showMenu) startGame();
+        else setShowMenu(true);
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [showMenu, fadingOut]);
 
-  const durationStyle = {
-    "--splash-duration": `${minDurationMs}ms`,
-  } as CSSProperties;
-
   return (
     <div
       className={`${styles.overlay} ${fadingOut ? styles.fadeOut : ""}`}
-      style={durationStyle}
+      onClick={() => setShowMenu(true)}
       role="dialog"
       aria-label="Game Concierge title screen"
     >
@@ -64,37 +64,30 @@ export default function SplashScreen({ onDone, onStart, minDurationMs = 1750 }: 
       </div>
 
       <div className={styles.scene}>
-        <div className={styles.speedLines}><i /><i /><i /><i /></div>
-        <div className={styles.runnerTravel}>
-          <img className={styles.runner} src={pixelRunner} alt="" />
-        </div>
-        <div className={styles.ground} />
+        <RunnerStage phase={fadingOut ? "exit" : showMenu ? "menu" : "run"} courseMs={minDurationMs - 200} />
       </div>
 
-      {!showMenu ? (
-        <div className={styles.loading}>
+      <div className={styles.foot}>
+        {!showMenu ? (
           <div className={styles.loadingRow}>
             <span>NOW LOADING</span>
             <span className={styles.dots}>...</span>
           </div>
-          <div className={styles.barTrack}>
-            <div className={styles.barFill} />
+        ) : (
+          <div className={styles.menu}>
+            <button
+              type="button"
+              className={styles.menuItem}
+              onClick={startGame}
+              autoFocus
+            >
+              <span className={styles.cursor} aria-hidden="true">▶</span>
+              はじめる
+            </button>
+            <p className={styles.menuHint}>クリック または Enter で すすむ</p>
           </div>
-        </div>
-      ) : (
-        <div className={styles.menu}>
-          <button
-            type="button"
-            className={styles.menuItem}
-            onClick={startGame}
-            autoFocus
-          >
-            <span className={styles.cursor} aria-hidden="true">▶</span>
-            はじめる
-          </button>
-          <p className={styles.menuHint}>クリック または Enter で すすむ</p>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }

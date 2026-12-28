@@ -739,7 +739,7 @@
 /* ---- narrower screens: the conditions fold into a bar above the conversation ---- */
 @media (max-width: 900px) {
   .layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--space-3);
   }
 

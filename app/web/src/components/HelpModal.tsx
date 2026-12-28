@@ -7,60 +7,97 @@ interface Props {
   onClose: () => void;
 }
 
-const STEPS_JA = [
+interface Step {
+  icon: string;
+  title: string;
+  body: string;
+  examples?: string[]; // things to type, as they are
+}
+
+const STEPS_JA: Step[] = [
   {
     icon: "💬",
     title: "遊びたいゲームを文章で伝える",
-    body: "「対話」タブで、「協力プレイできるホラーで、2000円以下」「Portalみたいなパズル」のように話しかけてください。ゲームどうしのつながり（グラフ）から候補を探し、理由つきで見せます。",
+    body: "ジャンル、遊び方、予算、好きなゲームなどを、思いつくまま書いてください。合いそうなゲームを理由つきで見せます。",
+    examples: ["協力プレイできるホラーで、2000円以下", "Portalみたいなパズル", "10ドルから30ドルのRPG"],
   },
   {
     icon: "❓",
     title: "質問に答えて絞り込む",
-    body: "システムが、候補をほぼ半分に分ける質問をします。「はい／いいえ／どちらでもいい」のボタンのほか、「いらない」「どっちでもいい」のように文章でも答えられます。",
+    body: "候補を絞るための質問が出ます。ボタンでも、文章でも答えられます。質問に答えず、別の希望を書いてもかまいません。",
+    examples: ["はい", "どっちでもいい", "いらない。あと10ドル以下で"],
   },
   {
-    icon: "🧭",
-    title: "条件を確かめる",
-    body: "文章から読み取った条件は「仮」（点線）です。「いまの条件」の ✓ で確定、✕ で外せます。カードの「これに近いもの」「同じ開発元で」「これは違う」でも伝えられます。",
+    icon: "🔄",
+    title: "途中で気が変わっても大丈夫",
+    body: "前に言ったことは、いつでも言い直せます。条件が入れかわり、選び直します。",
+    examples: ["やっぱり一人で遊びたい", "3Dでもいいよ", "グロいのは避けたい", "最初からやり直したい"],
   },
   {
-    icon: "★",
-    title: "ほかのタブ",
-    body: "「おすすめ」は、選んだプレイヤーの履歴から、まだ遊んでいないゲームを一覧にします。「チャット」は、LLM だけで答える以前の版です（比較用）。",
+    icon: "📋",
+    title: "「いまの条件」を確かめる",
+    body: "読み取った条件は「いまの条件」に並びます。点線の「仮」は文章から読み取ったものです。合っていれば ✓、違っていれば ✕ を押してください。予算や基準のゲームも ✕ で外せます。",
+  },
+  {
+    icon: "🎮",
+    title: "カードのボタンで伝える",
+    body: "「これに近いもの」「同じ開発元で」を押すと、そのゲームを基準に探し直します。「これは違う」を押したゲームは、もう出しません。「詳細」では、ゲームの詳しい情報やレビューを見られます。",
+  },
+  {
+    icon: "⭐",
+    title: "「おすすめ」タブ",
+    body: "会話をせずに、選んだプレイヤーの履歴から、まだ遊んでいないゲームを一覧にします。",
   },
 ];
 
-const STEPS_EN = [
+const STEPS_EN: Step[] = [
   {
     icon: "💬",
     title: "Say what you want to play",
-    body: 'In the Dialogue tab, type something like "a co-op horror game under $15" or "a puzzle game like Portal". Candidates come from the links between games (a graph), with reasons.',
+    body: "Write whatever comes to mind: a genre, a way to play, a budget, a game you liked. You get games that may fit, with reasons.",
+    examples: ["A co-op horror game under $15", "A puzzle game like Portal", "An RPG from $10 to $30"],
   },
   {
     icon: "❓",
     title: "Answer questions to narrow down",
-    body: 'The system asks a question that splits the candidates about in half. Use the Yes / No / Either buttons, or type an answer such as "no" or "either is fine".',
+    body: "Each question narrows the list. Use the buttons or type your answer. You can also ignore the question and ask for something else.",
+    examples: ["Yes", "Either is fine", "No"],
   },
   {
-    icon: "🧭",
-    title: "Check the conditions",
-    body: 'Conditions read from your text are tentative (dashed). In "Current conditions", ✓ confirms one and ✕ drops it. The buttons on a card ("More like this", "Same developer", "Not this") work too.',
+    icon: "🔄",
+    title: "Change your mind at any time",
+    body: "You can take back what you said earlier. The conditions change and the games are chosen again.",
+    examples: ["Actually, I want to play alone", "3D is fine too", "Nothing gory", "Start over"],
   },
   {
-    icon: "★",
-    title: "The other tabs",
-    body: "Recommended lists games the chosen player has not played yet. Chat is the earlier version that answers with an LLM only (for comparison).",
+    icon: "📋",
+    title: 'Check "Current conditions"',
+    body: "The conditions I read are listed there. Dashed ones are tentative: they come from your text. Press ✓ if right, ✕ if wrong. ✕ also drops the budget or the reference game.",
+  },
+  {
+    icon: "🎮",
+    title: "Use the buttons on a card",
+    body: '"More like this" and "Same developer" search again from that game. A game marked "Not this" does not come back. The details show more about the game and its reviews.',
+  },
+  {
+    icon: "⭐",
+    title: "The Recommended tab",
+    body: "Without a conversation: games the chosen player has not played yet, based on their history.",
   },
 ];
 
 const TIPS_JA = [
-  "1回の返事には、文章の読み取りと理由の作成で数秒かかります",
-  "レビューは、取り込み済みのものだけが表示されます",
+  "返事には数秒かかります。ゲームが先に出て、理由はあとから表示されます。",
+  "条件に使えなかった言葉があるときは、返事の中でお知らせします。",
+  "価格はドルです。円で書いた予算は、1ドル150円として計算します。",
+  "ページを読み込み直すか、タブを切り替えると、会話は消えます。",
 ];
 
 const TIPS_EN = [
-  "Each reply takes a few seconds: the system reads your text and writes the reasons",
-  "Only imported reviews are shown",
+  "A reply takes a few seconds. The games come first and the reasons follow.",
+  "If a word could not be used as a condition, the reply says so.",
+  "Prices are in US dollars. A budget in yen is converted at 150 yen to the dollar.",
+  "Reloading the page or switching tabs clears the conversation.",
 ];
 
 export default function HelpModal({ onClose }: Props) {
@@ -78,7 +115,8 @@ export default function HelpModal({ onClose }: Props) {
 
   // on the body: the top bar's blur would otherwise hold the fixed overlay inside the bar
   return createPortal(
-    <div className={styles.overlay} onClick={onClose} role="dialog" aria-modal="true">
+    <div className={styles.overlay} onClick={onClose} role="dialog" aria-modal="true"
+         aria-label={lang === "ja" ? "使い方" : "How to use"}>
       <div className={styles.panel} onClick={(e) => e.stopPropagation()}>
         <div className={styles.panelHeader}>
           <h2 className={styles.panelTitle}>
@@ -92,10 +130,15 @@ export default function HelpModal({ onClose }: Props) {
         <ol className={styles.steps}>
           {steps.map((s) => (
             <li key={s.title} className={styles.step}>
-              <span className={styles.stepIcon}>{s.icon}</span>
+              <span className={styles.stepIcon} aria-hidden="true">{s.icon}</span>
               <div>
                 <p className={styles.stepTitle}>{s.title}</p>
                 <p className={styles.stepBody}>{s.body}</p>
+                {s.examples && (
+                  <ul className={styles.examples}>
+                    {s.examples.map((example) => <li key={example}>{example}</li>)}
+                  </ul>
+                )}
               </div>
             </li>
           ))}

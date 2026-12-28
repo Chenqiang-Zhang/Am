@@ -1,5 +1,6 @@
 import type { CSSProperties } from "react";
-import runner from "../assets/pixel-runner-v2.png";
+import face from "../assets/pixel-runner-v2.png";
+import sheet from "../assets/runner-sheet.png";
 import styles from "./Mascot.module.css";
 
 // The splash screen's runner, as the concierge: its face beside the system's words, the whole runner on the
@@ -12,25 +13,25 @@ interface Props {
   className?: string;
 }
 
-const sprite = { "--sprite": `url(${runner})` } as CSSProperties;
+const sprites = { "--face": `url(${face})`, "--sheet": `url(${sheet})` } as CSSProperties;
 
 export default function Mascot({ variant, entering = false, className = "" }: Props) {
   if (variant === "avatar") {
-    return <span className={`${styles.avatar} ${className}`} style={sprite} aria-hidden="true" />;
+    return <span className={`${styles.avatar} ${className}`} style={sprites} aria-hidden="true" />;
   }
   if (variant === "run") {
     return (
-      <span className={`${styles.track} ${className}`} aria-hidden="true">
-        <img className={styles.runner} src={runner} alt="" />
+      <span className={`${styles.track} ${className}`} style={sprites} aria-hidden="true">
+        <span className={styles.runner} />
         <span className={styles.ground} />
       </span>
     );
   }
   return (
-    <span className={`${styles.hero} ${entering ? styles.enter : ""} ${className}`} aria-hidden="true">
+    <span className={`${styles.hero} ${entering ? styles.enter : ""} ${className}`} style={sprites} aria-hidden="true">
       <span className={styles.halo} />
-      <img className={styles.heroImg} src={runner} alt="" />
       <span className={styles.shadow} />
+      <span className={styles.heroRunner} />
     </span>
   );
 }

@@ -1,6 +1,4 @@
 import type {
-  ChatRequest,
-  ChatResponse,
   Lang,
   RecommendRequest,
   RecommendResponse,
@@ -10,7 +8,6 @@ import type {
 import type { DialogueEvent, DialogueTurnRequest } from "../types/dialogue";
 
 const BASE = "/api";
-const CHAT_TIMEOUT_MS = 45_000;
 // How long to wait for the next part of a turn: the first free text also loads the parser. Once the games are there,
 // only the LLM's words are to come, and the screen has its own for them.
 const DIALOGUE_TIMEOUT_MS = 90_000;
@@ -41,16 +38,12 @@ function checkStatus(res: Response): void {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit, timeoutMs?: number): Promise<T> {
-  const controller = new AbortController();
-  const timeoutId = timeoutMs ? window.setTimeout(() => controller.abort(), timeoutMs) : undefined;
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(`${BASE}${path}`, { ...init, signal: controller.signal });
+    res = await fetch(`${BASE}${path}`, init);
   } catch (error) {
     throw connectionError(error);
-  } finally {
-    window.clearTimeout(timeoutId);
   }
   checkStatus(res);
   return (await res.json()) as T;
@@ -62,10 +55,6 @@ function postJson(body: unknown): RequestInit {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   };
-}
-
-export function chat(req: ChatRequest): Promise<ChatResponse> {
-  return request("/chat", postJson(req), CHAT_TIMEOUT_MS);
 }
 
 // One turn of the dialogue: `onEvent` gets each part as it arrives (one JSON object per line). Ends with the last

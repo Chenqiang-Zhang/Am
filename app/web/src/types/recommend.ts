@@ -31,24 +31,6 @@ export interface RecommendResponse {
   recommendations: Recommendation[];
 }
 
-export interface ChatMessage {
-  role: "user" | "assistant";
-  content: string;
-}
-
-export interface ChatRequest {
-  messages: ChatMessage[];
-  player_id: string | null;
-  limit: number;
-  lang: Lang;
-}
-
-export interface ChatResponse {
-  reply: string;
-  options: string[];
-  recommendations: Recommendation[];
-}
-
 export interface ReviewItem {
   text: string;
   recommended: boolean | null;

@@ -222,10 +222,11 @@ export default function LiveDialogue({ devMode, heroEntrance = false, modes }: P
   const onConfirm = (a: Attribute) => send({ confirm: [a.key] }, d.confirmSaid([a.label]));
   const onRemove = (a: Attribute) => send({ remove: [a.key] }, d.removeSaid([a.label]));
   const onConfirmRelation = () => send({ confirm_relation: true }, d.confirmRelationSaid);
+  const onClear = (what: "budget" | "anchor") =>
+    what === "budget" ? send({ clear_budget: true }, d.clearBudgetSaid) : send({ clear_anchor: true }, d.clearAnchorSaid);
   const onRelax = (r: Relaxation) => {
-    if (r.kind === "budget") send({ clear_budget: true }, d.clearBudgetSaid);
-    else if (r.kind === "anchor") send({ clear_anchor: true }, d.clearAnchorSaid);
-    else if (r.attribute) send({ remove: [r.attribute.key] }, d.removeSaid([r.attribute.label]));
+    if (r.kind === "budget" || r.kind === "anchor") onClear(r.kind);
+    else if (r.attribute) onRemove(r.attribute);
   };
 
   const started = turns.length > 0;
@@ -287,7 +288,7 @@ export default function LiveDialogue({ devMode, heroEntrance = false, modes }: P
         </section>
         <div className={styles.side}>
           <DialogueStatePanel state={panelState} onConfirm={onConfirm} onRemove={onRemove}
-                              onConfirmRelation={onConfirmRelation} disabled={loading} changed={changed} />
+                              onConfirmRelation={onConfirmRelation} onClear={onClear} disabled={loading} changed={changed} />
         </div>
       </div>
 

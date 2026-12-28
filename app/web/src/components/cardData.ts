@@ -12,7 +12,7 @@ const REASON_TONES: Record<Recommendation["reasons"][number]["kind"], ChipTone> 
   studio: "studio",
 };
 
-// The static recommender (chat and recommendation tabs). Its reviews API applies the same filter, so its
+// The static recommender (the recommendation tab). Its reviews API applies the same filter, so its
 // review_count is what the reviews panel can show.
 export function cardFromRecommendation(rec: Recommendation, t: Dict): GameCardData {
   return {

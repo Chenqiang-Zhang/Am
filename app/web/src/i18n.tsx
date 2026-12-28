@@ -72,7 +72,6 @@ interface DialogueDict {
   avoid: string;
   budget: string;
   anchor: string;
-  none: string;
   priceRange: (min: number | null, max: number | null) => string;
   evidenceTag: string;
   evidenceAnchorTag: (anchor: string) => string;
@@ -122,26 +121,18 @@ interface DialogueDict {
 
 interface Dict {
   appTitle: string;
-  tabChat: string;
   tabRecommend: string;
   recommendForPlayer: string;
   recommendAnonymous: string;
   greeting: string;
   devView: string;
   playerLabel: string;
-  chatNote: string; // the chat tab is the earlier version
   anonymous: string;
   player: (index: number, playedCount: number) => string;
-  inputPlaceholder: string;
   send: string;
-  reset: string;
   thinking: string;
-  other: string;
-  otherPlaceholder: string;
   empty: string;
   emptyHint: string;
-  restartPrompt: string;
-  restart: string;
   recommendations: (count: number) => string;
   reasons: string;
   reasonKinds: Record<"tag" | "aspect" | "game" | "studio", string>;
@@ -169,26 +160,18 @@ interface Dict {
 
 const ja: Dict = {
   appTitle: "ゲームコンシェルジュ",
-  tabChat: "チャット",
   tabRecommend: "おすすめ",
   recommendForPlayer: "選んだプレイヤーの履歴から、遊んでいないゲームをおすすめします。",
   recommendAnonymous: "履歴がないので、遊んだプレイヤーが多い順に表示しています。上でプレイヤーを選ぶと、その履歴からおすすめします。",
   greeting: "こんにちは！どんなゲームをお探しですか？",
   devView: "開発者ビュー",
   playerLabel: "プレイヤー",
-  chatNote: "LLM だけで答える以前の版です（比較用）。グラフで探す対話は「対話」タブへ。",
   anonymous: "履歴なし（匿名）",
   player: (index, playedCount) => `プレイヤー ${index}（${playedCount}本プレイ）`,
-  inputPlaceholder: "メッセージを入力（例：友達と協力プレイできるアクションゲーム）",
   send: "送信",
-  reset: "最初から",
   thinking: "考え中…",
-  other: "その他（自由に入力）",
-  otherPlaceholder: "自由に入力…",
-  empty: "条件に一致するゲームが見つかりませんでした。言葉を変えて、もう一度お試しください。",
-  emptyHint: "「最初から」ボタンで会話をリセットできます。",
-  restartPrompt: "他のゲームを探しますか？",
-  restart: "最初からやり直す",
+  empty: "おすすめできるゲームが見つかりませんでした。",
+  emptyHint: "上で別のプレイヤーを選んでみてください。",
   recommendations: (count) => `おすすめ（${count}件）`,
   reasons: "根拠",
   reasonKinds: { tag: "タグ", aspect: "観点", game: "遊んだゲーム", studio: "開発元" },
@@ -258,10 +241,10 @@ const ja: Dict = {
     confirm: "合っている",
     remove: "外す",
     tentative: "仮",
-    tentativeHelp: "点線は文章から読み取った「仮」の条件です。合っていれば ✓、違っていれば ✕。",
+    tentativeHelp: "点線の「仮」は、文章から読み取った条件です。合っていれば ✓、違っていれば ✕ を押してください。",
     noMoreQuestions: "質問ではこれ以上絞り込めません。文章で条件を足すか、カードのボタンで伝えてください。",
     relaxIntro: "条件に合うゲームが見つかりませんでした。どれか1つを外すと、次の本数が見つかります。",
-    relaxNone: "条件に合うゲームが見つかりませんでした。条件を1つ外すだけでは見つからないので、言い直すか「最初から」で始め直してください。",
+    relaxNone: "条件に合うゲームが見つかりませんでした。条件を1つ外すだけでは見つからないので、言い直すか「新しい会話」で始め直してください。",
     relaxOption: (what, count, capped) => `${what}を外す（${count}${capped ? " 本以上" : " 本"}）`,
     relaxBudget: "予算",
     relaxAnchor: "基準のゲーム",
@@ -307,12 +290,11 @@ const ja: Dict = {
     avoid: "避けたい",
     budget: "予算",
     anchor: "基準のゲーム",
-    none: "なし",
     priceRange: (min, max) =>
       min != null && max != null
-        ? `$${min} より高く $${max} 以下`
+        ? `$${min}〜$${max}`
         : max != null
-          ? `$${max} 以下`
+          ? (max === 0 ? "無料" : `$${max} 以下`)
           : min != null
             ? `$${min} より高い`
             : "指定なし",
@@ -368,26 +350,18 @@ const ja: Dict = {
 
 const en: Dict = {
   appTitle: "Game Concierge",
-  tabChat: "Chat",
   tabRecommend: "Recommended",
   recommendForPlayer: "Games this player has not played yet, based on their play history.",
   recommendAnonymous: "No history, so games are shown by number of players. Pick a player above to get recommendations from their history.",
   greeting: "Hi! What kind of game are you looking for?",
   devView: "Developer view",
   playerLabel: "Player",
-  chatNote: "The earlier version, answered by an LLM only (for comparison). The graph dialogue is in the Dialogue tab.",
   anonymous: "No history (anonymous)",
   player: (index, playedCount) => `Player ${index} (${playedCount} games played)`,
-  inputPlaceholder: "Type a message (e.g. co-op action game to play with friends)",
   send: "Send",
-  reset: "Start over",
   thinking: "Thinking…",
-  other: "Other (type your own)",
-  otherPlaceholder: "Type here…",
-  empty: "No matching games found. Try rephrasing your request.",
-  emptyHint: 'Use "Start over" to reset the conversation.',
-  restartPrompt: "Looking for something else?",
-  restart: "Start over",
+  empty: "No games to recommend.",
+  emptyHint: "Try another player above.",
   recommendations: (count) => `Recommendations (${count})`,
   reasons: "Reasons",
   reasonKinds: { tag: "Tag", aspect: "Aspect", game: "Played", studio: "Studio" },
@@ -505,12 +479,11 @@ const en: Dict = {
     avoid: "Avoid",
     budget: "Budget",
     anchor: "Reference game",
-    none: "none",
     priceRange: (min, max) =>
       min != null && max != null
-        ? `over $${min}, up to $${max}`
+        ? `$${min}–$${max}`
         : max != null
-          ? `up to $${max}`
+          ? (max === 0 ? "free" : `up to $${max}`)
           : min != null
             ? `over $${min}`
             : "any",
