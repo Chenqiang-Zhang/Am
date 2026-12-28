@@ -99,6 +99,36 @@ def test_engine_puts_reasons_on_the_top_cards_and_logs_them(tmp_path):
     assert "explain_seconds" in log[0]
 
 
+def test_the_turn_comes_before_its_reasons_and_is_logged_even_if_nobody_waits(tmp_path):
+    complete = FakeComplete({"g0": {"text": "ホラーではありません。", "facts": ["f1"]}})
+    engine = DialogueEngine(FakeRetriever(), CATALOG, Names(NamesReader(), tag_names_ja=tmp_path / "none.json"),
+                            lambda appids: {}, None, mode="tier", log_root=tmp_path,
+                            explainer=Explainer(complete, top=2))
+    request = DialogueRequest(state=ChatState(exclude=["tag:horror"]))
+    events = engine.stream(request)
+    first = next(events)
+    cards = [card["appid"] for card in first["turn"]["candidates"]]
+    assert first["turn"]["explaining"] == cards[:2] and first["turn"]["reply"] is not None
+    assert not any("g0" in schema["properties"] for _, schema in complete.calls)
+    assert all(card["explanation"] is None for card in first["turn"]["candidates"])
+    last = list(events)
+    assert [set(event["explanations"]) for event in last] == [{cards[0]}]
+
+    events = engine.stream(request)
+    next(events)
+    events.close()
+    log = [json.loads(line) for line in next(tmp_path.glob("*.jsonl")).open()]
+    assert [set(line["explanations"]) for line in log] == [{cards[0]}, set()]
+
+
+def test_a_turn_without_reasons_is_one_event(tmp_path):
+    engine = DialogueEngine(FakeRetriever(), CATALOG, Names(NamesReader(), tag_names_ja=tmp_path / "none.json"),
+                            lambda appids: {}, None, mode="tier", log_root=None,
+                            explainer=Explainer(FakeComplete({"intro": "", "ask": ""})))
+    events = list(engine.stream(DialogueRequest()))
+    assert len(events) == 1 and events[0]["turn"]["explaining"] == []
+
+
 def test_engine_without_an_explainer_leaves_the_reason_to_the_screen(tmp_path):
     engine = DialogueEngine(FakeRetriever(), CATALOG, Names(NamesReader(), tag_names_ja=tmp_path / "none.json"),
                             lambda appids: {}, None, mode="tier", log_root=None)

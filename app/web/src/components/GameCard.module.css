@@ -177,7 +177,8 @@
 }
 
 /* the reason, in the system's words: the part to read first after the name */
-.reason {
+.reason,
+.reasonWriting {
   margin: 2px 0;
   padding: 7px 11px;
   border-left: 3px solid var(--color-primary);
@@ -186,6 +187,16 @@
   font-size: 13.5px;
   line-height: 1.6;
   color: #e4e0fb;
+}
+
+.reasonWriting {
+  color: var(--color-text-muted);
+  animation: writing 1.4s ease-in-out infinite alternate;
+}
+
+@keyframes writing {
+  from { opacity: 0.55; }
+  to   { opacity: 1; }
 }
 
 .chips {

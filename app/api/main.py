@@ -1,18 +1,22 @@
+import json
+import logging
 import os
+import threading
+import time
+from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from functools import cache
 
-import threading
-
 from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi.responses import StreamingResponse
 
 from utils.graph_reader import GraphReader
 from utils.llm_client import LlmClient
 
 from .chat import chat
 from .chat_queries import GraphRetriever
-from .chat_questioner import load_catalog
-from .chat_state import tag_key
+from .chat_questioner import POOL_SIZE, load_catalog
+from .chat_state import ChatState, tag_key
 from .dialogue import TIER_WEIGHT, DialogueEngine, DialogueRequest, ParserUnavailable, RETRIEVER_MODE
 from .dialogue_cover import Coverer
 from .dialogue_reading import CheckedParser, ReplyReader
@@ -85,8 +89,16 @@ def _explain_complete(messages: list[dict], schema: dict) -> dict:
     return ollama_complete(messages, schema, model=EXPLAIN_MODEL)
 
 
-@cache
+_engine_lock = threading.Lock()
+
+
 def get_dialogue_engine() -> DialogueEngine:
+    with _engine_lock:  # a request during the warm-up waits for it instead of loading everything again
+        return _load_engine()
+
+
+@cache
+def _load_engine() -> DialogueEngine:
     reader = get_graph_reader()
     tier = RETRIEVER_MODE == "tier"
     retriever = GraphRetriever(reader, soft_weight=TIER_WEIGHT if tier else None, soft_tier=tier)
@@ -104,8 +116,27 @@ def get_dialogue_engine() -> DialogueEngine:
                           coverer=Coverer(catalog, names.tag, _read_complete, features) if checked else None)
 
 
+WARM_TRIES = 12
+WARM_WAIT = 5.0  # seconds; Neo4j may still be starting
+
+
+def warm_up() -> None:
+    """Load what the first dialogue turn needs (graph names, indexes, the Ollama models), so that it need not wait.
+    DIALOGUE_WARM=0 turns it off; when it fails, the first turn loads them as before."""
+    for attempt in range(WARM_TRIES):
+        try:
+            get_dialogue_engine().retriever.retrieve(ChatState(), POOL_SIZE)
+            _parse("ホラーゲームがやりたい")
+            return
+        except Exception as error:  # the graph or Ollama is not up (yet)
+            logging.getLogger("uvicorn.error").info("dialogue warm-up %d: %s", attempt + 1, type(error).__name__)
+            time.sleep(WARM_WAIT)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if os.environ.get("DIALOGUE_WARM", "1") != "0":
+        threading.Thread(target=warm_up, daemon=True).start()
     yield
     get_graph_reader().close()
 
@@ -133,6 +164,29 @@ def post_dialogue_turn(request: DialogueRequest, engine: DialogueEngine = Depend
         return engine.turn(request)
     except ParserUnavailable as error:
         raise HTTPException(status_code=503, detail="parser unavailable") from error
+
+
+@app.post("/dialogue/turn/stream")
+def post_dialogue_turn_stream(
+    request: DialogueRequest, engine: DialogueEngine = Depends(get_dialogue_engine)
+) -> StreamingResponse:
+    """The same turn as JSON lines: the turn as soon as it can be shown, then the reasons (DialogueEngine.stream)."""
+    events = engine.stream(request)
+    try:
+        first = next(events)
+    except ParserUnavailable as error:
+        raise HTTPException(status_code=503, detail="parser unavailable") from error
+
+    def lines() -> Iterator[str]:
+        try:
+            yield json.dumps(first, ensure_ascii=False) + "\n"
+            for event in events:
+                yield json.dumps(event, ensure_ascii=False) + "\n"
+        finally:
+            events.close()
+
+    return StreamingResponse(lines(), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.post("/recommend", response_model=RecommendResponse)

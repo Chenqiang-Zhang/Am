@@ -14,8 +14,10 @@ session; the state is validated as untrusted input. One turn:
    with it are avoided (dialogue_cover.py: First-Person, FPS ...), and the question is whether to look for the
    opposite; otherwise the questioner chooses.
 4. The response carries the new state and what the screen shows (dialogue_view.py). With an explainer, the LLM
-   writes the acknowledgement and the question's wording, and the top games' reasons from their graph evidence only
-   (two calls side by side); counts and what could not be read are the program's sentences (dialogue_words.py).
+   writes the acknowledgement and the question's wording; counts and what could not be read are the program's
+   sentences (dialogue_words.py).
+5. The LLM writes the top games' reasons from their graph evidence only. That is the longest step, so `stream`
+   gives the turn first, naming the games whose reason is still to come (`explaining`), and the reasons after it.
 
 A "no" to a price band means the budget is not a condition, not "more than that": the evaluations' simulated user
 answers from a target's price and so may mean the latter, a person hardly ever does.
@@ -30,14 +32,14 @@ import json
 import os
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from .chat_evidence import Explainer
+from .chat_evidence import Explainer, facts
 from .chat_questioner import (
     POOL_SIZE, PRICE_BANDS, EntropyQuestioner, QuestionCatalog, entropy_table, price_key)
 from .chat_state import (
@@ -316,6 +318,18 @@ class DialogueEngine:
         return [option for _, _, option in sorted(found)]
 
     def turn(self, request: DialogueRequest) -> dict:
+        """The whole turn at once, with the reasons on their games."""
+        events = self.stream(request)
+        response = next(events)
+        for event in events:
+            for view in response["turn"]["candidates"]:
+                view["explanation"] = event["explanations"].get(view["appid"])
+        response["turn"]["explaining"] = []
+        return response
+
+    def stream(self, request: DialogueRequest) -> Iterator[dict]:
+        """The turn, then {"explanations": {appid: reason}} when there are reasons to write. A browser that leaves
+        in between closes the generator; the turn is logged all the same."""
         start = time.perf_counter()
         dialogue_id = request.dialogue_id or uuid.uuid4().hex
         before = request.state or ChatState()
@@ -376,25 +390,36 @@ class DialogueEngine:
             },
         }
         explain_start = time.perf_counter()
-        explanations: dict = {}
+        response["turn"]["explaining"] = []
+        for view in views:
+            view["explanation"] = None
         if self.explainer is not None:
             appids = [c.appid for c in shown] + [c.appid for c in pool]
             fully_met = sum(all(self.catalog.has(appid, key) for key in state.tentative) for appid in appids)
             capped = len(pool) >= POOL_SIZE
             actions = self.action_lines(request, lang)
-            written = self.explainer.respond(views, acknowledgement_facts(response["turn"], actions, lang), lang)
-            explanations = written["explanations"]
+            written = self.explainer.reply(acknowledgement_facts(response["turn"], actions, lang), lang)
+            response["turn"]["explaining"] = [v["appid"] for v in views[:self.explainer.top] if facts(v, lang)]
             response["turn"]["reply"] = compose(
-                written["reply"], response["turn"], actions, lang, POOL_SIZE if capped else len(appids),
+                written, response["turn"], actions, lang, POOL_SIZE if capped else len(appids),
                 fully_met if state.tentative else None, capped, understood["undone"],
                 instead.word if instead else None, last.instead if last else None, understood["repeated"])
-        explain_seconds = time.perf_counter() - explain_start
-        for view in views:
-            view["explanation"] = explanations.get(view["appid"])
-        self.log(dialogue_id, request, before, state, shown, len(pool), question, seconds, relax,
-                 explanations, explain_seconds, response["turn"]["reply"], understood["reading"],
-                 understood["covered"])
-        return response
+        reply_seconds = time.perf_counter() - explain_start
+        reply, explaining = response["turn"]["reply"], bool(response["turn"]["explaining"])
+        explanations: dict = {}
+        reasons_seconds = 0.0
+        try:
+            yield response
+            if explaining:
+                reasons_start = time.perf_counter()
+                explanations = self.explainer.explain(views, lang)
+                reasons_seconds = time.perf_counter() - reasons_start
+        finally:
+            self.log(dialogue_id, request, before, state, shown, len(pool), question, seconds, relax,
+                     explanations, reply_seconds + reasons_seconds, reply, understood["reading"],
+                     understood["covered"], reply_seconds)
+        if explaining:
+            yield {"explanations": explanations}
 
     def action_lines(self, request: DialogueRequest, lang: Lang) -> list[str]:
         """The user's button actions of this request in words, for the reply (the response does not carry them)."""
@@ -413,7 +438,7 @@ class DialogueEngine:
             shown: list[Candidate], pool_size: int, question: str | None, seconds: float,
             relax: list[dict] | None = None, explanations: dict | None = None,
             explain_seconds: float = 0.0, reply: dict | None = None, reading: str | None = None,
-            covered: list | None = None) -> None:
+            covered: list | None = None, reply_seconds: float = 0.0) -> None:
         """One JSON line per turn, to see later how often G-tier falls back to a lower tier on real input, and
         what the LLM wrote as reasons from which facts (for E4)."""
         if self.log_root is None:
@@ -437,7 +462,8 @@ class DialogueEngine:
             "reply": reply,
             "reading": reading,
             "covered": covered or [],
-            "explain_seconds": round(explain_seconds, 3),
+            "explain_seconds": round(explain_seconds, 3),  # the reply and the reasons
+            "reply_seconds": round(reply_seconds, 3),
         }
         path = self.log_root / f"{now:%Y-%m-%d}.jsonl"
         try:

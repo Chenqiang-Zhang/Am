@@ -8,6 +8,7 @@ import type {
   DialogueState,
   DialogueTurn,
   DialogueTurnRequest,
+  Explanation,
   Relaxation,
 } from "../types/dialogue";
 import { useI18n } from "../i18n";
@@ -44,7 +45,15 @@ interface Props {
   modes: ReactNode; // the live / replay switch, in the toolbar
 }
 
-// A real dialogue with POST /dialogue/turn. The browser keeps the server's state and sends it back each turn.
+// The turn with the reasons that came; the games without one fall back to the template sentence.
+function withReasons(item: LiveTurn, written: Record<string, Explanation>): LiveTurn {
+  if (!item.turn.explaining?.length) return item;
+  const candidates = item.turn.candidates.map(
+    (game) => (written[game.appid] ? { ...game, explanation: written[game.appid] } : game));
+  return { ...item, turn: { ...item.turn, candidates, explaining: [] } };
+}
+
+// A real dialogue with POST /dialogue/turn/stream. The browser keeps the server's state and sends it back each turn.
 export default function LiveDialogue({ devMode, heroEntrance = false, modes }: Props) {
   const { t, lang } = useI18n();
   const d = t.dialogue;
@@ -62,6 +71,9 @@ export default function LiveDialogue({ devMode, heroEntrance = false, modes }: P
   const inputRef = useRef<HTMLInputElement>(null);
   const questionRef = useRef<HTMLDivElement | null>(null);
   const [questionInView, setQuestionInView] = useState(true);
+  const streamRef = useRef<AbortController | null>(null); // the last turn's request, whose reasons may still come
+
+  useEffect(() => () => streamRef.current?.abort(), []);
 
   const loading = pending !== null;
   const latest = turns[turns.length - 1];
@@ -96,6 +108,10 @@ export default function LiveDialogue({ devMode, heroEntrance = false, modes }: P
 
   async function send(body: Input, said: string, typed = false) {
     if (loading) return;
+    streamRef.current?.abort(); // reasons nobody waits for any more
+    const stream = new AbortController();
+    streamRef.current = stream;
+    setTurns((prev) => prev.map((item) => withReasons(item, {})));
     setPending({ said, steps: body.text ? d.thinkingText : d.thinkingAnswer });
     setError(null);
     try {
@@ -106,7 +122,8 @@ export default function LiveDialogue({ devMode, heroEntrance = false, modes }: P
         covered: latest.turn.covered?.find((c) => c.word === latest.turn.instead)?.tags.map((tag) => tag.key) ?? [],
         state: stateBefore ?? null,
       };
-      const res = await dialogueTurn({ ...body, state: serverState, dialogue_id: dialogueId, last, lang });
+      const { response: res, reasons } = await dialogueTurn(
+        { ...body, state: serverState, dialogue_id: dialogueId, last, lang }, stream);
       // after a correction the conditions are those of `stateBefore` again; the misread ones must not come back. The
       // same word said again is still the last turn's, so a later correction must go back to before it.
       if (!res.turn.user.undone && !res.turn.user.repeated) setStateBefore(serverState);
@@ -118,6 +135,12 @@ export default function LiveDialogue({ devMode, heroEntrance = false, modes }: P
         return [...prev, { said, turn: res.turn, changes: stateChanges(before, res.turn.state, d) }];
       });
       if (typed) setInput("");
+      if (res.turn.explaining?.length) {
+        reasons.then((written) => {
+          if (stream.signal.aborted) return;
+          setTurns((prev) => prev.map((item, i) => (i === prev.length - 1 ? withReasons(item, written) : item)));
+        });
+      }
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
@@ -133,6 +156,7 @@ export default function LiveDialogue({ devMode, heroEntrance = false, modes }: P
   }
 
   function reset() {
+    streamRef.current?.abort();
     setTurns([]);
     setServerState(undefined);
     setStateBefore(undefined);
@@ -324,7 +348,7 @@ function LiveTurnView({ item, latest, devMode, onAnswer, onCard, onRelax, questi
               <div className={styles.list}>
                 {cards.map((game, i) => (
                   <GameCard key={game.appid} data={cardFromCandidate(game, i + 1, t, devMode)} rank={i + 1}
-                            devMode={devMode} layout="row"
+                            devMode={devMode} layout="row" writing={turn.explaining?.includes(game.appid)}
                             onAction={latest ? (action) => onCard(game, action) : undefined} />
                 ))}
               </div>

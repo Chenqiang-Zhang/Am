@@ -97,6 +97,7 @@ interface DialogueDict {
     without: (label: string) => string;
     more: string;
     details: (reviews: number) => string;
+    writingReason: string;
     like: string;
     sameDeveloper: string;
     notThis: string;
@@ -206,8 +207,8 @@ const ja: Dict = {
     livePlaceholder: "例：協力プレイできるホラーで、2000円以下のもの",
     answerPlaceholder: "文章でも答えられます（例：いらない、どちらでも、はい。あと安いもの）",
     answerHint: "下の欄に文章で答えても大丈夫です",
-    thinkingText: ["文章を読み取っています", "グラフから候補を探しています", "おすすめの理由を書いています"],
-    thinkingAnswer: ["候補を絞り込んでいます", "おすすめの理由を書いています"],
+    thinkingText: ["文章を読み取っています", "グラフから候補を探しています", "返事を書いています"],
+    thinkingAnswer: ["候補を絞り込んでいます", "返事を書いています"],
     newChat: "新しい会話",
     stateEmpty: "まだありません",
     stateHelp: "話しかけると、読み取った条件がここに集まります。",
@@ -321,6 +322,7 @@ const ja: Dict = {
       without: (label) => `${label}なし`,
       more: "もっと見る",
       details: (reviews) => (reviews > 0 ? `レビュー ${reviews} 件・詳細` : "詳細"),
+      writingReason: "おすすめの理由を書いています…",
       like: "これに近いもの",
       sameDeveloper: "同じ開発元で",
       notThis: "これは違う",
@@ -384,8 +386,8 @@ const en: Dict = {
     livePlaceholder: "e.g. a co-op horror game under $15",
     answerPlaceholder: "You can also type an answer (e.g. no, either is fine, yes, and cheap)",
     answerHint: "Or type your answer below",
-    thinkingText: ["Reading your message", "Searching the graph", "Writing the reasons"],
-    thinkingAnswer: ["Narrowing the list", "Writing the reasons"],
+    thinkingText: ["Reading your message", "Searching the graph", "Writing the reply"],
+    thinkingAnswer: ["Narrowing the list", "Writing the reply"],
     newChat: "New chat",
     stateEmpty: "None yet",
     stateHelp: "Tell me what you want and the conditions I read gather here.",
@@ -499,6 +501,7 @@ const en: Dict = {
       without: (label) => `no ${label}`,
       more: "More",
       details: (reviews) => (reviews > 0 ? `${reviews} review${reviews === 1 ? "" : "s"} · details` : "Details"),
+      writingReason: "Writing the reason…",
       like: "More like this",
       sameDeveloper: "Same developer",
       notThis: "Not this",

@@ -124,6 +124,7 @@ export interface DialogueTurn {
   why: QuestionWhy | null;
   hit_rank: number | null;
   relax?: Relaxation[]; // live dialogues, when nothing fits: conditions to drop and the games there would then be
+  explaining?: string[]; // live dialogues: games whose reason the LLM is still writing
   reply?: Reply | null; // live dialogues: the system's words, the LLM's acknowledgement and the program's counts
 }
 
