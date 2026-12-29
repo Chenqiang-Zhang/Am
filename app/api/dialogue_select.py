@@ -34,7 +34,7 @@ REVIEWS_QUERY = """
 UNWIND $appids AS id
 MATCH (g:Game {appid: id})<-[:ABOUT]-(r:Review)
 WHERE size(r.text) > 40
-RETURN id AS appid, r.text AS text ORDER BY r.votes_up DESC, r.review_id
+RETURN id AS appid, r.text AS text ORDER BY coalesce(r.votes_up, 0) DESC, r.review_id  // null would come first
 """
 
 
