@@ -171,15 +171,16 @@ def ask(batch: list[dict], model: str, effort: str, folder: str) -> tuple[dict[s
 
 def ask_local(item: dict, model: str) -> tuple[dict[str, str], dict]:
     """One review by a model in Ollama."""
+    source = re.sub(r"(.)\1{20,}", lambda run: run.group(1) * 20, item["text"])  # thousands of "!" take minutes
     if model.startswith("translategemma"):
-        name, code = language(item["text"])
-        messages = [{"role": "user", "content": GEMMA_PROMPT.format(name=name, code=code, text=item["text"])}]
+        name, code = language(source)
+        messages = [{"role": "user", "content": GEMMA_PROMPT.format(name=name, code=code, text=source)}]
     else:
-        turns = [text for pair in EXAMPLES for text in pair] + [item["text"]]
+        turns = [text for pair in EXAMPLES for text in pair] + [source]
         messages = [{"role": "system", "content": ONE_PROMPT}] + [
             {"role": ("user", "assistant")[i % 2], "content": text} for i, text in enumerate(turns)]
     body = {"model": model, "stream": False, "keep_alive": "10m", "messages": messages,
-            "options": {"temperature": 0, "num_ctx": 12288, "num_predict": 200 + 2 * len(item["text"])}}
+            "options": {"temperature": 0, "num_ctx": 12288, "num_predict": 200 + len(source)}}
     if model.startswith("qwen3"):
         body["think"] = False
     request = urllib.request.Request(f"{OLLAMA}/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
@@ -189,7 +190,7 @@ def ask_local(item: dict, model: str) -> tuple[dict[str, str], dict]:
     except (urllib.error.URLError, OSError, ValueError) as error:
         raise RuntimeError(f"Ollama: {error}") from error
     ja = result["message"]["content"].strip()
-    good = result.get("done_reason") == "stop" and ja and whole(item["text"], ja)  # not when it went round in circles
+    good = result.get("done_reason") == "stop" and ja and whole(source, ja)  # not when it went round in circles
     return ({item["key"]: ja} if good else {}), {"output_tokens": result.get("eval_count", 0)}
 
 
