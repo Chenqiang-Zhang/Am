@@ -161,6 +161,14 @@ interface Dict {
   tabDialogue: string;
   help: string;
   dialogue: DialogueDict;
+  homePath: {
+    choosing: string;
+    title: string;
+    source: Record<"candidate" | "composed" | "default", string>;
+    taste: string;
+    grounds: string;
+    first: string;
+  };
 }
 
 const ja: Dict = {
@@ -356,6 +364,18 @@ const ja: Dict = {
       writing: "おすすめの理由を書いています",
     },
   },
+  homePath: {
+    choosing: "遊んだゲームから好みを読んで、グラフのたどり方を選んでいます…",
+    title: "おすすめの探し方",
+    source: {
+      candidate: "LLM が候補から選んだ経路",
+      composed: "LLM が条件を足して作った経路",
+      default: "基本の経路（LLM の答えなし）",
+    },
+    taste: "読み取った好み",
+    grounds: "手がかりのゲーム",
+    first: "先に並べる",
+  },
 };
 
 const en: Dict = {
@@ -549,6 +569,18 @@ const en: Dict = {
       tentativeTitle: "Read from your text, not confirmed: games without it may be shown as close matches.",
       writing: "Writing why it fits",
     },
+  },
+  homePath: {
+    choosing: "Reading this player's taste and choosing a path through the graph…",
+    title: "How these were found",
+    source: {
+      candidate: "A path the LLM picked",
+      composed: "A path the LLM made by adding conditions",
+      default: "The basic path (no answer from the LLM)",
+    },
+    taste: "Taste",
+    grounds: "Read from",
+    first: "First",
   },
 };
 

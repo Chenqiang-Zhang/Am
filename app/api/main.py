@@ -14,6 +14,7 @@ from fastapi.responses import StreamingResponse
 
 from utils.graph_reader import GraphReader
 from utils.llm_client import LlmClient
+from utils.ollama import complete_json
 
 from .chat import chat
 from .chat_evidence import Explainer
@@ -24,6 +25,7 @@ from .dialogue import TIER_WEIGHT, DialogueEngine, DialogueRequest, ParserUnavai
 from .dialogue_cover import CoveredNames, Coverer
 from .dialogue_select import TOP, Selector
 from .dialogue_view import Names, game_info
+from .home_paths import PathChooser, recommend_home
 from .models import (
     ChatRequest,
     ChatResponse,
@@ -206,6 +208,22 @@ def warm_up() -> None:
             time.sleep(WARM_WAIT)
 
 
+# The LLM that picks the path of a player's home recommendations. Past the timeout the path is co-play.
+HOME_BASE_URL = os.environ.get("HOME_PATH_BASE_URL", "http://ollama:11434")
+HOME_MODEL = os.environ.get("HOME_PATH_MODEL", "qwen3.5:9b")
+HOME_TIMEOUT = float(os.environ.get("HOME_PATH_TIMEOUT", "45"))
+HOME_MAX_TOKENS = 512  # an answer takes about 200
+
+
+def _home_complete(messages: list[dict], schema: dict) -> dict:
+    return complete_json(HOME_BASE_URL, HOME_MODEL, messages, schema, HOME_TIMEOUT, HOME_MAX_TOKENS)
+
+
+@cache
+def get_path_chooser() -> PathChooser:
+    return PathChooser(_home_complete)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     if os.environ.get("DIALOGUE_WARM", "1") != "0":
@@ -269,7 +287,14 @@ def post_dialogue_stream(request: DialogueRequest,
 
 
 @app.post("/recommend", response_model=RecommendResponse)
-def post_recommend(request: RecommendRequest, reader: GraphReader = Depends(get_graph_reader)) -> RecommendResponse:
+def post_recommend(
+    request: RecommendRequest,
+    reader: GraphReader = Depends(get_graph_reader),
+    choose_path: PathChooser = Depends(get_path_chooser),
+) -> RecommendResponse:
+    if request.player_id and request.method == "path":
+        recommendations, path = recommend_home(reader, choose_path, request.player_id, request.limit, request.lang)
+        return RecommendResponse(recommendations=recommendations, path=path)
     return RecommendResponse(
         recommendations=recommend_games(reader, request.player_id, request.limit, request.lang)
     )
