@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import face from "../assets/pixel-runner-v2.png";
+import face from "../assets/pixel-runner.png";
 import sheet from "../assets/runner-sheet.png";
 import styles from "./Mascot.module.css";
 

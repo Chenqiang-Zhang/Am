@@ -3,12 +3,10 @@ import type { Lang } from "./types/recommend";
 import type { Answer, Attribute, Offer, Relation } from "./types/dialogue";
 
 interface DialogueDict {
-  modeLive: string;
-  modeReplay: string;
   welcomeTitle: string; // said by the concierge
   welcomeBody: string;
   examplesLabel: string;
-  livePlaceholder: string;
+  placeholder: string;
   examples: string[]; // what to try first, as buttons under the greeting
   answerPlaceholder: string; // the input's hint while a question waits for its answer
   answerHint: string;
@@ -49,10 +47,7 @@ interface DialogueDict {
   relaxAnchor: string;
   clearBudgetSaid: string;
   clearAnchorSaid: string;
-  replayNote: string;
-  pick: string;
   relationName: Record<Relation | "none", string>;
-  opening: (tags: string[], anchor: string | null, relation: Relation | null) => string;
   answers: Record<Answer, string>;
   question: (attribute: Attribute) => string;
   offer: (offer: Offer, label: string) => string; // the question when it offers another tag for the user's words
@@ -65,8 +60,6 @@ interface DialogueDict {
   allMet: (count: number) => string; // the list's two parts, when some games meet only some of the conditions
   someMet: (count: number) => string;
   noneMetAll: string;
-  listHit: (rank: number) => string;
-  stopped: string;
   passed: string;
   state: string;
   want: string;
@@ -79,14 +72,9 @@ interface DialogueDict {
   evidenceStudio: (anchor: string) => string;
   evidenceCoPlay: (anchor: string) => string;
   fans: (count: number, share: number) => string;
-  target: string;
-  prev: string;
-  next: string;
-  turnOf: (turn: number, total: number) => string;
   showAll: (count: number) => string;
   showLess: string;
-  showMore: (count: number, partial: number) => string; // the live list starts with the top games only
-  simulatedAnswer: string;
+  showMore: (count: number, partial: number) => string; // the list starts with the top games only
   why: {
     title: string;
     summary: (pool: number, yesLabel: string, yes: number, no: number) => string;
@@ -100,7 +88,6 @@ interface DialogueDict {
     reasonStudio: (anchor: string, studio: string) => string;
     reasonCoPlay: (anchor: string, count: number, share: number) => string;
     reasonAnchorTags: (anchor: string, tags: string[]) => string;
-    reasonTags: (tags: string[]) => string;
     released: (year: number) => string;
     players: (count: number) => string;
     hours: (hours: number) => string;
@@ -109,7 +96,6 @@ interface DialogueDict {
     reviewCount: (count: number) => string;
     without: (label: string) => string;
     missing: (label: string) => string;
-    more: string;
     details: (reviews: number) => string;
     like: string;
     sameDeveloper: string;
@@ -131,23 +117,17 @@ interface Dict {
   anonymous: string;
   player: (index: number, playedCount: number) => string;
   send: string;
-  thinking: string;
   empty: string;
   emptyHint: string;
   recommendations: (count: number) => string;
-  reasons: string;
   reasonKinds: Record<"tag" | "aspect" | "game" | "studio", string>;
   priceUnknown: string;
   free: string;
-  showDescription: string;
-  description: string;
-  showReviews: string;
   reviews: string;
   loading: string;
   reviewsError: string;
   noReviews: string;
   reviewsShown: (shown: number, total: number) => string;
-  reviewsPartial: string;
   machineTranslated: string;
   originalText: string;
   showOriginal: string;
@@ -161,7 +141,7 @@ interface Dict {
   tabDialogue: string;
   help: string;
   dialogue: DialogueDict;
-  homePath: {
+  graphPath: {
     choosing: string;
     title: string;
     source: Record<"candidate" | "composed" | "default", string>;
@@ -182,23 +162,17 @@ const ja: Dict = {
   anonymous: "履歴なし（匿名）",
   player: (index, playedCount) => `プレイヤー ${index}（${playedCount}本プレイ）`,
   send: "送信",
-  thinking: "考え中…",
   empty: "おすすめできるゲームが見つかりませんでした。",
   emptyHint: "上で別のプレイヤーを選んでみてください。",
   recommendations: (count) => `おすすめ（${count}件）`,
-  reasons: "根拠",
   reasonKinds: { tag: "タグ", aspect: "観点", game: "遊んだゲーム", studio: "開発元" },
   priceUnknown: "価格未登録",
   free: "無料",
-  showDescription: "ゲームの説明を見る",
-  description: "ゲームの説明",
-  showReviews: "レビューを見る",
   reviews: "レビュー",
   loading: "読み込み中…",
   reviewsError: "レビューを取得できませんでした",
   noReviews: "レビューがありません",
   reviewsShown: (shown, total) => `${shown}件表示 / 取り込み済み${total.toLocaleString()}件`,
-  reviewsPartial: "※ 取り込み済みのレビューのうち一部を表示しています",
   machineTranslated: "機械翻訳",
   originalText: "原文",
   showOriginal: "原文を見る",
@@ -212,13 +186,11 @@ const ja: Dict = {
   tabDialogue: "対話",
   help: "使い方",
   dialogue: {
-    modeLive: "話してみる",
-    modeReplay: "評価の記録を再生",
     welcomeTitle: "どんなゲームをお探しですか？",
     welcomeBody:
       "ジャンルや遊び方、予算、似ているゲームを文章で伝えてください。ゲームどうしのつながり（グラフ）から候補を探し、質問しながら一緒に絞り込みます。",
     examplesLabel: "たとえば",
-    livePlaceholder: "例：協力プレイできるホラーで、2000円以下のもの",
+    placeholder: "例：協力プレイできるホラーで、2000円以下のもの",
     answerPlaceholder: "文章でも答えられます（例：いらない、どちらでも、はい。あと安いもの）",
     answerHint: "下の欄に文章で答えても大丈夫です",
     reading: "文章を読み取っています",
@@ -267,21 +239,11 @@ const ja: Dict = {
     relaxAnchor: "基準のゲーム",
     clearBudgetSaid: "予算は気にしない",
     clearAnchorSaid: "基準のゲームは外して",
-    replayNote:
-      "評価用に記録した対話を再生しています。ユーザ役は模擬ユーザ、検索はグラフ（G）です。「次へ」でターンを進めます。自分で話すときは「話してみる」へ。",
-    pick: "対話を選ぶ",
     relationName: {
       none: "アンカーなし",
       similar: "似ている",
       same_developer: "同じ開発元",
       co_played: "よく遊ぶ人が遊ぶ",
-    },
-    opening: (tags, anchor, relation) => {
-      const want = tags.map((tag) => `「${tag}」`).join("");
-      if (!anchor) return `${want}のゲームを探しています。`;
-      if (relation === "same_developer") return `${want}のゲームで、${anchor}と同じ開発元のものがいいです。`;
-      if (relation === "co_played") return `${want}のゲームで、${anchor}をよく遊ぶ人が遊んでいるものがいいです。`;
-      return `${want}のゲームで、${anchor}みたいなものがいいです。`;
     },
     answers: { yes: "はい", no: "いいえ", no_preference: "どちらでもいい" },
     question: (attribute) => {
@@ -300,8 +262,6 @@ const ja: Dict = {
     allMet: (count) => `すべての条件に合うゲーム（${count} 本）`,
     someMet: (count) => `一部の条件だけ合うゲーム（${count} 本）`,
     noneMetAll: "すべての条件に合うゲームは見つかりませんでした。",
-    listHit: (rank) => `探していたゲームが ${rank} 番目に入っていました。`,
-    stopped: "質問ではこれ以上絞り込めないので、次の候補を見せます。",
     passed: "見送り",
     state: "いまの条件",
     want: "欲しい",
@@ -321,15 +281,10 @@ const ja: Dict = {
     evidenceStudio: (anchor) => `${anchor}と同じ開発元`,
     evidenceCoPlay: (anchor) => `${anchor}のファン`,
     fans: (count, share) => `${count.toLocaleString()}人が遊んだ（${(share * 100).toFixed(1)}%）`,
-    target: "目標",
-    prev: "前へ",
-    next: "次へ",
-    turnOf: (turn, total) => `ターン ${turn} / ${total}`,
     showAll: (count) => `根拠をすべて見る（${count}）`,
     showMore: (count, partial) =>
       `ほか ${count} 本も見る` + (partial > 0 && partial < count ? `（うち ${partial} 本は一部の条件だけ合うゲーム）` : ""),
     showLess: "閉じる",
-    simulatedAnswer: "模擬ユーザの答え",
     why: {
       title: "なぜこの質問？",
       summary: (pool, yesLabel, yes, no) =>
@@ -345,7 +300,6 @@ const ja: Dict = {
       reasonCoPlay: (anchor, count, share) =>
         `${anchor}をよく遊ぶ人の ${(share * 100).toFixed(1)}%（${count.toLocaleString()} 人）が遊んでいます。`,
       reasonAnchorTags: (anchor, tags) => `${anchor}と${tags.map((tag) => `「${tag}」`).join("")}が共通です。`,
-      reasonTags: (tags) => `${tags.map((tag) => `「${tag}」`).join("")}に当てはまります。`,
       released: (year) => `${year}年`,
       players: (count) => `${count.toLocaleString()} 人がプレイ`,
       hours: (hours) => `標準プレイ時間 ${hours} 時間`,
@@ -354,7 +308,6 @@ const ja: Dict = {
       reviewCount: (count) => `レビュー ${count} 件`,
       without: (label) => `${label}なし`,
       missing: (label) => `合わない条件：${label}`,
-      more: "もっと見る",
       details: (reviews) => (reviews > 0 ? `レビュー ${reviews} 件・詳細` : "詳細"),
       like: "これに近いもの",
       sameDeveloper: "同じ開発元で",
@@ -364,7 +317,7 @@ const ja: Dict = {
       writing: "おすすめの理由を書いています",
     },
   },
-  homePath: {
+  graphPath: {
     choosing: "遊んだゲームから好みを読んで、グラフのたどり方を選んでいます…",
     title: "おすすめの探し方",
     source: {
@@ -389,23 +342,17 @@ const en: Dict = {
   anonymous: "No history (anonymous)",
   player: (index, playedCount) => `Player ${index} (${playedCount} games played)`,
   send: "Send",
-  thinking: "Thinking…",
   empty: "No games to recommend.",
   emptyHint: "Try another player above.",
   recommendations: (count) => `Recommendations (${count})`,
-  reasons: "Reasons",
   reasonKinds: { tag: "Tag", aspect: "Aspect", game: "Played", studio: "Studio" },
   priceUnknown: "No price",
   free: "Free",
-  showDescription: "Show description",
-  description: "Description",
-  showReviews: "Show reviews",
   reviews: "Reviews",
   loading: "Loading…",
   reviewsError: "Could not load reviews",
   noReviews: "No reviews",
   reviewsShown: (shown, total) => `${shown} shown / ${total.toLocaleString()} imported`,
-  reviewsPartial: "※ Showing only some of the imported reviews",
   machineTranslated: "Machine translation",
   originalText: "Original",
   showOriginal: "Show the original",
@@ -419,13 +366,11 @@ const en: Dict = {
   tabDialogue: "Dialogue",
   help: "How to use",
   dialogue: {
-    modeLive: "Talk",
-    modeReplay: "Replay an evaluation",
     welcomeTitle: "What kind of game are you looking for?",
     welcomeBody:
       "Tell me a genre, how you like to play, a budget or a game you liked. I search the links between games (a graph) and narrow the list down with you by asking questions.",
     examplesLabel: "For example",
-    livePlaceholder: "e.g. a co-op horror game under $15",
+    placeholder: "e.g. a co-op horror game under $15",
     answerPlaceholder: "You can also type an answer (e.g. no, either is fine, yes, and cheap)",
     answerHint: "Or type your answer below",
     reading: "Reading your message",
@@ -473,21 +418,11 @@ const en: Dict = {
     relaxAnchor: "the reference game",
     clearBudgetSaid: "Any price is fine",
     clearAnchorSaid: "Drop the reference game",
-    replayNote:
-      "Replaying a dialogue recorded for evaluation: a simulated user talks to the graph retriever (G). 'Next' moves on a turn. To talk yourself, go to 'Talk'.",
-    pick: "Choose a dialogue",
     relationName: {
       none: "No anchor",
       similar: "Similar",
       same_developer: "Same developer",
       co_played: "Played by its fans",
-    },
-    opening: (tags, anchor, relation) => {
-      const want = tags.join(", ");
-      if (!anchor) return `I'm looking for a game tagged ${want}.`;
-      if (relation === "same_developer") return `A game tagged ${want}, by the same developer as ${anchor}.`;
-      if (relation === "co_played") return `A game tagged ${want} that people who play ${anchor} a lot also play.`;
-      return `A game tagged ${want}, something like ${anchor}.`;
     },
     answers: { yes: "Yes", no: "No", no_preference: "Doesn't matter" },
     question: (attribute) => {
@@ -506,8 +441,6 @@ const en: Dict = {
     allMet: (count) => `Meets every condition (${count})`,
     someMet: (count) => `Meets only some conditions (${count})`,
     noneMetAll: "No game meets every condition.",
-    listHit: (rank) => `The game you wanted is number ${rank}.`,
-    stopped: "Questions can't narrow it down further, so here are the next games.",
     passed: "Passed",
     state: "Current conditions",
     want: "Want",
@@ -527,15 +460,10 @@ const en: Dict = {
     evidenceStudio: (anchor) => `Same developer as ${anchor}`,
     evidenceCoPlay: (anchor) => `Fans of ${anchor}`,
     fans: (count, share) => `${count.toLocaleString()} played it (${(share * 100).toFixed(1)}%)`,
-    target: "Target",
-    prev: "Back",
-    next: "Next",
-    turnOf: (turn, total) => `Turn ${turn} / ${total}`,
     showAll: (count) => `All evidence (${count})`,
     showMore: (count, partial) =>
       `Show ${count} more` + (partial > 0 && partial < count ? ` (${partial} meet only some conditions)` : ""),
     showLess: "Close",
-    simulatedAnswer: "Simulated user's answer",
     why: {
       title: "Why this question?",
       summary: (pool, yesLabel, yes, no) =>
@@ -551,7 +479,6 @@ const en: Dict = {
       reasonCoPlay: (anchor, count, share) =>
         `${(share * 100).toFixed(1)}% of ${anchor}'s regular players (${count.toLocaleString()}) play it.`,
       reasonAnchorTags: (anchor, tags) => `Shares ${tags.join(", ")} with ${anchor}.`,
-      reasonTags: (tags) => `Matches ${tags.join(", ")}.`,
       released: (year) => `${year}`,
       players: (count) => `${count.toLocaleString()} players`,
       hours: (hours) => `typical playtime ${hours} h`,
@@ -560,7 +487,6 @@ const en: Dict = {
       reviewCount: (count) => `${count} review${count === 1 ? "" : "s"}`,
       without: (label) => `no ${label}`,
       missing: (label) => `not met: ${label}`,
-      more: "More",
       details: (reviews) => (reviews > 0 ? `${reviews} review${reviews === 1 ? "" : "s"} · details` : "Details"),
       like: "More like this",
       sameDeveloper: "Same developer",
@@ -570,7 +496,7 @@ const en: Dict = {
       writing: "Writing why it fits",
     },
   },
-  homePath: {
+  graphPath: {
     choosing: "Reading this player's taste and choosing a path through the graph…",
     title: "How these were found",
     source: {

@@ -1,4 +1,5 @@
 x-python-service: &python-service
+  image: ${COMPOSE_PROJECT_NAME}-python
   build:
     context: .
     labels:
@@ -7,33 +8,31 @@ x-python-service: &python-service
     owner: ${USER:-unknown}
   user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
   working_dir: /workspace
+  env_file: .env
   environment:
     HOME: /tmp
   volumes:
     - .:/workspace
+  depends_on:
+    neo4j:
+      condition: service_healthy
 
 services:
-  neo4j-live:
+  neo4j:
     image: neo4j:5-community
     labels:
       owner: ${USER:-unknown}
     environment:
-      NEO4J_AUTH: neo4j/${LIVE_NEO4J_PASSWORD:?set LIVE_NEO4J_PASSWORD in .env}
-    volumes:
-      - neo4j-live-data:/data
-
-  neo4j-ucsd:
-    image: neo4j:5-community
-    labels:
-      owner: ${USER:-unknown}
-    environment:
-      NEO4J_AUTH: neo4j/${UCSD_NEO4J_PASSWORD:?set UCSD_NEO4J_PASSWORD in .env}
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?set NEO4J_PASSWORD in .env}
     volumes:
       - neo4j-ucsd-data:/data
+    healthcheck:
+      test: wget -q --spider http://localhost:7474
+      interval: 5s
+      retries: 30
 
   ollama:
     image: ollama/ollama:${OLLAMA_VERSION:-latest}
-    profiles: ["llm"]
     labels:
       owner: ${USER:-unknown}
     environment:
@@ -42,18 +41,34 @@ services:
     volumes:
       - ollama-models:/root/.ollama
 
-  app:
+  build-graph:
     <<: *python-service
     profiles: ["tools"]
+    entrypoint: python -m data.build
+
+  translate:
+    <<: *python-service
+    profiles: ["tools"]
+    entrypoint: python -m data.steps.translate_reviews
+
+  eval-static:
+    <<: *python-service
+    profiles: ["tools"]
+    entrypoint: python -m eval.static.run
+
+  eval-dialogue:
+    <<: *python-service
+    profiles: ["tools"]
+    entrypoint: python -m eval.dialogue.run
 
   api:
     <<: *python-service
-    profiles: ["app"]
     command: uvicorn app.api.main:app --host 0.0.0.0 --port 8000
 
   web:
     image: node:20-slim
-    profiles: ["app"]
+    depends_on:
+      - api
     labels:
       owner: ${USER:-unknown}
     user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
@@ -69,5 +84,4 @@ services:
 
 volumes:
   ollama-models:
-  neo4j-live-data:
   neo4j-ucsd-data:

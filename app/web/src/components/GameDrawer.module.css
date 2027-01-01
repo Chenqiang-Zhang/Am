@@ -143,13 +143,6 @@
   letter-spacing: 0.04em;
 }
 
-.description {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.7;
-  white-space: pre-line;
-}
-
 .empty {
   margin: 0;
   font-size: 13px;

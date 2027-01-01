@@ -8,120 +8,163 @@
 .
 ├── README.md, README.zh-CN.md
 ├── .env.example           環境変数の一覧（.env にコピーして使う）
-├── docker-compose.yml     Neo4j（ライブ用、UCSD 用）、ローカル LLM（Ollama）、Python の実行（app）、API、画面
+├── docker-compose.yml     Neo4j、ローカル LLM（Ollama）、Python の実行、API、画面
 ├── Dockerfile             Python の実行用イメージ
 ├── docker-compose.gpu.yml ローカル LLM に GPU を割り当てる設定
-├── build_all.sh           Neo4j と Ollama を起動し、ライブと UCSD のグラフを既定の設定で構築する
 ├── requirements.txt
-├── utils/                 バックエンドと評価で共有する部品
+├── utils/                 app・data・eval のどれからも使う部品
 │   ├── settings.py        環境変数の読み込み
-│   ├── llm_client.py      LLM クライアント
-│   ├── ollama.py          Ollama の呼び出し（JSON スキーマ付き、7.6 で使う）
-│   └── graph_reader.py    Neo4j の読み出し（Cypher はここだけ）
-├── kg/                    グラフの構築（5節）
-│   ├── build.py           実行（--graph ucsd|live）
-│   ├── ucsd_download.py   UCSD のファイルのダウンロード
-│   ├── ucsd_source.py     UCSD のファイルから、ゲーム・プレイヤー・レビューを作る
-│   ├── steam_source.py    Steam API から、ゲーム・プレイヤー・レビューを作る
-│   ├── aspect_extraction.py  観点の抽出（LLM）
-│   ├── aspect_few_shot.json  抽出のプロンプトに入れる例（9 件）
-│   ├── neo4j_loader.py    Neo4j への保存
-│   └── ids.py, files.py, http_client.py, constants.py   ID の生成、ファイル・HTTP の処理、定数
+│   ├── llm.py             LLM と埋め込みの呼び出し（2節）
+│   └── graph_reader.py    Neo4j への接続と問い合わせ
+├── data/                  グラフの構築（5節）
+│   ├── build.py           実行の入口
+│   ├── steps/             手順ごとの処理
+│   │   ├── download.py    UCSD のファイルのダウンロード
+│   │   ├── collect.py     ゲーム・プレイヤー・レビューを取り出す
+│   │   ├── extract_aspects.py     観点の抽出（LLM）
+│   │   ├── translate_reviews.py   レビューの和訳
+│   │   ├── translate_tags.py      タグの和訳
+│   │   └── load.py        Neo4j への保存（和訳も入れる）
+│   ├── resources/         手順が読む固定のファイル（抽出の例、タグの日本語名）
+│   ├── node_ids.py        ノードの ID の作り方
+│   ├── data_files.py      データのファイルの置き場所と読み書き
+│   └── files/             データの本体（git の対象外）
 ├── app/
 │   ├── api/               FastAPI のバックエンド
 │   │   ├── main.py        エンドポイント
-│   │   ├── models.py      リクエスト・レスポンスの型
-│   │   ├── presenters.py  グラフの行 → API の型、画像・ストアの URL
-│   │   ├── player_profile.py   LLM に渡すユーザ情報（4.8）
-│   │   ├── static_recommend.py 静的なおすすめ（7節）
-│   │   ├── home_paths.py  LLM が経路を選ぶおすすめ（7.6）
-│   │   ├── chat.py        検索・対話（6節）
-│   │   └── chat_prompts.py     chat.py のプロンプト
+│   │   ├── schemas.py     リクエスト・レスポンスの型
+│   │   ├── steam_urls.py  画像・ストアの URL
+│   │   ├── graph_queries.py   推薦で使う Cypher
+│   │   ├── static_recommend/      静的なおすすめ（7節）
+│   │   │   ├── engine.py          全体の流れ
+│   │   │   ├── read_player.py     プレイヤーの情報を読む
+│   │   │   ├── choose_path.py     経路を選ぶ（LLM）
+│   │   │   ├── search_games.py    経路に沿って探す
+│   │   │   ├── explain_games.py   理由の文
+│   │   │   └── screen_view.py     画面に渡す形への変換
+│   │   └── dialogue_recommend/    対話のおすすめ（6節）
+│   │       ├── engine.py          1 ターンの流れ
+│   │       ├── conversation_state.py  対話の状態（条件、履歴）
+│   │       ├── read_message/      発言を読む（LLM）
+│   │       │   ├── first_message.py       最初の発言
+│   │       │   ├── next_message.py        2 回目からの発言
+│   │       │   ├── check_tag_meaning.py   選んだタグの意味の確認
+│   │       │   └── offer_tag.py, cover_tags.py   タグのない言葉の扱い
+│   │       ├── search_games.py    条件に合うゲームを探す
+│   │       ├── choose_question.py 次に聞く質問を選ぶ
+│   │       ├── choose_top_games.py    先頭に出すゲームを選ぶ（LLM）
+│   │       ├── explain_games.py   返事と理由の文（LLM）
+│   │       └── screen_view.py     画面に渡す形への変換
 │   └── web/               React + Vite + TypeScript の UI
 │       ├── index.html, package.json, tsconfig.json, vite.config.ts
 │       └── src/
 │           ├── main.tsx, App.tsx, i18n.tsx, index.css
 │           ├── api/client.ts      API 呼び出し（fetch はここだけ）
-│           ├── types/recommend.ts API の型（app/api/models.py に対応）
+│           ├── types/             API の型（recommend.ts、dialogue.ts、card.ts）
 │           ├── pages/             DialoguePage.tsx（対話）、RecommendPage.tsx（おすすめ）
 │           └── components/        吹き出し、カード、条件の一覧、レビューなど（CSS Modules）
 ├── eval/                  オフライン評価（8節）
-│   ├── metrics.py         指標
-│   ├── rankers.py         人気順、Item-KNN、グラフ
-│   └── evaluate.py        実行
-└── data/                  取り込み用のデータ（git の対象外）
+│   ├── graph_data.py      グラフから評価用のデータを読む
+│   ├── static/            静的なおすすめ: run.py（実行）、methods.py（比べる手法）、metrics.py（指標）
+│   ├── dialogue/          対話: run.py（実行）、methods.py（比べる手法）、metrics.py（指標）、
+│   │                      button_user.py・persona_user.py（模擬ユーザ）、vector_search.py（比較用のベクトル検索）
+│   └── results/           評価の結果
+└── tests/                 テスト（pytest）
 ```
 
 ## 2. 起動
 
-### Neo4j の用意
+### 起動
 
 ```bash
-cp .env.example .env                    # パスワード（8 文字以上）、PLAYER_ID_SALT、LOCAL_UID / LOCAL_GID（`id -u` と `id -g` の値）、LLM のキーを入れる
-docker compose up -d                    # ライブ用 Neo4j と UCSD 用 Neo4j
+cp .env.example .env        # パスワード（8 文字以上）、PLAYER_ID_SALT、LOCAL_UID / LOCAL_GID（`id -u` と `id -g` の値）を入れる
+docker compose up -d                                    # Neo4j、Ollama、API、画面をすべて起動する
+docker compose exec ollama ollama pull qwen3.5:9b       # モデルの取得（初回のみ）
+docker compose exec ollama ollama pull qwen2.5:7b-instruct
+docker compose exec ollama ollama pull bge-m3
+docker compose run --rm build-graph        # グラフの構築（初回のみ。すでにグラフがあれば不要）
+docker compose restart api                              # 構築したグラフを API に読み直させる
 ```
 
-Neo4j と Ollama は、ポートを公開しない。compose のネットワークの中から、サービス名（`neo4j-live`、`neo4j-ucsd`、`ollama`）で接続する。中身を見るには、`docker compose exec neo4j-live cypher-shell -u neo4j -p <パスワード>`（UCSD 用は `neo4j-ucsd`）。Aura などを使う場合は、`.env` の `*_NEO4J_URI` を書き換える。
+2 回目からは `docker compose up -d` だけでよい。画面は http://localhost:5173 。止めるときは `docker compose down`（グラフとモデルは残る。`-v` を付けると消える）。
 
-### ローカル LLM（グラフ構築用）
-
-`BUILD_LLM_*` の既定は、ローカルの Ollama（`qwen2.5:7b-instruct`）。
+GPU で Ollama を動かすとき:
 
 ```bash
-docker compose --profile llm up -d ollama                      # CPU で起動
-OLLAMA_GPU_DEVICE=<GPU の UUID> docker compose -f docker-compose.yml -f docker-compose.gpu.yml --profile llm up -d ollama   # GPU で起動
-docker compose --profile llm exec ollama ollama pull qwen2.5:7b-instruct   # モデルの取得（初回のみ）
+OLLAMA_GPU_DEVICE=<GPU の UUID> docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
 ```
 
-NVIDIA ドライバが 550 未満だと、最新の Ollama は GPU を使えず、CPU で動く。その場合は、`.env` の `OLLAMA_VERSION` に古い版（動作確認済み: `0.11.11`、ドライバ 535）を指定する。
+| サービス | 役割 |
+|---|---|
+| `neo4j` | グラフの DB |
+| `ollama` | LLM と埋め込みのモデルを動かす |
+| `api` | 推薦を計算する FastAPI のサーバ。Neo4j の準備ができてから起動する |
+| `web` | 画面 |
+| `build-graph` | グラフの構築 |
+| `translate` | レビューの和訳（ローカルの LLM） |
+| `eval-static` | 静的なおすすめの評価 |
+| `eval-dialogue` | 対話の評価 |
+
+`build-graph` から下は、`docker compose run --rm <サービス名>` で実行したときだけ動く。テストなど、ほかの Python のコマンドは、`docker compose run --rm --entrypoint python build-graph -m pytest` のように実行する。
+
+Neo4j と Ollama は、ポートを公開しない。compose のネットワークの中から、サービス名（`neo4j`、`ollama`）で接続する。中身を見るには、`docker compose exec neo4j cypher-shell -u neo4j -p <パスワード>`。Aura などを使う場合は、`.env` の `NEO4J_URI` を書き換える。
+
+### ローカル LLM
+
+LLM は、すべてローカルで動かす（レビューの和訳だけは、`claude` コマンドも選べる）。呼び出しは `utils/llm.py` にまとめてあり、文章の生成は OpenAI 互換の API（`/v1/chat/completions`）で、出力の形を JSON スキーマで決めて呼ぶ。
+
+| 用途 | モデル（既定） |
+|---|---|
+| 対話、静的なおすすめ | `qwen3.5:9b` |
+| グラフの構築（観点の抽出） | `qwen2.5:7b-instruct` |
+| 埋め込み（タグの検索） | `bge-m3` |
+
+設定は `.env` に書く。compose が `.env` を読み、Python のコンテナに渡す。コードは既定値を持たないので、`.env.example` にある変数は消さない。
+
+| 変数 | 内容 |
+|---|---|
+| `LLM_BASE_URL` | 文章を生成するサーバの URL（`/v1` は付けない）。compose の Ollama は `http://ollama:11434`、Mac で直接動かす Ollama は `http://host.docker.internal:11434` |
+| `DEFAULT_LLM_MODEL` | 用途ごとの指定がないときに使うモデル |
+| `BUILD_LLM_MODEL` | グラフの構築に使うモデル（`DEFAULT_LLM_MODEL` の影響を受けない） |
+| `EMBED_BASE_URL`, `EMBED_MODEL` | 埋め込みのサーバ（Ollama）の URL とモデル |
+| `NLU_MODEL` | 対話の最初の発言の読み取り |
+| `DIALOGUE_CONTEXT_MODEL` | 対話の 2 回目からの発言の読み取り、提案、先頭に出すゲームの選択 |
+| `DIALOGUE_EXPLAIN_MODEL` | 対話の返事と理由 |
+| `STATIC_PATH_MODEL` | 静的なおすすめの経路の選択（7.6） |
+| `PERSONA_MODEL` | 評価のペルソナ（8.3） |
+
+`NLU_MODEL` から下は、用途ごとにモデルを変えるときだけ書く。
+
+`qwen3.5:9b` は新しめの Ollama が必要で、動作を確かめたのは Mac の 0.40.25。`0.11.11` と `0.17.5` では取得できない。一方、NVIDIA ドライバが 550 未満だと、新しい Ollama は GPU を使えず、CPU で動く。ドライバ 535 では、`0.11.11` は GPU で動くが、`qwen3.5:9b` を GPU で動かせる版は確認できていない。版は `.env` の `OLLAMA_VERSION` で指定する。
 
 ### グラフの構築
 
-既定の設定で、Neo4j と Ollama の起動から、ライブと UCSD のグラフの構築までを、まとめて実行する。Python のコマンドは、`docker compose run --rm app` の中で実行する。
+構築し直すと、`data/files/graph/` のファイルは作り直される。
 
 ```bash
-./build_all.sh                    # 既定: 上位 100 本
-./build_all.sh --games 300        # 本数を指定（最大 3,000）
+docker compose run --rm build-graph                     # ダウンロード → 取得 → 観点の抽出 → Neo4j に保存
+docker compose run --rm build-graph --games 100         # 所有者の多い順に 100 本だけで作る（既定は全部）
+docker compose run --rm build-graph --steps load        # 手順を指定（download / collect / aspects / load）
+docker compose run --rm build-graph --steps aspects --workers 8   # 観点の抽出を並列で行う
 ```
 
-`.env` の `OLLAMA_GPU_DEVICE` に GPU の UUID を入れると、Ollama がその GPU を使う。`BUILD_LLM_PROVIDER` が `local` 以外なら、Ollama は起動しない。
+保存先は `.env` の `NEO4J_*`。取得した結果は `data/files/` に保存され、途中から再開できる。
 
-手順ごとに実行する場合:
+レビューの和訳は、必要なときだけ行う。訳した後に `load` を実行すると、`Review.text_ja` に入り、画面に出る。
 
 ```bash
-docker compose run --rm app python -m kg.build --graph live                     # 取得 → 観点の抽出 → Neo4j に保存
-docker compose run --rm app python -m kg.build --graph ucsd                     # ダウンロード → 取得 → 観点の抽出 → Neo4j に保存
-docker compose run --rm app python -m kg.build --graph live --games 20          # ゲームの本数を指定（既定 100）
-docker compose run --rm app python -m kg.build --graph live --steps load        # 手順を指定（download / collect / aspects / load）
-docker compose run --rm app python -m kg.build --graph live --steps aspects --workers 8   # 観点の抽出を並列で行う
+python -m data.steps.translate_reviews --top 3                        # claude コマンドで、各ゲームの上位 3 件を訳す（ホストで実行）
+docker compose run --rm translate --top 3 --model translategemma:12b-it-q4_K_M   # ローカルの LLM で訳す
+docker compose run --rm build-graph --steps load
 ```
 
-保存先は `.env` の `LIVE_NEO4J_*` と `UCSD_NEO4J_*`。LLM は、対話・おすすめ用（`CHAT_LLM_*`）と、グラフ構築の観点抽出用（`BUILD_LLM_*`）を、別々に設定する。`*_LLM_PROVIDER` は `gemini`、`deepseek`、`groq`、`openai`、`local` から選び、API キーは `GEMINI_API_KEY` などに入れる。ローカルの LLM（Ollama、vLLM など、OpenAI 互換のサーバ）を使う場合は、`*_LLM_PROVIDER=local`、`*_LLM_BASE_URL`（例：`http://ollama:11434/v1`）、`*_LLM_MODEL` を入れる。取得した結果は `data/<ucsd|live>/` に JSONL で保存され、途中から再開できる。
+### 画面
 
-### アプリの起動
-
-```bash
-docker compose up -d api web           # バックエンドと UI  http://localhost:5173
-```
-
-使うグラフは `.env` の `GRAPH`（`live` または `ucsd`）で選ぶ。UI の dev サーバは `/api/*` を、API のコンテナ（`http://api:8000`）にプロキシする（`vite.config.ts` の `API_PROXY_TARGET`）。ポートを公開するのは、UI だけで、サーバの `127.0.0.1` に限る。手元の PC から見るには、SSH のポート転送（`ssh -L 5173:localhost:5173 <サーバ>`）を使う。
+UI の dev サーバは `/api/*` を、API のコンテナ（`http://api:8000`）にプロキシする（`vite.config.ts` の `API_PROXY_TARGET`）。ポートを公開するのは、UI だけで、サーバの `127.0.0.1` に限る。手元の PC から見るには、SSH のポート転送（`ssh -L 5173:localhost:5173 <サーバ>`）を使う。
 
 ## 3. データ
 
-### 3.1 構成
-
-同じスキーマ（4節）のデータベースを2つ作る。別々の Neo4j インスタンス（Docker コンテナ）で動かし、統合はしない。
-
-| | UCSD データベース | ライブデータベース |
-|---|---|---|
-| 入力 | UCSD の公開データセット（3.2） | Steam の API（3.3） |
-| 対象ゲーム | 所有者数の多い上位 N 本（既定 100） | レビュー数の多い上位 N 本（既定 100） |
-| `Player`・`PLAYED` | 載せる（対象ゲームを遊んだユーザ。割合は `UCSD_PLAYER_PERCENT`、既定 100%） | 載せる（レビュー投稿者） |
-| 取り込み | 一括 | 一括のみ（定期更新はしない） |
-
-どちらのデータベースも、`Player` の識別子（steamid、プロフィール名）は、ソルト付きハッシュにして保存する（4.4）。画面には出さない。
-
-### 3.2 UCSD（McAuley 研の公開データセット）
+UCSD（McAuley 研）の公開データセットを使う。
 
 | ファイル | 内容 |
 |---|---|
@@ -131,46 +174,25 @@ docker compose up -d api web           # バックエンドと UI  http://localh
 
 取り込み:
 
-- **ゲーム**: `australian_users_items` から所有者数を集計し、上位 N 本（既定 100）を選ぶ。ゲームの属性は、`steam_games` から取る。
-- **`Player`・`PLAYED`**: `australian_users_items` で、対象ゲームを1本でも遊んだことがある（`playtime_forever` > 0）ユーザのうち、`player_id` のハッシュで決めた割合（`kg/constants.py` の `UCSD_PLAYER_PERCENT`、既定 100%）を取り込む（再現できる）。`PLAYED` は、そのユーザの、対象ゲームの遊んだもの（`hours` > 0）。
+- **ゲーム**: `australian_users_items` から所有者数を集計し、`steam_games` に情報があるゲームをすべて使う（9,192 本）。`--games N` を付けると、所有者の多い順に N 本だけを使う。ゲームの属性は、`steam_games` から取る。
+- **`Player`・`PLAYED`**: `australian_users_items` で、対象ゲームを1本でも遊んだことがある（`playtime_forever` > 0）ユーザを、すべて取り込む。`PLAYED` は、そのユーザの、対象ゲームの遊んだもの（`hours` > 0）。
 - **`Review`**: `australian_user_reviews` の、対象ゲーム・対象ユーザのレビュー。
 
-データは `kg.build` が `data/ucsd/` にダウンロードする（git の対象外）。UCSD のページには、利用条件の記載はなく、論文の引用が求められている（Kang & McAuley, ICDM 2018 ほか）。
-
-### 3.3 ライブ（Steam API）
-
-いずれもキー不要。呼び出しは 1 日 10 万回まで。
-
-| 用途 | API |
-|---|---|
-| ゲームの一覧（約 19 万件） | `IStoreQueryService/Query` |
-| レビュー数（選定用）、ユーザタグ（`tagid` と重み順） | `IStoreBrowseService/GetItems`（複数の appid をまとめて渡せる。93 件で確認） |
-| タグ ID の名前 | `IStoreService/GetTagList` |
-| 名前・発売日・価格・ジャンル・機能・開発元・販売元 | `appdetails` |
-| レビュー（本文、おすすめ可否、投稿者の steamid、投稿者のそのゲームのプレイ時間） | `IUserReviewsService/GetAppReviews` |
-
-取り込み:
-
-- **ゲーム**: `Query` で一覧を取り、`GetItems` でレビュー数を調べ、上位 N 本（既定 100）を選ぶ。
-- **`Review`**: ゲームごとに、参考になった数の上位 15 件と、最新 5 件を取得する。最初は少量とし、同じ `steamid` が複数のゲームに現れる割合を測ってから、増やす。
-- **`Player`・`PLAYED`**: レビューの投稿者から作る。`PLAYED` は、レビューしたゲームについてのみ（そのゲームのプレイ時間）。
-- `appdetails` は取得頻度の制限があるため、時間をかけて取得する。
+データは `data.build` が `data/files/` にダウンロードする（git の対象外）。UCSD のページには、利用条件の記載はなく、論文の引用が求められている（Kang & McAuley, ICDM 2018 ほか）。
 
 ## 4. グラフスキーマ
 
-単一のスキーマとする。UCSD とライブは統合せず、同じスキーマで、別々のデータベースに保存する。ユーザ（`Player`）と、その履歴のエッジを載せるかどうかだけが、構築ごとに異なる。載せない場合も、他のノードとエッジはそのまま使える。
-
-定義するのは、**UCSD とライブ（Steam API）のどちらからも得られる情報**と、レビュー本文から作る観点（`Aspect`）である。片方でしか得られない情報は、スキーマに含めない。
+UCSD のデータと、レビュー本文から LLM で作る観点（`Aspect`）を保存する。
 
 ### 4.1 ノード
 
 | ラベル | プロパティ | 備考 |
 |---|---|---|
-| `Game` | `appid`（キー）, `name`, `name_ja`, `description`, `description_ja`, `release_date`, `price`, `currency` | `price` は通貨単位の金額（円は整数、USD は小数）で、無料は 0。`currency` は `JPY`（ライブ）または `USD`（UCSD）。`description` は短い説明（英語）。`name_ja`、`description_ja` は表示用の日本語名と短い説明。いずれもライブのみで、UCSD は `null`。取れない値は `null` |
-| `Tag` | `tag_id`（キー）, `name`, `name_ja` | サブラベル `Genre` / `Feature` / `UserTag` を併せ持つ（下記） |
+| `Game` | `appid`（キー）, `name`, `release_date`, `price` | `price` は米ドルで、無料は 0。取れない値は `null` |
+| `Tag` | `tag_id`（キー）, `name` | サブラベル `Genre` / `Feature` / `UserTag` を併せ持つ（下記） |
 | `Studio` | `studio_id`（キー）, `name` | 開発元と販売元 |
 | `Review` | `review_id`（キー）, `text`, `recommended`, `votes_up`, `created_at` | `recommended` は「おすすめする」（真）／「おすすめしない」（偽） |
-| `Player` | `player_id`（キー） | steamid（またはプロフィール名）のソルト付きハッシュ |
+| `Player` | `player_id`（キー） | UCSD の `user_id` のソルト付きハッシュ。画面には出さない |
 | `Aspect` | `aspect_id`（キー）, `name`, `name_ja` | レビューで語られる評価の観点。固定の 20 個（4.3） |
 
 **`Tag` のサブラベル**
@@ -197,7 +219,7 @@ docker compose up -d api web           # バックエンドと UI  http://localh
 | `(Review)-[:MENTIONS]->(Aspect)` | — |
 
 - `MENTIONS`: レビューが、その観点に言及していることを表す。好意的か否定的かは持たない。
-- `PLAYED`: 遊んだもの（`hours` > 0）だけを持つ。UCSD の所有一覧と、ライブのレビュー投稿者の情報（レビューしたゲームのみ）の、どちらからも作る。
+- `PLAYED`: 遊んだもの（`hours` > 0）だけを持つ。所有一覧から作る。
 
 ### 4.3 観点（`Aspect`）
 
@@ -212,7 +234,7 @@ docker compose up -d api web           # バックエンドと UI  http://localh
 | 品質・価値 | `performance`, `stability`, `value_for_money` |
 
 - 観点は、この 20 個に固定する。LLM が、一覧にない観点を返しても、捨てる。
-- 日本語名（`name_ja`）は、固定の訳語を付ける（`kg/aspect_extraction.py` の `SEED_ASPECTS`）。
+- 日本語名（`name_ja`）は、固定の訳語を付ける（`data/steps/extract_aspects.py` の `SEED_ASPECTS`）。
 - 観点は、言及を探すための補助である。好意的か否定的かは持たず、判断が必要なときは、言及しているレビューの本文を読む。
 
 ### 4.4 キーの生成規則
@@ -223,8 +245,8 @@ docker compose up -d api web           # バックエンドと UI  http://localh
 | `Tag.tag_id` | `<種類>:<英語名の小文字・アンダースコア>` |
 | `Studio.studio_id` | 名前の小文字化で、英数字以外を `_` にしたもの |
 | `Aspect.aspect_id` | 観点名（英語、小文字・アンダースコア） |
-| `Review.review_id` | ライブは `recommendationid`。UCSD は `hash(player_id, appid, posted)` |
-| `Player.player_id` | steamid またはプロフィール名の文字列に、ソルトを付けたハッシュ。ソルトは環境変数で管理する |
+| `Review.review_id` | `hash(player_id, appid, posted)` |
+| `Player.player_id` | UCSD の `user_id` に、ソルトを付けたハッシュ。ソルトは環境変数で管理する |
 
 ### 4.5 設計原則
 
@@ -235,100 +257,86 @@ docker compose up -d api web           # バックエンドと UI  http://localh
 
 ### 4.6 各プロパティの出どころ
 
-| ノード・プロパティ | UCSD | ライブ（キー不要の API） |
-|---|---|---|
-| `Game.appid`, `name` | `id`, `title` | `steam_appid`, `name` |
-| `Game.name_ja` | なし（`null`） | `appdetails` を日本語指定（`l=japanese`）で取得した `name`。公式の日本語名がないゲームは、英語名と同じ |
-| `Game.description` | なし（`null`） | `appdetails` を英語指定で取得した `short_description` |
-| `Game.description_ja` | なし（`null`） | `appdetails` を日本語指定で取得した `short_description` |
-| `Tag.name_ja` | なし（`null`） | `GetTagList`（日本語指定）、ジャンル・機能は `appdetails`（日本語指定）の `genres`・`categories` |
-| `Game.release_date` | `release_date`（約 93% が ISO 形式） | `release_date` |
-| `Game.price`, `currency` | `price`（数値。Free などの文字列は 0）。通貨は `USD` | `price_overview`（`cc=jp`）の `final` ÷ 100。`is_free` が真なら 0。通貨は `JPY` |
-| `Tag`（`Genre`） | `genres` | `genres` |
-| `Tag`（`Feature`） | `specs` | `categories` |
-| `Tag`（`UserTag`）と `rank` | `tags`（順位順のリスト） | `tags`（重み順。ID は `GetTagList` で名前に変換） |
-| `Studio` | `developer`, `publisher` | `developers`, `publishers` |
-| `Review.text` | v1 `review` | `review` |
-| `Review.recommended` | v1 `recommend` | `voted_up` |
-| `Review.votes_up` | v1 `helpful`（"N of M people…" の N） | `votes_up` |
-| `Review.created_at` | v1 `posted`（年のない文字列は `null`） | `timestamp_created` |
-| `Player.player_id` | v1 `user_id` | レビューの `author.steamid` |
-| `PLAYED.hours`, `hours_2w` | v1 `playtime_forever`, `playtime_2weeks`（分 → 時間） | レビューの `author.playtime_forever`, `playtime_last_two_weeks`（分 → 時間） |
-
+| ノード・プロパティ | UCSD |
+|---|---|
+| `Game.appid`, `name` | `id`, `title` |
+| `Game.release_date` | `release_date`（約 93% が ISO 形式） |
+| `Game.price` | `price`（数値。Free などの文字列は 0） |
+| `Tag`（`Genre`） | `genres` |
+| `Tag`（`Feature`） | `specs` |
+| `Tag`（`UserTag`）と `rank` | `tags`（順位順のリスト） |
+| `Studio` | `developer`, `publisher` |
+| `Review.text` | `review` |
+| `Review.recommended` | `recommend` |
+| `Review.votes_up` | `helpful`（"N of M people…" の N） |
+| `Review.created_at` | `posted`（年のない文字列は `null`） |
+| `Player.player_id` | `user_id` |
+| `PLAYED.hours`, `hours_2w` | `playtime_forever`, `playtime_2weeks`（分 → 時間） |
 
 ### 4.7 制約とインデックス
 
-- キー（`appid`, `tag_id`, `studio_id`, `review_id`, `player_id`）に一意制約を付ける。
+- キー（`appid`, `tag_id`, `studio_id`, `review_id`, `player_id`, `aspect_id`）に一意制約を付ける。
 - `Game.name`、`Game.release_date`、`Tag.name` にインデックスを付ける。
 - `Review.text` と `Game.name` に全文インデックスを付ける。
 
-### 4.8 LLM に渡すユーザ情報
-
-ユーザ情報は保存せず、グラフ（`Player`、`PLAYED`、`Review`、`MENTIONS`、`Tag`）から、決まった形式のテキストにして渡す。内容は次のとおり。
-
-1. プレイ時間の長い上位 N 本（名前、時間）
-2. 直近 2 週間に遊んだゲーム（`hours_2w` > 0）
-3. 好むタグ（遊んだゲームのタグを、プレイ時間で重み付けして集計した上位）
-4. 自分のレビュー（ゲーム名、おすすめ可否、本文）
-5. 自分のレビューで言及した観点（`MENTIONS` の集計）
-
-評価（8節）では、隠したゲームを除いて作る。
-
 ## 5. 構築パイプライン
 
-どちらのデータベースも、同じ流れで作る。違うのは、手順 1〜4 の入力だけである（3節）。各手順は、最初から作り直せる（一括取り込み）。
+各手順は、最初から作り直せる（一括取り込み）。
 
-| # | 手順 | UCSD | ライブ |
-|---|---|---|---|
-| 1 | ゲームの選定 | `australian_users_items` の所有者数で上位 N 本（既定 100） | `Query` で一覧、`GetItems` のレビュー数で上位 N 本（既定 100） |
-| 2 | ゲーム・タグ・開発元の取り込み | `steam_games` | `GetItems`、`GetTagList`、`appdetails` |
-| 3 | レビューの取り込み | `australian_user_reviews`（対象ゲーム・対象ユーザ） | `GetAppReviews`（ゲームごとに上位 15 件＋最新 5 件） |
-| 4 | `Player`・`PLAYED` の取り込み | 対象ゲームを遊んだユーザ（割合は `UCSD_PLAYER_PERCENT`、既定 100%。`player_id` のハッシュで決める） | レビューの投稿者 |
-| 5 | 観点の抽出 | 共通 | 共通 |
-| 6 | Neo4j への取り込み | 共通 | 共通 |
+| # | 手順 | 入力 |
+|---|---|---|
+| 1 | ゲームの選定 | `australian_users_items` の所有者がいるゲームすべて（9,192 本）。`--games N` で、所有者数の上位 N 本 |
+| 2 | ゲーム・タグ・開発元の取り込み | `steam_games` |
+| 3 | レビューの取り込み | `australian_user_reviews`（対象ゲーム・対象ユーザ） |
+| 4 | `Player`・`PLAYED` の取り込み | `australian_users_items`（対象ゲームを遊んだユーザ） |
+| 5 | 観点の抽出 | 手順 3 のレビュー |
+| 6 | Neo4j への取り込み | 手順 1〜5 の結果 |
 
 1. **ゲームの選定**: 対象ゲームの `appid` の一覧を、ファイルに保存する。以降の手順は、この一覧だけを見る。
 2. **ゲーム・タグ・開発元の取り込み**: `Game`、`Tag`（`Genre` / `Feature` / `UserTag`）、`Studio` と、`HAS_TAG`（`UserTag` は `rank` 付き）、`DEVELOPED_BY`、`PUBLISHED_BY` の元データを作る。キーは 4.4 の規則で付ける。
-3. **レビューの取り込み**: `Review` と `ABOUT` の元データを作る。ライブは、最初は少量とし、同じ `steamid` が複数のゲームに現れる割合を測ってから増やす。
+3. **レビューの取り込み**: `Review` と `ABOUT` の元データを作る。
 4. **`Player`・`PLAYED` の取り込み**: `player_id` を、ソルト付きハッシュで作る（ソルトは環境変数）。`PLAYED` は、遊んだもの（`hours` > 0）だけを作る。`WROTE` は、レビューと `Player` が対応するものを作る。
 5. **観点の抽出**: レビュー本文を LLM に渡し、当てはまる観点を選ばせる。結果は `MENTIONS` になる。
    - 観点は、4.3 の 20 個に固定する。一覧にない観点は、捨てる。
    - 抽出結果はレビューごとにファイルへ保存し、途中から再開できる。
-   - レビューは、1 件ずつ LLM に渡す。プロンプトには、観点の意味と、例（9 件、`kg/aspect_few_shot.json`）を入れる。結果が返らなかったレビューは、観点なしとして記録する。
+   - レビューは、1 件ずつ LLM に渡す。プロンプトには、観点の意味と、例（9 件、`data/resources/aspect_examples.json`）を入れる。結果が返らなかったレビューは、観点なしとして記録する。
    - 抽出の対象は、30 文字以上のレビューのうち、1 ゲームあたり 10 件までとする。役立ち票の多い順、同じなら長い順に選ぶ。
    - `--workers N` で、N 件を同時に LLM へ渡す。Ollama 側の同時処理数は、`.env` の `OLLAMA_NUM_PARALLEL`（既定 8）。
 6. **Neo4j への取り込み**: 手順 1〜5 の結果（JSONL）を `MERGE` で取り込む。先に制約とインデックス（4.7）を作る。
 
-生成物（JSONL）は `data/<ucsd|live>/` に置き、git の対象外にする。
+生成物（JSONL）は `data/files/` に置き、git の対象外にする。
 
-## 6. 検索・対話
+## 6. 対話
 
-暫定の設計。
+ユーザの希望を、発言とボタンから条件として読み取り、グラフを検索して 10 本ずつ出す。条件はグラフのノードの ID で持ち、LLM は Cypher を書かない。状態はブラウザが持ち、毎回サーバに送る（`POST /dialogue/stream`。まとめて返す `POST /dialogue/turn` もある）。
 
-対話は、発言の読み取りと返事に Ollama の `qwen3.5:9b`、タグを探す埋め込みに `bge-m3` を使う（`CHAT_LLM_*` は使わない）。使う前に、Ollama を起動してモデルを取得する。
+### 6.1 1 ターンの流れ
 
-```bash
-docker compose --profile llm up -d ollama                       # GPU を使う場合は 2 節
-docker compose --profile llm exec ollama ollama pull qwen3.5:9b   # モデルの取得（初回のみ）
-docker compose --profile llm exec ollama ollama pull bge-m3
-```
+1 つの操作（文章、質問への答え、カードのボタンなど）を送るたびに、新しい一覧が返る。
 
-設定は `.env` に書き、変えたら API を起動し直す。
+1. **読み取り**: ボタンは、そのまま条件になる。文章は LLM が読む。
+   - 最初の発言: 言葉を取り出し、埋め込みで近いタグ・ゲーム・会社の候補を探し、LLM がその中から選ぶ（`read_message/first_message.py`）。読み取ったタグが言葉と同じ意味かも確かめる（`read_message/check_tag_meaning.py`）。ここで得た条件は「仮」とする。
+   - 2 回目から: これまでの会話、今の条件、出ている質問と一緒に読み、条件の追加・取り消し・変更や、質問への答えを判断する（`read_message/next_message.py`）。
+   - タグのない言葉: 近いタグで代わりになるかをユーザに聞く（`read_message/offer_tag.py`）か、反対の意味のタグから、代わりになるタグを決める（`read_message/cover_tags.py`）。
+2. **検索**: 条件に合うゲームを Cypher で探し、タグの強さなどで並べる（`search_games.py`）。仮の条件は、絞り込みではなく順位に使い、最も多く満たすゲームだけを返す。`DIALOGUE_RETRIEVER=hard` にすると、仮の条件でも絞り込む。
+3. **先頭の選択**: 検索の上位 20 本から、LLM が 5 本を選んで先頭に置く（`choose_top_games.py`）。
+4. **質問**: 候補をいちばん均等に分けるタグ・会社・価格を、次に聞く（`choose_question.py`）。質問は 5 回までで、候補が 10 本以下になれば終わる。
+5. **返事と理由**: 会話とグラフの事実だけを渡し、LLM が返事と、ゲームごとの理由を書く（`explain_games.py`）。
 
-- `GRAPH=ucsd` にする。対話は価格をドルとして読むので、円で入っているライブのグラフでは、予算の条件が正しく働かない。
-- `NLU_BASE_URL` は Ollama の URL（`/v1` は付けない）。上の Ollama なら `http://ollama:11434`、Mac で直接動かす Ollama なら `http://host.docker.internal:11434`（書かないときの既定）。
-- モデルは、最初の発言が `NLU_MODEL`、2 回目からの発言が `DIALOGUE_CONTEXT_MODEL`、返事が `DIALOGUE_EXPLAIN_MODEL` で変えられる。
-- 一覧は、グラフの検索が返す 20 本から LLM が 5 本を選んで先頭に置く。`DIALOGUE_SELECT=formula` にすると、LLM を使わず検索の順のまま出す。
+カードのボタンは、「これに近いもの」「同じ開発元で」「これは違う」の 3 つ。
+
+### 6.2 設定
+
+使う前に、2 節のとおり Ollama を起動し、`qwen3.5:9b` と `bge-m3` を取得する。設定は `.env` に書き、変えたら API を起動し直す。
+
+- モデルと接続先は 2 節の表で変えられる。
+- `DIALOGUE_SELECT=formula` にすると、手順 3 の LLM を使わず、検索の順のまま出す。
+- `DIALOGUE_EXPLAIN=0` にすると、手順 5 の LLM を使わない。
 - API は起動時に、対話に使うグラフの情報とモデルを読み込む。`DIALOGUE_WARM=0` にすると、最初の発言のときに読み込む。
-
-動作を確かめたのは、Mac で直接動かした Ollama 0.40.25。2 節の `0.11.11` は qwen3.5 が出る前の版なので使えない。
 
 ## 7. 特定ユーザ向けの静的なおすすめ
 
-ユーザが遊んだゲームから、グラフの経路をたどっておすすめを作る。Cypher は、固定のパラメータ付きの読み取り専用のものだけを使う。方法は 2 つある。
-
-- LLM が経路を 1 つ選ぶ方法（`app/api/home_paths.py`、7.6）。UI の「おすすめ」はこちらを使う。
-- すべての経路のスコアを重み λ で足す方法（`app/api/static_recommend.py`、7.1-7.5）。LLM は使わない。8 節の評価はこちらの結果で、比較のために残す（`POST /recommend` の `method` を `"weighted"` にする）。
+ユーザが遊んだゲームから、グラフの経路をたどっておすすめを作る。Cypher は、固定のパラメータ付きの読み取り専用のものだけを使う。処理は `app/api/static_recommend/` にある。
 
 ### 7.1 記号
 
@@ -337,7 +345,6 @@ docker compose --profile llm exec ollama ollama pull bge-m3
 | u | おすすめを作るユーザ |
 | s | シード。u が遊んだゲーム（評価では、隠したゲームを除く） |
 | g | 候補。u が遊んでいないすべてのゲーム（評価で隠したゲームも含む） |
-| w_s | シードの重み。既定（`DEFAULT_SEED_SCHEME`）は 1。`SeedScheme(weighting="log_hours")` では `ln(1 + s のプレイ時間)`（引数なしの `SeedScheme()` はこちらで、共プレイのシードは上位 10 本） |
 | deg(g) | g を遊んだプレイヤー数（u を除く） |
 | co(s, g) | s と g の両方を遊んだプレイヤー数（u を除く） |
 
@@ -347,60 +354,51 @@ docker compose --profile llm exec ollama ollama pull bge-m3
 
 | 経路 | たどる経路 | スコア S(g) |
 |---|---|---|
-| 共プレイ（`peer`） | s ← `PLAYED` ← 他のプレイヤー → `PLAYED` → g | `Σ_s w_s · co(s, g) / √(deg(s) · deg(g))` |
+| 共プレイ（`peer`） | s ← `PLAYED` ← 他のプレイヤー → `PLAYED` → g | `Σ_s co(s, g) / √(deg(s) · deg(g))` |
 | タグ（`tag`） | s → `HAS_TAG` → タグ ← `HAS_TAG` ← g | `Σ_t weight(t) / √n(g)` |
-| 開発元・販売元（`studio`） | s → `DEVELOPED_BY` / `PUBLISHED_BY` → `Studio` ← g | `Σ_s w_s · r / ln(2 + m)` |
-| 人気（`popular`） | 他のプレイヤー → `PLAYED` → g | `ln(1 + deg(g))` |
+| 開発元・販売元（`studio`） | s → `DEVELOPED_BY` / `PUBLISHED_BY` → `Studio` ← g | `Σ_s r / ln(2 + m)` |
 
-- 共プレイ: 既定では、シードを全部使う（`SeedScheme` の `peer_limit` で、プレイ時間の長い上位 N 本に絞れる。タグと開発元・販売元では、常にシードを全部使う）。共有するゲームの数に下限は設けない（1 本でも数える）。w_s を 1 にし、シードを全部使う既定の設定では、u を除いた Item-KNN（コサイン類似度の和）と同じになる。
+- 共プレイ: 共有するゲームの数に下限は設けない（1 本でも数える）。u を除いた Item-KNN（コサイン類似度の和）と同じになる。
 - タグ:
   - ジャンルとユーザタグを使い、機能（`Feature`）は使わない。使う辺は `rank` が 10 以下か、`rank` のないものとし、weight の IDF と、g がタグを持つかの判定で、同じ辺を使う。
   - 名前が同じジャンルとユーザタグ（`genre:action` と `usertag:action` のように、`tag_id` の `:` より後ろが同じもの）は、1 つのタグとして扱う。
-  - `weight(t) = pref(t) · ln(N / df(t))`。pref(t) は t を持つシードの w_s の和、N は全ゲーム数、df(t) は t を持つゲーム数。weight の大きい上位 30 個のタグを使う。
+  - `weight(t) = pref(t) · ln(N / df(t))`。pref(t) は t を持つシードの数、N は全ゲーム数、df(t) は t を持つゲーム数。weight の大きい上位 30 個のタグを使う。
   - n(g) は、g の持つタグの数（同じ規則で数える）。
 - 開発元・販売元:
   - r は、s と g の両方をその会社が開発した（`DEVELOPED_BY`）なら 1.0、それ以外（どちらかが販売のみ）は 0.5。m は、その会社が開発または販売したゲームの数。
-  - 1 本のシードは、候補 1 本につき 1 回だけ数える。複数の会社を共有するときは、`w_s · r / ln(2 + m)` が最も大きい会社を使う。
+  - 1 本のシードは、候補 1 本につき 1 回だけ数える。複数の会社を共有するときは、`r / ln(2 + m)` が最も大きい会社を使う。
 
-### 7.3 合計と並べ方
+### 7.3 並べ方
 
-`score(g) = Σ_{経路 ∈ {peer, tag, popular}} λ_経路 · S_経路(g) / max S_経路 + λ_studio · S_studio(g) / Σ_s w_s`
-
-- 共プレイ・タグ・人気は候補の中の最大値で割り、開発元・販売元はすべてのシードの重みの合計 Σ_s w_s で割ってから、重み λ を掛けて足す。λ は、検証用のユーザで選んだ、共プレイ 1.0、タグ 0.1、開発元・販売元 0、人気 0 とする（8.5）。λ を 0 にすると、その経路は使わない（人気は、件数が足りないときの補充には使う）。
-- 同じ会社の作品は S_studio が同じなので、最大値で割ると、u と最も強く結び付いた会社の作品がすべて満額の λ を得てしまうが、Σ_s w_s で割ると、u のプレイ履歴のうち、その会社の作品が占める割合（r / ln(2 + m) を掛けたもの）になる。比較のため、最大値で割る旧規則も `combine(..., studio_normalization="max")` で使える。
-- score の大きい順に並べ、同じなら appid の昇順にする（小数点以下 12 桁まで同じなら、同じとみなす）。appid は、ここでも以下でも文字列として比べる（"102700" は "20" より前）。同じユーザには、毎回同じ結果を返す。
-- どの経路でもスコアの付かないゲームは、件数が足りないときに、遊んだ人数の多い順（同じなら appid 順）で後ろに足す。
-- 遊んだゲームのない（評価で全部を隠した）ユーザは、人気だけで並べる。`player_id` を指定しないときは、`played_count` の多い順にする。
+- LLM が選んだ 1 つの経路のスコアの大きい順に並べ、同じなら appid の昇順にする（小数点以下 12 桁まで同じなら、同じとみなす）。appid は、ここでも以下でも文字列として比べる（"102700" は "20" より前）。
+- 経路で見つかったゲームが足りなければ、遊んだ人数の多い順（同じなら appid 順）で後ろに足す。
+- 遊んだゲームのない（評価で全部を隠した）ユーザと、`player_id` を指定しないときは、人気順だけで並べる。
 
 ### 7.4 根拠と説明文
 
-各おすすめに、スコアを生んだ経路の実例（`evidence`）と、経路ごとのスコア（`contributions`。合計が `score`）を付ける。実例は、経路ごとに寄与の大きい順で 3 件までとし、`share` はスコアに占める割合。
+各おすすめに、スコアを生んだ経路の実例（`evidence`）を付ける。実例は、寄与の大きい順で 3 件までとし、`share` はスコアに占める割合。
 
 | 経路 | 実例（`evidence`） | 説明文の例 |
 |---|---|---|
 | 共プレイ | シードと co(s, g) | 『Portal 2』を遊んだ他のプレイヤーのうち 12人が、このゲームも遊んでいます |
-| タグ | タグと、それを持つシード（アンカーが持てばアンカー、それ以外は w_s が最大のもの、同じなら appid の小さいもの） | 『Portal 2』と共通するタグ: 協力プレイ、SF |
+| タグ | タグと、それを持つシード（アンカーが持てばアンカー、それ以外は appid の小さいもの） | 『Portal 2』と共通するタグ: 協力プレイ、SF |
 | 開発元・販売元 | 会社、シード、両方の役割（開発元か販売元か）、m | 『Half-Life 2』の開発元 Valve が開発したゲーム |
 | 人気 | deg(g) | 他のプレイヤー 340人が遊んでいるゲーム |
 
-- 説明文は、人気以外で寄与の最も大きい経路の実例だけから作り、実例にない名前や数は書かない。会社は、開発元か販売元かを書く。人数は 3 桁ごとにカンマで区切る。人気の実例しかないときだけ、人気を理由にする。
-- タグの説明文は、1 本のシード（アンカー）と共通するタグだけを書く。全ゲームの 1,000 / 9,192 以上が持つタグ（9,192 本の UCSD では 1,000 本以上で、Multiplayer、Singleplayer など。100 本のグラフでは 11 本以上）を、ありふれたタグと呼ぶ。上位 30 個のタグのうち g が持つものの項 weight(t) / √n(g) を、そのタグを持つシードに w_s の比で分け（シード s の分は w_s · ln(N / df(t)) / √n(g)）、シードごとに足す。実例（3 件まで）のうち、ありふれたタグでないものを持つシードの中で、和が最大のものをアンカーとする（そういうシードがなければ全部のシードから選ぶ。和が小数点以下 12 桁まで同じなら w_s の大きい方、次に appid の小さい方）。実例にアンカーのものがなければ、最初の実例のシードを使う。ありふれたタグは、そのシードの実例にそれ以外のタグがあれば書かない。
-- UCSD で既定の λ を使った C5 の実行（説明用のユーザ 300 人の上位 10 件。`eval/results/static_explanations_v1.json`）では、説明文 3,000 件がすべて共プレイの実例から作られた。タグの説明文は、共プレイの少ないライブのグラフや、λ を変えたときに出る。
-- `eval/explanation_check.py` は、根拠の人数・タグの所属・会社の役割を、別に書いた読み取り専用の Cypher で確かめる。主な結果は、根拠の主張がすべて成り立つ推薦の割合（推薦ごとの有効率、C5）で、主張ごとの割合は補助の表に出す。
+- 説明文は、実例だけから作り、実例にない名前や数は書かない。会社は、開発元か販売元かを書く。人数は 3 桁ごとにカンマで区切る。人気で補ったゲームだけ、人気を理由にする。
+- タグの説明文は、1 本のシード（アンカー）と共通するタグだけを書く。全ゲームの 1,000 / 9,192 以上が持つタグ（9,192 本の UCSD では 1,000 本以上で、Multiplayer、Singleplayer など。100 本のグラフでは 11 本以上）を、ありふれたタグと呼ぶ。上位 30 個のタグのうち g が持つものの項 weight(t) / √n(g) を、そのタグを持つシードに等分し、シードごとに足す。実例（3 件まで）のうち、ありふれたタグでないものを持つシードの中で、和が最大のものをアンカーとする（そういうシードがなければ全部のシードから選ぶ。和が小数点以下 12 桁まで同じなら appid の小さい方）。実例にアンカーのものがなければ、最初の実例のシードを使う。ありふれたタグは、そのシードの実例にそれ以外のタグがあれば書かない。
 
 ### 7.5 実装
 
-- 1 ユーザにつき、経路ごとに Cypher を実行する（`utils/graph_reader.py` の `co_play_scores`、`tag_concept_scores`、`studio_scores`、`game_popularity`）。各経路は、スコアと、そのスコアを生んだ実例を一緒に返す。開発元・販売元と人気は 1 本ずつ。
+- 1 ユーザにつき、経路ごとに Cypher を実行する（`app/api/graph_queries.py` の `co_play_scores`、`tag_concept_scores`、`studio_scores`、`game_popularity`）。各経路は、スコアと、そのスコアを生んだ実例を一緒に返す。開発元・販売元と人気は 1 本ずつ。
 - 共プレイは、シードの名前と人数を読む小さな Cypher 1 本と、シード 64 本ごとに数える Cypher 1 本を実行する。シードごとの co(s, g) を整数のビット欄に詰めて数えるので、数える Cypher 1 本につき、他のプレイヤーを 1 回だけたどる。ビット欄の幅は、先に読んだ人数で決まるので、実行中にグラフへ書き込んではならない。
 - タグは、weight の大きい上位 30 個のタグの表（weight、そのタグを持つシード、df、全ゲーム数 N）を作る Cypher 1 本と、候補ごとに、表のどのタグを持つかと n(g) を返す Cypher 1 本を実行する。アンカーは、おすすめに出すゲームについてだけ Python で選ぶ。
-- 共プレイとタグの項は Python で足す。Cypher の `sum()` と同じく大きい項から順に足すので、結果は、素直に書いた 1 本の Cypher と同じになる。それらの Cypher は `eval/check_reader_equivalence.py` に基準として残し、実際のグラフで照合する。
-- `collect_path_scores()` の結果は JSON で保存でき、`combine()` で λ を変えて並べ直せる。API と評価は、同じ `combine()` を使う。
-- 既定は、シードの重みが 1、共プレイのシードが全部、λ が 1 / 0.1 / 0 / 0（`DEFAULT_SEED_SCHEME`、`DEFAULT_PATH_WEIGHTS`。検証用のユーザで選んだ。8.5）。シードを全部使うので、遊んだゲームの多いユーザほど、共プレイに時間がかかる。検証用のユーザ各層 5 人で `recommend_games()`（上位 10 件）を測ると、中央値は層 1 で 0.21 秒、2-3 で 0.43 秒、4-10 で 0.52 秒、11+ で 1.6 秒（5 人中の最大は、可視のゲームが 232 本のユーザの 4.3 秒）だった。可視のゲームが 1,307 本のユーザは 10.9 秒、3,053 本のユーザは 23.1 秒かかる。共プレイのシードを 10 本にした旧設定では、どれも 0.9 秒以内。データベースがほかの処理をしていないとき（ロードアベレージ 3 前後）に測った（`eval/static_latency.py` → `eval/results/static_latency_v1.json`）。
-- 改良前の方法（v0）は、比較のため `app/api/static_recommend_v0.py` に残す（`python -m eval.evaluate --rankers ... graph_v0`）。
+- 共プレイとタグの項は Python で足す。Cypher の `sum()` と同じく大きい項から順に足すので、結果は、素直に書いた 1 本の Cypher と同じになる。
+- シードを全部使うので、遊んだゲームの多いユーザほど、共プレイに時間がかかる。
 
 ### 7.6 LLM が経路を選ぶおすすめ
 
-LLM（既定は `qwen3.5:9b`）が、ユーザ情報から好みを読み、グラフのどの経路でおすすめを探すかを決める。λ も学習も使わない。
+LLM（既定は `qwen3.5:9b`）が、ユーザ情報から好みを読み、グラフのどの経路でおすすめを探すかを決める。学習は使わない。
 
 1. LLM に渡すもの: 遊んだゲーム（時間の長い 15 本）、直近 2 週間のゲーム、その人らしさの強いタグ 15 個（7.2 の weight の順。7.4 の「ありふれたタグ」は除き、別に名前だけ見せる）、2 本以上遊んだ会社、遊んだゲームのレビューでほめられている観点、同じゲームを遊んだ人の数。
 2. LLM が答えるもの: 好みの出ているゲーム（3 本まで）、好み、経路、足す条件。文で書くのは好みだけで、ほかは番号で選ぶ。Cypher は書かせず、答えに合わせてプログラムが固定のクエリを実行する。
@@ -414,7 +412,7 @@ LLM（既定は `qwen3.5:9b`）が、ユーザ情報から好みを読み、グ�
 | `studio` | s → `DEVELOPED_BY` / `PUBLISHED_BY` → `Studio` ← g | 7.2 の開発元・販売元 |
 | `review` | s ← おすすめのレビュー → `MENTIONS` → 観点 ← `MENTIONS` ← おすすめのレビュー → g | タグと同じ式で、タグの代わりに観点を使う |
 
-どのスコアも w_s は 1。前期の候補パスのうち、共通の属性（P1）、同じゲームを遊んだ人（P2）、レビューで確かめた属性（P4）、ブランド（P5）に当たる。遊んだ順番を使うもの（P3）は、`PLAYED` に日時がないので作れない。
+前期の候補パスのうち、共通の属性（P1）、同じゲームを遊んだ人（P2）、レビューで確かめた属性（P4）、ブランド（P5）に当たる。遊んだ順番を使うもの（P3）は、`PLAYED` に日時がないので作れない。
 
 | 条件 | 先に並べるゲーム |
 |---|---|
@@ -430,284 +428,40 @@ LLM（既定は `qwen3.5:9b`）が、ユーザ情報から好みを読み、グ�
 - Ollama につながらないとき、時間内に答えないとき、答えが使えないときは、条件なしの共プレイにする（`default`）。
 - 共プレイのクエリは、LLM が考えている間に実行しておく。
 - 選んだ経路は 1 時間覚えておき、同じ人にもう一度聞かない（API を再起動すると消える）。
-- 評価では、`recommend_home()` に隠すゲームを `hidden_appids` で渡す。そのゲームは、LLM に渡す情報にも、クエリにも入らない。1 回ごとに LLM を 1 回呼ぶ。温度 0、シード固定でも、同じ人への答え（選ぶタグなど）がたまに変わる。
-- モデル、Ollama の URL、待ち時間は、`.env` の `HOME_PATH_MODEL`、`HOME_PATH_BASE_URL`（既定は `http://ollama:11434`。`/v1` は付けない）、`HOME_PATH_TIMEOUT`（秒、既定は 45）で変えられる。
-
-使う前に、Ollama を起動してモデルを取得する。
-
-```bash
-docker compose --profile llm up -d ollama                       # GPU を使う場合は 2 節
-docker compose --profile llm exec ollama ollama pull qwen3.5:9b   # モデルの取得（初回のみ）
-```
-
-動作を確かめたのは、Mac の Ollama 0.40.25。2 節の `0.11.11` は qwen3.5 が出る前の版なので、その版を使うサーバでは、`HOME_PATH_MODEL` に別のモデルを指定する（ほかのモデルでの精度は測っていない）。
+- 評価で使うときは、`recommend_static()` に隠すゲームを `hidden_appids` で渡す。そのゲームは、LLM に渡す情報にも、クエリにも入らない。1 回ごとに LLM を 1 回呼ぶ。温度 0、シード固定でも、同じ人への答え（選ぶタグなど）がたまに変わる。
+- モデルは `STATIC_PATH_MODEL`（2節）、待ち時間は `STATIC_PATH_TIMEOUT`（秒、既定は 45）で変えられる。
 
 ## 8. オフライン評価
 
-UCSD のグラフで、ユーザが遊んだゲームを 1 本隠し、各手法がそのゲームを何位に置くかを測る。手順、比べる行、設定の選び方、判定は、検証用とテスト用の結果が出る前に `eval/results/static_plan_v1.json` に決めてコミットした（8.1-8.4 はその要約）。表の数字は `eval/static_eval.py` の `report` が、`eval/results/` の結果のファイルから出す（C5 は `eval/explanation_check.py` の結果）。表の下の注記には、計画にない確認と事後の分析の数字もあり、そう断ったうえで、出したスクリプトと結果のファイルを書く。
+結果は `eval/results/` に置く。
 
-### 8.1 手順
+### 8.1 静的なおすすめ
 
-- 対象: 2 本以上遊んだプレイヤー 64,670 人。可視のゲーム数（遊んだ本数 − 1）で、1 / 2-3 / 4-10 / 11+ の 4 層に分ける。
-- キー sha256('static-rec-eval-v1:user:' + player_id) の小さい 1,000 人を検証用、残りの 63,670 人をテスト用のプールとする。検証用のユーザは、設定の選択（8.4）と C1 にだけ使う。
-- テスト用のユーザ: プールのうち、層 1 と 2-3 の全員、層 4-10 のキーの小さい 1,500 人、層 11+ の 2,500 人。
-- 隠すゲーム: ユーザの遊んだゲームを sha256('static-rec-eval-v1:hide:' + player_id + ':' + appid) の小さい順に並べ、rep r（r = 0, 1, 2）では r + 1 番目を隠す。rep の数は min(3, 遊んだ本数) で、1 回に隠すのは 1 本。
-- v0 用（`graph_v0` との比較）、説明用（C5）、偏り用（8.3 のカバレッジなど）のユーザは、テスト用のユーザからキーの順に取り、rep 0 だけを使う。偏り用は、1,000 人を W_s に比例させて層に分ける（最大剰余法）。
-- 層の重み W_s は、プールの層 s の人数 ÷ 63,670。
-- 分割は `eval/static_split.py` が作る（`eval/results/static_split_v1.json`）。分割には `PLAYED` の数と sha256 を記録してあり、グラフがこれと違えば評価は動かない。タグと開発元・販売元のつながり（`HAS_TAG`、`DEVELOPED_BY`、`PUBLISHED_BY`）の sha256 は、保存した経路スコアと調整の結果に記録し、違えば動かない。
-
-| ユーザ | 1 | 2-3 | 4-10 | 11+ | 計 | 評価の回数 |
-|---|---|---|---|---|---|---|
-| 対象 | 2,346 | 3,914 | 9,991 | 48,419 | 64,670 | |
-| 検証用 | 44 | 67 | 163 | 726 | 1,000 | 2,956 |
-| テスト用のプール | 2,302 | 3,847 | 9,828 | 47,693 | 63,670 | |
-| テスト用 | 2,302 | 3,847 | 1,500 | 2,500 | 10,149 | 28,145 |
-| v0 用 | 500 | 500 | 500 | 500 | 2,000 | 2,000 |
-| 説明用 | 75 | 75 | 75 | 75 | 300 | 300 |
-| 偏り用 | 36 | 61 | 154 | 749 | 1,000 | 1,000 |
-
-### 8.2 比べる行
-
-| 行 | 内容 |
-|---|---|
-| `popularity` | 人気順（`eval/rankers.py`）。評価するユーザの記録を除いて数え、同数なら appid 順 |
-| `item_knn` | Item-KNN（`eval/rankers.py`）。可視のゲームとのコサイン類似度の和。評価するユーザの記録を除き、float32 で計算する |
-| `graph_v0` | 改良前の方法（`app/api/static_recommend_v0.py`）。上位 50 件しか返さないので、51 位以下は外れとする。v0 用と偏り用のユーザだけで実行する |
-| `graph_v1_default` | 調整前の設定。λ は 1 / 1 / 0.5 / 0.1、開発元・販売元は最大値で割る（旧規則）、w_s = ln(1 + プレイ時間)、共プレイのシードは上位 10 本 |
-| `graph_tuned` | 8.4 の規則で選び、コードの既定値にした設定 |
-| `graph_tuned_minus_peer`、`_tag`、`_studio`、`_pop` | `graph_tuned` の λ を 1 つだけ 0 にしたもの（ほかは調整し直さない） |
-| `peer_only` | 選んだシードの決め方で、共プレイだけ（λ_peer = 1、ほかは 0） |
-| `content_only` | 選んだシードの決め方で、タグと開発元・販売元だけ（選んだ λ。両方とも 0 なら両方 1） |
-| `pop_only` | 人気だけ（λ_pop = 1、ほかは 0）。`popularity` と同じ順位になるかの確認 |
-
-- グラフの行は、`collect_path_scores()` の経路スコアを保存しておき、`combine()` で λ を変えて並べる。順位は、9,192 本から可視のゲームを除いたすべて（誰も遊んでいないゲームを含む）の中での順位。`popularity` と `item_knn` は、誰かが遊んだ 8,523 本の中での順位。
-- シードの決め方（`SeedScheme`）は 6 通り。w_s を ln(1 + プレイ時間)（`log1p`）か 1（`uniform`）にし、共プレイのシードを、プレイ時間の長い上位 10 本、30 本、全部のどれかにする（`log1p_10` … `uniform_all`）。タグと開発元・販売元は、常にシードを全部使う。
-- `graph_v0` 以外の行は、テスト用のユーザのすべての rep で並べる。`graph_v0` との比較は、v0 用のユーザの rep 0 だけで行い、ほかの行も同じ回を使う。
-
-### 8.3 評価指標
-
-隠したゲームの順位を r とする（`graph_v0` の上位 50 件にないときは外れ）。K は 10、20、50 で、主な指標は NDCG@10。HR と NDCG は、ユーザごとに rep の平均をとってから、8.4 のように推定する。
-
-| 指標 | 定義 |
-|---|---|
-| HR@K | r が K 以下なら 1、そうでなければ 0 |
-| NDCG@K | r が K 以下なら 1 / log2(r + 1)、そうでなければ 0 |
-| カバレッジ@K | 偏り用のユーザ（n = 1,000、rep 0）の上位 K 件に、1 度でも現れたゲームの数 ÷ 8,523（誰かが遊んだゲームの数。ユーザ平均はしない）。誰も遊んでいないゲームも分子に数え、その数を別に示す |
-| 多様性@K | 上位 K 件から 2 本を選ぶすべての組について、タグ集合の距離（1 − Jaccard 係数）を求め、平均する。タグは、`rank` が 10 以下か `rank` のない `HAS_TAG` の `tag_id` で、機能（`Feature`）を含み、名前が同じジャンルとユーザタグを別に数える（7.2 のタグの経路とは違う） |
-| 新規性@K | 上位 K 件のゲームの −log2(p) の平均。p は、そのゲームを遊んだプレイヤー数 ÷ 全プレイヤー数（67,894）で、評価するユーザも数える。誰も遊んでいないゲームは 1 人とする |
-| 人気上位 100 本の割合 | 上位 K 件の枠のうち、遊んだプレイヤーの多い 100 本（同数なら appid 順）が占める割合 |
-
-- カバレッジ、多様性、新規性、人気上位 100 本の割合は、K = 10 とし、偏り用のユーザについて、すべての行（`graph_v0` を含む）で求める。多様性と新規性は、ユーザで平均する。
-
-### 8.4 統計、設定の選び方、判定
-
-- 推定値は事後層別とする。ユーザごとの値の層ごとの平均を、W_s で重み付けして足す。全体、1-3（層 1 と 2-3 を、その 2 層の W_s で足す）、各層について出す。
-- 信頼区間は、層の中でユーザを選び直すブートストラップで求める（B = 10,000、numpy の `default_rng(0)`、パーセンタイル法の 95% 区間）。層ごとの B 回の選び直しをすべての行で共有するので、行どうしの差は対応のある比較になる。差の両側 p 値は、B 個の差のうち 0 以下と 0 以上の少ない方の数を m として、min(1, 2(m + 1) / (B + 1))。絶対値が 1e-12 以下の差は 0 とする（紙の上では 0 の差に残る float の誤差）。
-- 隠したゲームのプレイ時間（1 時間未満・以上）と、Valve が開発または販売したゲームかどうかで分けた結果は、記述的なものとして出す。ユーザごとに、グループに入る rep の指標の和と、その回数を、それぞれ rep の数で割り、両者の事後層別の平均の比を推定値とする。差は NDCG@10 だけ。
-
-設定の選び方（検証用のユーザだけで行う）:
-
-- 候補は、λ_peer = 1、λ_tag ∈ {0, 0.1, 0.25, 0.5, 1}、λ_studio ∈ {0, 0.5, 1, 2}（Σ_s w_s で割る）、λ_pop ∈ {0, 0.1, 0.25, 0.5} と、6 通りのシードの決め方を組み合わせた 480 通り。`graph_v1_default` は比べるだけで、候補にしない。
-- 目的関数は、検証用のユーザでの事後層別の NDCG@10（全体）。
-- 目的関数が最大の設定を best とする。best より小さい分が、その差のブートストラップ標準誤差（B = 2,000、`default_rng(0)`）以内の設定のうち、次の順で最初のものを選ぶ: 共プレイのシードが 10 本、30 本、全部の順 → w_s が ln(1 + プレイ時間)、1 の順 → λ_tag、λ_studio、λ_pop のうち 0 が多い → Σλ が小さい → (λ_tag, λ_studio, λ_pop) が小さい。
-- 選んだ設定は、テストの前に、調整の結果（`static_tuning_v1.json`）と一緒に `DEFAULT_PATH_WEIGHTS` と `DEFAULT_SEED_SCHEME` としてコミットする。テストは、調整の結果が、同じ計画、分割、グラフで、検証用のユーザで 480 通りすべてを並べたもので、その行からこの規則で選ぶと同じ設定になり、選んだ設定がコードの既定値と同じでなければ動かない。テストの結果を見てから、調整し直すことはしない。
-
-判定は次の 5 つで、ほかの結果はすべて記述的なものとする。結果にかかわらず、すべての行、差、判定を報告する。
-
-| | 比べるもの | 成立の条件 |
-|---|---|---|
-| C1 | 実装の確認。検証用のユーザのすべての rep で、`peer_only`（`uniform_all`）と `item_knn`、`pop_only` と `popularity` の順位 | 順位が同じか、両方とも 50 位より下である割合が、どちらも 99.9% 以上 |
-| C2 | `peer_only` − `item_knn`（全体、NDCG@10） | 95% CI が [−0.01, +0.01] の内側。このときだけ同等とする |
-| C3 | `graph_tuned` − `peer_only`（NDCG@10）。主は全体、副は 1-3 | 2 つの p 値に Holm の方法（2 つの検定を合わせた有意水準 0.05）を使う。p の小さい方を 0.025 で、それが棄却されたら他方を 0.05 で判定し、棄却されて差が正なら成立。C3 の判定は主の結果。97.5% CI も示す |
-| C4 | `graph_tuned` − `popularity` と `graph_tuned` − `item_knn`（全体、NDCG@10） | 95% CI の下限が、それぞれ 0 と −0.01 より大きい |
-| C5 | 説明用のユーザ（rep 0、上位 10 件）で、現行の推薦のうち、根拠の主張がすべて成り立つものの割合（`eval/explanation_check.py` が `eval/results/static_explanations_v1.json` に書く） | 1.0。v0 の値と、ユーザを選び直すブートストラップの CI は、参考として示す。ファイルができるまでは未確定 |
-
-### 8.5 調整の結果
-
-`eval/results/static_tuning_v1.json` から `report` で作った表。
-
-#### 調整（検証用のユーザ 1,000 人、2,956 回）
-
-| 設定 | シード | λ（共プレイ / タグ / 開発元・販売元 / 人気） | 開発元・販売元の割り方 | NDCG@10 | HR@10 | graph_v1_default との差（NDCG@10） |
-|---|---|---|---|---|---|---|
-| 選んだ設定 | 1、全部 | 1 / 0.1 / 0 / 0 | Σ_s w_s | 0.1776 | 0.2804 | +0.0505 [+0.0410, +0.0602] |
-| 目的関数が最大の設定 | 1、全部 | 1 / 0.1 / 0 / 0 | Σ_s w_s | 0.1776 | 0.2804 | +0.0505 [+0.0410, +0.0602] |
-| graph_v1_default | ln(1 + プレイ時間)、上位 10 本 | 1 / 1 / 0.5 / 0.1 | 最大値 | 0.1271 | 0.2248 | +0.0000 [+0.0000, +0.0000] |
-
-推定値は事後層別、CI は対応のあるブートストラップ（B = 2,000）。最大の設定との差が 1 SE 以内の設定は 17 個。
-
-#### C1（実装の確認、検証用のユーザ 2,956 回）
-
-| 確認 | 比べる手法 | 一致（順位が同じか、両方 50 位より下） | % |
-|---|---|---|---|
-| peer_only_uniform_all | item_knn | 2,956 / 2,956 | 100.00% |
-| pop_only | popularity | 2,956 / 2,956 | 100.00% |
-
-判定: 成立
-
-#### 調整について
-
-- 1 SE 以内の 17 個は、すべて `uniform_all`（w_s = 1、共プレイのシードが全部）だった。シードの決め方ごとの最大は、`log1p_10` 0.1658、`log1p_30` 0.1676、`log1p_all` 0.1679、`uniform_10` 0.1737、`uniform_30` 0.1754、`uniform_all` 0.1776。17 個のうち選ぶ順で最初に来たのは、目的関数が最大の設定そのものだった。
-- タグの効果は小さい。λ_tag を 0 にすると（ほかは同じ）、NDCG@10 は 0.0022 下がる（SE 0.0014）。
-- w_s を 1 にし、共プレイのシードを全部にして良くなったのは、隠したゲームのプレイ時間が 10 時間未満の回だった。共プレイだけで比べると、`uniform_all` − `log1p_10` は 1 時間未満で +0.017 [+0.010, +0.024]、1〜10 時間で +0.016 [+0.010, +0.022]、10 時間以上で −0.001 [−0.011, +0.008] だった。このうち w_s を 1 にした分（`uniform_10` − `log1p_10`）は +0.007 / +0.004 / +0.002、シードを全部にした分（`uniform_all` − `uniform_10`）は +0.010 / +0.012 / −0.003 で、多くはシードを全部にした分である（検証用のユーザ、計画にない事後の分析。`eval/static_posthoc.py` → `eval/results/static_posthoc_v1.json`）。目的関数は隠したゲームをプレイ時間によらず数えるので、少しだけ遊んだゲームも当てる設定が有利になる。
-
-### 8.6 結果
-
-`eval/results/static_test_v1.json`（テスト用のユーザで 1 回だけ実行）と `eval/results/static_explanations_v1.json`（C5）から `report` で作った表。
-
-#### 全体（テスト用のユーザ 10,149 人、28,145 回、事後層別、[95% CI]）
-
-| 手法 | NDCG@10 | HR@10 | NDCG@20 | HR@20 | NDCG@50 | HR@50 |
-|---|---|---|---|---|---|---|
-| popularity | 0.1396 [0.1346, 0.1447] | 0.2276 [0.2203, 0.2350] | 0.1587 | 0.3036 | 0.1825 | 0.4237 |
-| item_knn | 0.1679 [0.1626, 0.1733] | 0.2720 [0.2643, 0.2796] | 0.1887 | 0.3545 | 0.2159 | 0.4920 |
-| graph_v1_default | 0.1274 [0.1227, 0.1322] | 0.2256 [0.2183, 0.2331] | 0.1491 | 0.3117 | 0.1763 | 0.4490 |
-| graph_tuned | 0.1706 [0.1652, 0.1759] | 0.2752 [0.2676, 0.2829] | 0.1925 | 0.3623 | 0.2199 | 0.5009 |
-| graph_tuned_minus_peer | 0.0286 [0.0264, 0.0309] | 0.0513 [0.0474, 0.0551] | 0.0361 | 0.0813 | 0.0497 | 0.1507 |
-| graph_tuned_minus_tag | 0.1679 [0.1626, 0.1733] | 0.2720 [0.2643, 0.2796] | 0.1887 | 0.3545 | 0.2159 | 0.4920 |
-| graph_tuned_minus_studio | 0.1706 [0.1652, 0.1759] | 0.2752 [0.2676, 0.2829] | 0.1925 | 0.3623 | 0.2199 | 0.5009 |
-| graph_tuned_minus_pop | 0.1706 [0.1652, 0.1759] | 0.2752 [0.2676, 0.2829] | 0.1925 | 0.3623 | 0.2199 | 0.5009 |
-| peer_only | 0.1679 [0.1626, 0.1733] | 0.2720 [0.2643, 0.2796] | 0.1887 | 0.3545 | 0.2159 | 0.4920 |
-| content_only | 0.0286 [0.0264, 0.0309] | 0.0513 [0.0474, 0.0551] | 0.0361 | 0.0813 | 0.0497 | 0.1507 |
-| pop_only | 0.1396 [0.1346, 0.1447] | 0.2276 [0.2203, 0.2350] | 0.1587 | 0.3036 | 0.1825 | 0.4237 |
-
-#### 層ごとの NDCG@10（可視のゲーム数、人数）
-
-| 手法 | 1 (2,302) | 2-3 (3,847) | 4-10 (1,500) | 11+ (2,500) | 1-3 (6,149) | 全体 (10,149) |
-|---|---|---|---|---|---|---|
-| popularity | 0.2426 | 0.2299 | 0.1929 | 0.1164 | 0.2346 | 0.1396 |
-| item_knn | 0.2524 | 0.2752 | 0.2360 | 0.1411 | 0.2667 | 0.1679 |
-| graph_v1_default | 0.1733 | 0.1906 | 0.1783 | 0.1096 | 0.1841 | 0.1274 |
-| graph_tuned | 0.2491 | 0.2787 | 0.2427 | 0.1432 | 0.2676 | 0.1706 |
-| graph_tuned_minus_peer | 0.0488 | 0.0669 | 0.0535 | 0.0194 | 0.0601 | 0.0286 |
-| graph_tuned_minus_tag | 0.2524 | 0.2752 | 0.2360 | 0.1411 | 0.2667 | 0.1679 |
-| graph_tuned_minus_studio | 0.2491 | 0.2787 | 0.2427 | 0.1432 | 0.2676 | 0.1706 |
-| graph_tuned_minus_pop | 0.2491 | 0.2787 | 0.2427 | 0.1432 | 0.2676 | 0.1706 |
-| peer_only | 0.2524 | 0.2752 | 0.2360 | 0.1411 | 0.2667 | 0.1679 |
-| content_only | 0.0488 | 0.0669 | 0.0535 | 0.0194 | 0.0601 | 0.0286 |
-| pop_only | 0.2426 | 0.2299 | 0.1929 | 0.1164 | 0.2346 | 0.1396 |
-
-#### 差（NDCG@10、[95% CI]）
-
-| 比較 | 全体 | 1-3 | 1 | 2-3 | 4-10 | 11+ |
-|---|---|---|---|---|---|---|
-| peer_only − item_knn | +0.0000 [+0.0000, +0.0000] | +0.0000 [+0.0000, +0.0000] | +0.0000 [+0.0000, +0.0000] | +0.0000 [+0.0000, +0.0000] | +0.0000 [+0.0000, +0.0000] | +0.0000 [+0.0000, +0.0000] |
-| graph_tuned − peer_only | +0.0026 [+0.0015, +0.0038] | +0.0009 [-0.0004, +0.0023] | -0.0033 [-0.0053, -0.0013] | +0.0035 [+0.0018, +0.0052] | +0.0066 [+0.0040, +0.0094] | +0.0020 [+0.0006, +0.0034] |
-| graph_tuned − popularity | +0.0309 [+0.0282, +0.0337] | +0.0330 [+0.0273, +0.0386] | +0.0065 [-0.0049, +0.0179] | +0.0488 [+0.0428, +0.0548] | +0.0498 [+0.0429, +0.0569] | +0.0268 [+0.0234, +0.0303] |
-| graph_tuned − item_knn | +0.0026 [+0.0015, +0.0038] | +0.0009 [-0.0004, +0.0023] | -0.0033 [-0.0053, -0.0013] | +0.0035 [+0.0018, +0.0052] | +0.0066 [+0.0040, +0.0094] | +0.0020 [+0.0006, +0.0034] |
-| graph_tuned − graph_v1_default | +0.0431 [+0.0390, +0.0472] | +0.0835 [+0.0791, +0.0879] | +0.0758 [+0.0685, +0.0832] | +0.0881 [+0.0825, +0.0937] | +0.0644 [+0.0562, +0.0727] | +0.0336 [+0.0283, +0.0386] |
-| graph_tuned − graph_tuned_minus_peer | +0.1420 [+0.1363, +0.1476] | +0.2075 [+0.2012, +0.2139] | +0.2004 [+0.1891, +0.2116] | +0.2118 [+0.2044, +0.2195] | +0.1892 [+0.1780, +0.2005] | +0.1238 [+0.1166, +0.1307] |
-| graph_tuned − graph_tuned_minus_tag | +0.0026 [+0.0015, +0.0038] | +0.0009 [-0.0004, +0.0023] | -0.0033 [-0.0053, -0.0013] | +0.0035 [+0.0018, +0.0052] | +0.0066 [+0.0040, +0.0094] | +0.0020 [+0.0006, +0.0034] |
-| graph_tuned − graph_tuned_minus_studio | +0.0000 [+0.0000, +0.0000] | +0.0000 [+0.0000, +0.0000] | +0.0000 [+0.0000, +0.0000] | +0.0000 [+0.0000, +0.0000] | +0.0000 [+0.0000, +0.0000] | +0.0000 [+0.0000, +0.0000] |
-| graph_tuned − graph_tuned_minus_pop | +0.0000 [+0.0000, +0.0000] | +0.0000 [+0.0000, +0.0000] | +0.0000 [+0.0000, +0.0000] | +0.0000 [+0.0000, +0.0000] | +0.0000 [+0.0000, +0.0000] | +0.0000 [+0.0000, +0.0000] |
-| graph_tuned − content_only | +0.1420 [+0.1363, +0.1476] | +0.2075 [+0.2012, +0.2139] | +0.2004 [+0.1891, +0.2116] | +0.2118 [+0.2044, +0.2195] | +0.1892 [+0.1780, +0.2005] | +0.1238 [+0.1166, +0.1307] |
-| item_knn − popularity | +0.0283 [+0.0256, +0.0310] | +0.0320 [+0.0265, +0.0376] | +0.0098 [-0.0013, +0.0210] | +0.0453 [+0.0396, +0.0511] | +0.0431 [+0.0368, +0.0499] | +0.0247 [+0.0214, +0.0281] |
-| pop_only − popularity | +0.0000 [+0.0000, +0.0000] | +0.0000 [+0.0000, +0.0000] | +0.0000 [+0.0000, +0.0000] | +0.0000 [+0.0000, +0.0000] | +0.0000 [+0.0000, +0.0000] | +0.0000 [+0.0000, +0.0000] |
-
-#### 判定
-
-|  | 内容 | 値 | 判定 |
-|---|---|---|---|
-| C1 | peer_only（uniform_all）と item_knn、pop_only と popularity の一致率が 99.9% 以上 | 100.00%, 100.00% | 成立 |
-| C2 | peer_only − item_knn の 95% CI が [−0.01, +0.01] の内側（同等） | +0.0000 [+0.0000, +0.0000] | 成立 |
-| C3（主） | graph_tuned − peer_only > 0（全体、Holm、97.5% CI） | +0.0026 [+0.0014, +0.0040], p(Holm) = 0.0004 | 成立 |
-| C3（副） | graph_tuned − peer_only > 0（1-3、Holm、97.5% CI） | +0.0009 [-0.0005, +0.0024], p(Holm) = 0.1540 | 不成立 |
-| C4 | graph_tuned − popularity の 95% CI の下限 > +0 | +0.0309 [+0.0282, +0.0337] | 成立 |
-| C4 | graph_tuned − item_knn の 95% CI の下限 > -0.01 | +0.0026 [+0.0015, +0.0038] | 成立 |
-| C5 | 現行の推薦の根拠が、推薦ごとに全部成り立つ割合 = 1.0（v0 は参考） | 1.0000（v0 0.7010 [0.6783, 0.7233]; 事後層別 0.5950 [0.5482, 0.6398]） | 成立 |
-
-#### v0 との比較（v0 用のユーザ 2,000 人、rep 0、[95% CI]）
-
-| 手法 | NDCG@10 | HR@10 |
-|---|---|---|
-| popularity | 0.1562 [0.1370, 0.1763] | 0.2563 [0.2283, 0.2848] |
-| item_knn | 0.1869 [0.1662, 0.2088] | 0.2969 [0.2673, 0.3271] |
-| graph_v0 | 0.1373 [0.1182, 0.1572] | 0.2117 [0.1853, 0.2390] |
-| graph_v1_default | 0.1403 [0.1220, 0.1591] | 0.2363 [0.2098, 0.2648] |
-| graph_tuned | 0.1909 [0.1698, 0.2126] | 0.3036 [0.2736, 0.3341] |
-| graph_tuned_minus_peer | 0.0279 [0.0217, 0.0346] | 0.0546 [0.0414, 0.0689] |
-| graph_tuned_minus_tag | 0.1869 [0.1662, 0.2088] | 0.2969 [0.2673, 0.3271] |
-| graph_tuned_minus_studio | 0.1909 [0.1698, 0.2126] | 0.3036 [0.2736, 0.3341] |
-| graph_tuned_minus_pop | 0.1909 [0.1698, 0.2126] | 0.3036 [0.2736, 0.3341] |
-| peer_only | 0.1869 [0.1662, 0.2088] | 0.2969 [0.2673, 0.3271] |
-| content_only | 0.0279 [0.0217, 0.0346] | 0.0546 [0.0414, 0.0689] |
-| pop_only | 0.1562 [0.1370, 0.1763] | 0.2563 [0.2283, 0.2848] |
-
-| 比較 | 全体 | 1-3 | 1 | 2-3 | 4-10 | 11+ |
-|---|---|---|---|---|---|---|
-| graph_tuned − graph_v0 | +0.0535 [+0.0394, +0.0680] | +0.0959 [+0.0787, +0.1133] | +0.1677 [+0.1401, +0.1956] | +0.0530 [+0.0309, +0.0750] | +0.0533 [+0.0328, +0.0745] | +0.0481 [+0.0301, +0.0668] |
-| graph_v1_default − graph_v0 | +0.0030 [-0.0085, +0.0145] | +0.0246 [+0.0115, +0.0376] | +0.0962 [+0.0787, +0.1139] | -0.0182 [-0.0357, -0.0002] | -0.0051 [-0.0219, +0.0116] | +0.0019 [-0.0127, +0.0167] |
-| item_knn − graph_v0 | +0.0495 [+0.0349, +0.0649] | +0.0946 [+0.0767, +0.1126] | +0.1665 [+0.1382, +0.1951] | +0.0516 [+0.0286, +0.0748] | +0.0479 [+0.0279, +0.0692] | +0.0440 [+0.0251, +0.0638] |
-
-#### 隠したゲームで分けた結果（記述的、NDCG@10、[95% CI]）
-
-| 手法 | 1 時間未満（7,398 回、事後層別 27.8%） | 1 時間以上（20,747 回、事後層別 72.2%） | Valve の作品（6,722 回、事後層別 15.0%） | Valve 以外（21,423 回、事後層別 85.0%） |
-|---|---|---|---|---|
-| popularity | 0.0538 [0.0482, 0.0597] | 0.1727 [0.1662, 0.1792] | 0.5920 [0.5739, 0.6098] | 0.0597 [0.0563, 0.0631] |
-| item_knn | 0.0734 [0.0674, 0.0797] | 0.2043 [0.1974, 0.2113] | 0.5880 [0.5715, 0.6040] | 0.0937 [0.0895, 0.0980] |
-| graph_v1_default | 0.0611 [0.0552, 0.0672] | 0.1529 [0.1470, 0.1590] | 0.5045 [0.4888, 0.5202] | 0.0608 [0.0573, 0.0642] |
-| graph_tuned | 0.0758 [0.0695, 0.0823] | 0.2070 [0.2001, 0.2141] | 0.5926 [0.5763, 0.6088] | 0.0960 [0.0917, 0.1003] |
-| graph_tuned_minus_peer | 0.0231 [0.0197, 0.0269] | 0.0307 [0.0280, 0.0334] | 0.0759 [0.0675, 0.0848] | 0.0203 [0.0181, 0.0224] |
-| graph_tuned_minus_tag | 0.0734 [0.0674, 0.0797] | 0.2043 [0.1974, 0.2113] | 0.5880 [0.5715, 0.6040] | 0.0937 [0.0895, 0.0980] |
-| graph_tuned_minus_studio | 0.0758 [0.0695, 0.0823] | 0.2070 [0.2001, 0.2141] | 0.5926 [0.5763, 0.6088] | 0.0960 [0.0917, 0.1003] |
-| graph_tuned_minus_pop | 0.0758 [0.0695, 0.0823] | 0.2070 [0.2001, 0.2141] | 0.5926 [0.5763, 0.6088] | 0.0960 [0.0917, 0.1003] |
-| peer_only | 0.0734 [0.0674, 0.0797] | 0.2043 [0.1974, 0.2113] | 0.5880 [0.5715, 0.6040] | 0.0937 [0.0895, 0.0980] |
-| content_only | 0.0231 [0.0197, 0.0269] | 0.0307 [0.0280, 0.0334] | 0.0759 [0.0675, 0.0848] | 0.0203 [0.0181, 0.0224] |
-| pop_only | 0.0538 [0.0482, 0.0597] | 0.1727 [0.1662, 0.1792] | 0.5920 [0.5739, 0.6098] | 0.0597 [0.0563, 0.0631] |
-| graph_tuned − item_knn | +0.0023 [+0.0012, +0.0036] | +0.0028 [+0.0013, +0.0042] | +0.0046 [-0.0000, +0.0093] | +0.0023 [+0.0013, +0.0033] |
-| graph_tuned − peer_only | +0.0023 [+0.0012, +0.0036] | +0.0028 [+0.0013, +0.0042] | +0.0046 [-0.0000, +0.0093] | +0.0023 [+0.0013, +0.0033] |
-| graph_tuned − popularity | +0.0220 [+0.0178, +0.0264] | +0.0344 [+0.0309, +0.0379] | +0.0006 [-0.0099, +0.0115] | +0.0363 [+0.0336, +0.0390] |
-
-#### 推薦の偏り（1,000 人、rep 0、上位 10 件）
-
-| 手法 | カバレッジ@10（÷ 8,523） | 現れたゲーム | 誰も遊んでいないゲーム | 多様性@10 | 新規性@10 | 人気上位 100 本の割合 |
-|---|---|---|---|---|---|---|
-| popularity | 0.0054 | 46 | 0 | 0.7608 | 1.7339 | 100.0% |
-| item_knn | 0.0266 | 227 | 0 | 0.7570 | 2.0232 | 98.1% |
-| graph_v0 | 0.0609 | 519 | 5 | 0.6677 | 3.0983 | 71.7% |
-| graph_v1_default | 0.0550 | 469 | 0 | 0.6936 | 2.8741 | 68.6% |
-| graph_tuned | 0.0275 | 234 | 0 | 0.7478 | 2.0358 | 97.9% |
-| graph_tuned_minus_peer | 0.1104 | 941 | 11 | 0.5613 | 6.5714 | 13.1% |
-| graph_tuned_minus_tag | 0.0266 | 227 | 0 | 0.7570 | 2.0232 | 98.1% |
-| graph_tuned_minus_studio | 0.0275 | 234 | 0 | 0.7478 | 2.0358 | 97.9% |
-| graph_tuned_minus_pop | 0.0275 | 234 | 0 | 0.7478 | 2.0358 | 97.9% |
-| peer_only | 0.0266 | 227 | 0 | 0.7570 | 2.0232 | 98.1% |
-| content_only | 0.1104 | 941 | 11 | 0.5613 | 6.5714 | 13.1% |
-| pop_only | 0.0054 | 46 | 0 | 0.7608 | 1.7339 | 100.0% |
-
-#### 結果と限界
-
-- 判定: C1〜C5 はすべて成立した。C3 は主（全体）の結果で判定し、副（1-3）は成立しなかった（+0.0009、Holm の p = 0.154）。
-- 選んだ設定は、Item-KNN にタグを少し足したものになった。テスト用のユーザでも、`peer_only` と `item_knn` の順位は 28,145 回のうち 28,104 回で同じで、残りの 41 回も両方 50 位より下だった（C2 の差は 0）。λ_studio と λ_pop が 0 なので、`graph_tuned` は `_minus_studio`、`_minus_pop` と同じで、`_minus_tag` は `peer_only` と、`_minus_peer` は `content_only` と同じになる。
-- タグを足した分は、全体で +0.0026（NDCG@10 の約 1.5%）。層 1 では逆に下がる（−0.0033 [−0.0053, −0.0013]）。層 1 では `popularity` との差も 0 と区別できない（+0.0065 [−0.0049, +0.0179]）。
-- 調整前の `graph_v1_default` より +0.0431、改良前の v0 より +0.0535（v0 用のユーザ）高い。`graph_v1_default` と v0 の差は 0 と区別できない（+0.0030 [−0.0085, +0.0145]）。どちらも `popularity` より低かった（全体で `graph_v1_default` 0.1274、`popularity` 0.1396。v0 用のユーザで v0 0.1373、`graph_v1_default` 0.1403、`popularity` 0.1562）。
-- 精度と引き換えに、推薦は人気のゲームに寄った。上位 10 件のうち人気上位 100 本が 97.9%、現れたゲームは 234 本だった（`graph_v1_default` は 68.6% と 469 本、v0 は 71.7% と 519 本）。
-- 説明文: C5 の 300 人の上位 10 件（3,000 件）は、説明文の元になる経路（人気以外で寄与が最大の経路）が、すべて共プレイだった。v0 の説明文は、共プレイの人数が 570 件すべてで実際と違い、タグを元にした 2,372 件のうち 327 件も成り立たなかった。v0 の推薦ごとの有効率は、説明用のユーザ（各層 75 人）で 0.701、W_s で重みを付けると 0.595。
-- 計画にない確認として（スクリプトはテストの前の 0bd1f03 でコミットした）、テスト用のプール全体（63,670 人、すべての rep、188,708 回）で `popularity` と `item_knn` を直接計算した。12 個の値のうち 12 個が、テスト用のユーザでの 95% CI に入った（`eval/static_pool_check.py` → `eval/results/static_pool_check_v1.json`）。
-- 計画を固める前の試行（160 人で λ 7 通りと、開発元・販売元を Σ_s w_s で割る 2 通りの順位を比べ、200 人で λ を変えた HR@10 を比べ、12 人の推薦を読んだ）に使ったユーザのうち 111 人が、テスト用のユーザに入っている（10,149 人中）。そのうち 94 回は、隠すゲームも同じだった（28,145 回中）。計画にない事後の確認として、この 111 人を除いて計算し直しても、判定は変わらなかった（C3 の主 +0.0027、Holm の p = 0.0004、副 p = 0.122、C4 成立。`eval/static_posthoc.py` → `eval/results/static_posthoc_v1.json`、使った組は `eval/results/static_exploration_v1.json`）。
-- 経路スコアは、検証用は 38d2635、テスト用は 0bd1f03 のコードで保存した。テスト用の保存は、選んだ設定のコミット（22778e4）より前に始めたが、保存するのは λ によらない経路スコアだけである。最終のコード（e5155a8）で `verify --stage test` を 2 通りのシードの決め方で 300 回ずつ行い、上位 50 件はすべて同じ、順位の違いは 48,600 個中 0 だった。C5 のファイルも、テストの後に最終のコード（e5155a8）で作り直した。テストの実行が読んだのは 61f4a8f のコードで作ったファイルで、その間に変わったのはタグの実例がどのシードを名指すかだけである。C5 のどの値も同じだった。
-- 限界:
-  - 隠すゲームはプレイ時間によらず選ぶので、1 時間未満のものが事後層別で 27.8%（テスト用の 28,145 回では 7,398 回、26.3%）ある。そこではどの手法も低い（`graph_tuned` 0.0758）。
-  - 隠したゲームのうち Valve の作品は、事後層別で 15.0%（テスト用の回では 6,722 回、23.9%）。遊んだ人が多いので、`popularity`、`item_knn`、`graph_tuned` はどれも当てやすい（NDCG@10 は約 0.59。`graph_v1_default` は 0.50、タグだけの `content_only` は 0.076）。この回では、`graph_tuned` と `popularity` の差は 0 と区別できない（+0.0006 [−0.0099, +0.0115]）。
-  - 同じ作品の別の版、テスト版、追加コンテンツを、おすすめから除いていない。
-  - データの問題として、名前の HTML 実体（`&amp;`）と、カンマでつながった会社名がある。UCSD のタグには日本語名がない。
-
-### 8.7 実行
-
-リポジトリのルートで、`requirements.txt` を入れた Python から実行する。グラフは UCSD で、`.env` の `UCSD_NEO4J_*` で接続する（ホストで実行するときは、ホストから届く URI にする）。`tune` と `test` は計画のファイルが、`test` はさらに調整の結果と `app/api/static_recommend.py` がコミットされていることを git で確かめるので、git のない `app` コンテナでは動かない。
+ユーザが遊んだゲームを 1 本隠し、各手法がそのゲームを何位に置くかを測る。ユーザと隠すゲームを選び直して繰り返し、平均 ± 標準偏差を出す。
 
 ```bash
-python -m eval.static_eval collect --stage validation --schemes all --workers 8   # 検証用のユーザの経路スコアを保存する（data/static_eval_cache/。止めても続きから再開できる）
-python -m eval.static_eval tune --workers 8                                       # 480 通りを並べて設定を選び、C1 を確かめる → static_tuning_v1.json
-# static_tuning_v1.json と、選んだ設定にした app/api/static_recommend.py の DEFAULT_PATH_WEIGHTS / DEFAULT_SEED_SCHEME をコミットする
-python -m eval.static_eval collect --stage test --schemes log1p_10,<選んだシードの決め方> --workers 8
-python -m eval.explanation_check --split eval/results/static_split_v1.json --k 10 --output eval/results/static_explanations_v1.json   # C5 の根拠を確かめる（test の前に作る）→ static_explanations_v1.json
-python -m eval.static_eval test --workers 8                                       # v0 も実行し、すべての行、差、判定を出す → static_test_v1.json、static_test_v1_ranks.jsonl.gz
-python -m eval.static_eval report --lang ja                                       # 8.5 と 8.6 の表（中国語は --lang zh）
+docker compose run --rm eval-static --users 100 --runs 5
 ```
 
-- `verify --stage <validation|test|smoke> --schemes <…>` は、保存した経路スコアを `combine()` で並べた上位 50 件が `recommend_games()` と同じか、速い順位の計算が `combine()` と同じかを確かめる。`--stage smoke` は、検証用のユーザのうちキーの小さい 30 人で、実行の確認だけに使う。`--sample N` を付けると、その段階から N 回だけ確かめる（8.6 では最終のコードで `--stage test --schemes log1p_10,uniform_all --sample 300`）。
-- 計画にない確認と事後の分析は、別のスクリプトで出す。`python -m eval.static_pool_check` はテスト用のプール全体で `popularity` と `item_knn` を計算し、テストの 95% CI と比べる（→ `static_pool_check_v1.json`）。`python -m eval.static_posthoc` は、計画の前の試行と重なるテスト用のユーザ、その人たちを除いた C2-C4、検証用のユーザでの隠したゲームのプレイ時間別の比較を出す（→ `static_posthoc_v1.json`。検証用の経路スコアを読む）。`python -m eval.static_latency` は 7.5 の時間を測る（→ `static_latency_v1.json`）。
-- 結果の JSON には、git のコミット、計画と分割の sha256、グラフの数とつながりの sha256、Python の版、段階ごとの時間を記録する。`combine()` と速い順位の計算は float を前から順に足す（Python 3.12 からの `sum()` は誤差を補正して最後の桁が変わることがあるため）ので、Python 3.11 と 3.13 で同じ結果になる。`tune` と `test` は、Item-KNN の float32 の和の順序を固定するため、`PYTHONHASHSEED=0` で自分を起動し直す。
-- C5 の `eval/results/static_explanations_v1.json` は、選んだ設定をコミットした後、`test` の前に、`python -m eval.explanation_check --split eval/results/static_split_v1.json --k 10 --output eval/results/static_explanations_v1.json` で作る（説明用のユーザの rep 0 で、現行の推薦と v0 を確かめる）。説明用のユーザは各層 75 人なので、全体の割合は層を同じ重さで足したものになる。W_s で重みを付けた割合（事後層別）とその CI も、同じブートストラップで出す。このとき W_s は、推薦が 1 件以上ある層だけで、足して 1 になるように割り直す。選び直しで、そのどれかの層の推薦が 0 件になる回があれば、事後層別の CI は出さない。ファイルには、分割の sha256、k、コードの既定値、タグと会社のつながりの sha256、git の状態（コミットと、未コミットの変更があるか）を書く。`test` と `report` は、分割、k、コードの既定値、つながりの sha256 がテストの実行と同じで、説明用のユーザ全員の rep 0 を使い、未コミットの変更がないコードで作ったファイルでなければ、C5 を「使えない」とする。コミットは書くだけで、同じかどうかは確かめない。
-- `docker compose run --rm app python -m eval.evaluate --users N --k 10 20 50 --runs R` は、手早い評価として残す。毎回ユーザと隠すゲームを選び直して `--runs` 回（既定 5）繰り返し、各指標を 平均 ± 標準偏差 で表示する（差の信頼区間は出さない）。静的なおすすめについて報告する数字は、`eval/static_eval.py` のものとする。
+- 手法: 人気順（`popularity`）、Item-KNN（`item_knn`）、グラフ（`graph`。画面と同じ 7 節の方法。1 人につき LLM を 1 回呼ぶので、`qwen3.5:9b` が要る）。`--methods` で選べる。
+- 指標: HR、NDCG、カバレッジ、多様性、新規性（K = 10、20、50、100）と MRR。
+
+### 8.2 対話（ボタンで答える模擬ユーザ）
+
+目標のゲームを 1 本決め、5 ターン（1 ターン 10 本、計 50 本まで）のうちに、一覧に現れる割合（SR@5）を測る。最初に目標のタグを 1 つ伝え、質問にはボタンで答える。LLM は使わない。
+
+```bash
+docker compose run --rm eval-dialogue --user button
+```
+
+比べるのは、グラフの検索（`graph`）、ベクトル検索（`vector`。`bge-m3` の類似度。質問の選び方と読み取りは `graph` と同じ）、人気順（`popularity`）。`--methods` で選べる。
+
+### 8.3 対話（LLM のペルソナ）
+
+ユーザの履歴（目標のゲームを除く、最大 10 本）からペルソナを作り、LLM に演じさせる。表示された 10 本と質問を見て、質問に答える、文章で伝える、カードのボタンを押す、のどれか 1 つを選ぶ。最後に満足度（1〜10）を答える。
+
+```bash
+docker compose run --rm eval-dialogue --user persona
+```
+
+比べるのは、8.2 の 3 つと、対話をしない Item-KNN（`item_knn`）。

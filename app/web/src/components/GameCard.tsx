@@ -10,7 +10,7 @@ interface Props {
   data: GameCardData;
   rank: number;
   devMode: boolean;
-  onAction?: (action: CardActionKind) => void; // the live dialogue's next-step buttons; none without it
+  onAction?: (action: CardActionKind) => void; // the dialogue's next-step buttons; none without it
   writing?: boolean; // the LLM is still writing this game's reason
   layout?: "tile" | "row"; // row: the image on the left, for a list inside the conversation
 }
@@ -19,11 +19,9 @@ const CHIPS_SHOWN = 3;
 // Below this many rated reviews a share of thumbs up says little, so only the count is shown.
 const MIN_REVIEWS_FOR_SHARE = 5;
 
-export function formatPrice(price: number | null, currency: GameCardData["currency"], free: string,
-                            unknown: string): string {
+export function formatPrice(price: number | null, free: string, unknown: string): string {
   if (price == null) return unknown;
   if (price === 0) return free;
-  if (currency === "JPY") return `¥${Math.round(price).toLocaleString("ja-JP")}`;
   return `$${price.toFixed(2)}`;
 }
 
@@ -70,7 +68,6 @@ export default function GameCard({ data, rank, devMode, onAction, writing = fals
   const [imageFailed, setImageFailed] = useState(false);
   const [allChips, setAllChips] = useState(false);
   const [drawer, setDrawer] = useState(false);
-  const highlight = devMode && data.target;
   const chips = allChips ? data.chips : data.chips.slice(0, CHIPS_SHOWN);
 
   const thumb = (
@@ -82,8 +79,7 @@ export default function GameCard({ data, rank, devMode, onAction, writing = fals
              onError={() => setImageFailed(true)} />
       )}
       <span className={styles.rank}>{rank}</span>
-      {highlight && <span className={styles.targetBadge}>{t.dialogue.target}</span>}
-      <span className={styles.price}>{formatPrice(data.price, data.currency, t.free, t.priceUnknown)}</span>
+      <span className={styles.price}>{formatPrice(data.price, t.free, t.priceUnknown)}</span>
     </a>
   );
   const stats = data.stats && <StatsLine stats={data.stats} />;
@@ -97,7 +93,7 @@ export default function GameCard({ data, rank, devMode, onAction, writing = fals
   const row = layout === "row";
 
   return (
-    <article className={`${highlight ? styles.target : styles.card} ${row ? styles.row : ""}`}
+    <article className={`${styles.card} ${row ? styles.row : ""}`}
              style={{ animationDelay: `${(rank - 1) * 60}ms` }}>
       {/* a row keeps the image, the numbers and the details button in a column on the left */}
       {row ? <div className={styles.aside}>{thumb}{stats}{details}</div> : thumb}

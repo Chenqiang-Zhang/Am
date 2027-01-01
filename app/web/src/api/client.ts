@@ -1,5 +1,4 @@
 import type {
-  Lang,
   RecommendRequest,
   RecommendResponse,
   ReviewsResponse,

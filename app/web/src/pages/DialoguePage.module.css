@@ -13,7 +13,7 @@
   display: none;
 }
 
-/* ---- toolbar: live / replay, and a new chat ---- */
+/* ---- toolbar: a new chat ---- */
 .toolbar {
   display: flex;
   align-items: center;
@@ -27,35 +27,6 @@
   align-items: center;
   gap: var(--space-2);
   margin-left: auto;
-}
-
-.modes {
-  display: inline-flex;
-  gap: 2px;
-  padding: 3px;
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-  background: var(--color-surface);
-}
-
-.mode {
-  padding: 4px 14px;
-  border: none;
-  border-radius: 999px;
-  background: none;
-  color: var(--color-text-muted);
-  font-size: 12.5px;
-}
-
-.mode:hover {
-  color: var(--color-text);
-}
-
-.modeActive {
-  composes: mode;
-  background: var(--color-surface-3);
-  color: var(--color-text);
-  font-weight: 700;
 }
 
 .newChat {
@@ -692,104 +663,6 @@
   background: var(--color-surface-3);
   opacity: 1;
   color: var(--color-text-faint);
-}
-
-/* ---- replay of recorded dialogues ---- */
-.note {
-  margin: 0;
-  padding: 10px 14px;
-  background: var(--color-accent-weak);
-  border: 1px solid rgba(34, 211, 238, 0.3);
-  border-radius: var(--radius);
-  color: #a5f3fc;
-  font-size: 13px;
-}
-
-.replayBar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-3);
-  align-items: center;
-  justify-content: space-between;
-}
-
-.pick {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-  max-width: 100%;
-  font-size: 13px;
-  color: var(--color-text-muted);
-}
-
-.pick > span {
-  flex: none;
-}
-
-.pick select {
-  min-width: 0;
-  max-width: 100%;
-  text-overflow: ellipsis;
-  padding: 6px 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--color-border);
-  background: var(--color-surface);
-  color: var(--color-text);
-}
-
-.stepper {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.stepper button {
-  padding: 6px 14px;
-  border-radius: 999px;
-  border: 1px solid var(--color-border);
-  background: var(--color-surface);
-  color: var(--color-text);
-}
-
-.stepper .next {
-  border-color: var(--color-primary);
-  background: var(--color-primary);
-  color: #fff;
-  font-weight: 600;
-}
-
-.turnOf {
-  min-width: 96px;
-  text-align: center;
-  font-size: 13px;
-  color: var(--color-text-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.answerNote {
-  font-size: 11px;
-  color: var(--color-text-muted);
-}
-
-.answerShown {
-  padding: 4px 14px;
-  border-radius: 999px;
-  border: 1px solid var(--color-border);
-  color: var(--color-text-muted);
-  font-size: 13px;
-}
-
-.answerPicked {
-  composes: answerShown;
-  border-color: var(--color-primary);
-  background: var(--color-primary);
-  color: #fff;
-  font-weight: 600;
-}
-
-.replayGap {
-  height: 64px;
 }
 
 /* ---- narrower screens: the conditions fold into a bar above the conversation ---- */

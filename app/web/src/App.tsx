@@ -6,7 +6,7 @@ import SplashScreen from "./components/SplashScreen";
 import PageHeader, { TAB_ORDER, type PageControls, type Tab } from "./components/PageHeader";
 import { loadTalk } from "./components/savedTalk";
 import styles from "./App.module.css";
-import { useStoredPlayerId } from "./components/TestUserSelect";
+import { useStoredPlayerId } from "./components/PlayerSelect";
 
 // A link with #dialogue (or #recommend) opens that tab after the splash screen; ?nosplash skips the
 // splash (for screenshots and quick reloads while developing). A reload in the middle of a conversation goes on with it.

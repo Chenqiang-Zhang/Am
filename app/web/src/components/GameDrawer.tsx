@@ -11,8 +11,8 @@ interface Props {
   onClose: () => void;
 }
 
-// A panel over the page (from the right, or from the bottom on a phone) with the game's reviews and
-// description, so opening them never changes the size of a card in the grid.
+// A panel over the page (from the right, or from the bottom on a phone) with the game's reviews,
+// so opening them never changes the size of a card in the grid.
 export default function GameDrawer({ data, onClose }: Props) {
   const { t } = useI18n();
   const panel = useRef<HTMLDivElement>(null);
@@ -51,7 +51,7 @@ export default function GameDrawer({ data, onClose }: Props) {
         <div className={styles.body}>
           <div className={styles.head}>
             <h2 className={styles.title}>{data.name}</h2>
-            <span className={styles.price}>{formatPrice(data.price, data.currency, t.free, t.priceUnknown)}</span>
+            <span className={styles.price}>{formatPrice(data.price, t.free, t.priceUnknown)}</span>
           </div>
           {data.meta.length > 0 && <p className={styles.meta}>{data.meta.join(" · ")}</p>}
           {data.stats && <StatsLine stats={data.stats} />}
@@ -62,17 +62,10 @@ export default function GameDrawer({ data, onClose }: Props) {
           )}
           <a className={styles.store} href={data.store_url} target="_blank" rel="noreferrer">{t.openStore} ↗</a>
 
-          {data.description && (
-            <section className={styles.section}>
-              <h3>{t.description}</h3>
-              <p className={styles.description}>{data.description}</p>
-            </section>
-          )}
-
           <section className={styles.section}>
             <h3>{t.reviews}</h3>
             {data.readableReviews > 0 ? (
-              <ReviewList appid={data.appid} reviewCount={data.readableReviews} autoLoad />
+              <ReviewList appid={data.appid} reviewCount={data.readableReviews} />
             ) : (
               <p className={styles.empty}>{t.noReviews}</p>
             )}

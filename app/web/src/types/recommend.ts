@@ -21,7 +21,7 @@ export type StudioRole = "developer" | "publisher";
  * - popular: `count` other players -PLAYED-> this game
  * `share` is this instance's part of the recommendation's score (0 when the
  * score is 0). For a tag instance it is the tag's whole term, which every seed
- * with the tag adds to (Σ of w_s · ln(N / df) / √n(g) over those seeds), not
+ * with the tag adds to (Σ of ln(N / df) / √n(g) over those seeds), not
  * only the named seed's part.
  */
 export interface Evidence {
@@ -39,11 +39,9 @@ export interface Evidence {
 export interface Recommendation {
   appid: string;
   name: string;
-  description: string | null;
   image_url: string;
   store_url: string;
   price: number | null;
-  currency: "JPY" | "USD" | null;
   tags: string[];
   review_count: number;
   recommend_rate: number | null;
@@ -51,8 +49,8 @@ export interface Recommendation {
   reasons: Reason[];
   explanation: string;
   /**
-   * Static recommendations for a player only (null from /chat and from /recommend
-   * without a player): the path instances behind the score, headline first.
+   * Static recommendations for a player only (null from /recommend without a
+   * player): the path instances behind the score, headline first.
    */
   evidence?: Evidence[] | null;
   /**
@@ -68,8 +66,8 @@ export interface RecommendRequest {
   lang: Lang;
 }
 
-/** The path of the graph the LLM picked for a player (app/api/home_paths.py). */
-export interface HomePath {
+/** The path of the graph the LLM picked for a player (app/api/static_recommend/choose_path.py). */
+export interface GraphPath {
   walk: "peer" | "tag" | "studio" | "review";
   /** A prepared path, one with conditions the LLM added, or co-play without an answer of the LLM. */
   source: "candidate" | "composed" | "default";
@@ -88,7 +86,7 @@ export interface HomePath {
 
 export interface RecommendResponse {
   recommendations: Recommendation[];
-  path: HomePath | null;
+  path: GraphPath | null;
 }
 
 export interface ReviewItem {

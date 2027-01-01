@@ -6,14 +6,13 @@ import styles from "./QuestionWhy.module.css";
 interface Props {
   question: Attribute;
   why: Why;
-  initiallyOpen: boolean;
 }
 
 // How the candidate pool splits on the question asked, and the questions that came next.
-export default function QuestionWhy({ question, why, initiallyOpen }: Props) {
+export default function QuestionWhy({ question, why }: Props) {
   const { t } = useI18n();
   const w = t.dialogue.why;
-  const [open, setOpen] = useState(initiallyOpen);
+  const [open, setOpen] = useState(false);
   const yesShare = why.pool > 0 ? (why.yes / why.pool) * 100 : 0;
 
   return (

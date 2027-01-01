@@ -3,9 +3,9 @@ import { recommend, ApiError } from "../api/client";
 import type { RecommendResponse } from "../types/recommend";
 import { useI18n } from "../i18n";
 import type { PageControls } from "../components/PageHeader";
-import HomePathPanel from "../components/HomePathPanel";
+import GraphPathPanel from "../components/GraphPathPanel";
 import RecommendationList from "../components/RecommendationList";
-import TestUserSelect from "../components/TestUserSelect";
+import PlayerSelect from "../components/PlayerSelect";
 import styles from "./RecommendPage.module.css";
 
 const LIMIT = 10;
@@ -41,17 +41,17 @@ export default function RecommendPage(controls: PageControls) {
   return (
     <div className={styles.page}>
       <div className={styles.toolbar}>
-        <TestUserSelect playerId={playerId} onChange={onPlayerChange} />
+        <PlayerSelect playerId={playerId} onChange={onPlayerChange} />
         <p className={styles.intro}>{playerId ? t.recommendForPlayer : t.recommendAnonymous}</p>
       </div>
-      {loading && <p className={styles.loading}>{playerId ? t.homePath.choosing : t.loading}</p>}
+      {loading && <p className={styles.loading}>{playerId ? t.graphPath.choosing : t.loading}</p>}
       {error && (
         <div className={styles.error} role="alert">
           {error}
         </div>
       )}
       {!loading && result?.path && (
-        <HomePathPanel path={result.path} devMode={devMode} />
+        <GraphPathPanel path={result.path} devMode={devMode} />
       )}
       {!loading && result && <RecommendationList items={result.recommendations} devMode={devMode} />}
     </div>

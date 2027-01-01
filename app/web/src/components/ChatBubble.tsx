@@ -1,19 +1,16 @@
 import type { ReactNode } from "react";
-import { useI18n } from "../i18n";
 import Mascot from "./Mascot";
 import styles from "./ChatBubble.module.css";
 
 interface Props {
   role: "user" | "assistant";
   content: ReactNode;
-  loading?: boolean;
   avatar?: boolean; // assistant only: the concierge's face; without it the bubble lines up under the one above
   tone?: "plain" | "question";
   children?: ReactNode; // under the words, inside the bubble (the answer buttons of a question)
 }
 
-export default function ChatBubble({ role, content, loading, avatar = false, tone = "plain", children }: Props) {
-  const { t } = useI18n();
+export default function ChatBubble({ role, content, avatar = false, tone = "plain", children }: Props) {
   if (role === "user") {
     return (
       <div className={styles.userRow}>
@@ -25,7 +22,7 @@ export default function ChatBubble({ role, content, loading, avatar = false, ton
     <div className={styles.assistantRow}>
       <span className={styles.avatarSlot}>{avatar && <Mascot variant="avatar" />}</span>
       <div className={tone === "question" ? styles.questionBubble : styles.assistantBubble}>
-        {loading ? <Thinking step={t.thinking} /> : content}
+        {content}
         {children}
       </div>
     </div>

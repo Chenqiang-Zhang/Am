@@ -21,7 +21,6 @@ export function cardFromRecommendation(rec: Recommendation, t: Dict): GameCardDa
     image_url: rec.image_url,
     store_url: rec.store_url,
     price: rec.price,
-    currency: rec.currency,
     meta: [],
     checks: [],
     reason: rec.explanation || null,
@@ -29,8 +28,6 @@ export function cardFromRecommendation(rec: Recommendation, t: Dict): GameCardDa
     stats: rec.review_count > 0 ? { reviews: rec.review_count, positive: rec.recommend_rate } : null,
     tags: rec.tags,
     readableReviews: rec.review_count,
-    description: rec.description,
-    target: false,
     devNote: `${rec.appid} · ${rec.score.toFixed(2)}`,
   };
 }
@@ -55,7 +52,7 @@ function graphReason(evidence: Evidence[], t: Dict): [string | null, Evidence[]]
   return [null, []];
 }
 
-// The LLM's sentence (live dialogues), and the evidence of the facts it says it used.
+// The LLM's sentence, and the evidence of the facts it says it used.
 function llmReason(game: DialogueCandidate): [string | null, Evidence[]] {
   const explanation = game.explanation!;
   const said = explanation.all_facts
@@ -108,7 +105,6 @@ export function cardFromCandidate(game: DialogueCandidate, rank: number, t: Dict
     image_url: game.image_url,
     store_url: game.store_url,
     price: game.price,
-    currency: "USD",
     meta: info ? [...info.developers, ...(info.year ? [t.dialogue.card.released(info.year)] : [])] : [],
     checks: game.checks.map((check) => ({
       label: checkLabel(check, t),
@@ -122,8 +118,6 @@ export function cardFromCandidate(game: DialogueCandidate, rank: number, t: Dict
       : null,
     tags: info?.top_tags ?? [],
     readableReviews: info?.readable_reviews ?? 0,
-    description: null,
-    target: game.is_target,
     devNote: `#${rank} · ${game.appid} · ${game.score.toFixed(2)}`,
   };
 }

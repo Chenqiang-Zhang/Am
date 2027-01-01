@@ -1,8 +1,8 @@
 """A tiny synthetic Steam graph and an in-memory stand-in for GraphReader.
 
-Each FakeGraphReader method answers what the Cypher of the same name in utils/graph_reader.py
+Each FakeGraphReader method answers what the Cypher of the same name in app/api/graph_queries.py
 answers, written again in plain Python, so the recommenders can be tested without Neo4j.
-tests/test_cypher_integration.py loads the same graph into a real Neo4j and checks that the
+tests/utils/test_cypher_integration.py loads the same graph into a real Neo4j and checks that the
 Cypher agrees with these implementations.
 """
 
@@ -12,12 +12,12 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from kg.aspect_extraction import SEED_ASPECTS
-from kg.files import write_jsonl
-from kg.ids import make_studio, make_tag
+from data.steps.extract_aspects import SEED_ASPECTS
+from data.data_files import write_jsonl
+from data.node_ids import make_studio, make_tag
 from utils.graph_reader import TAG_MAX_RANK
 
-# (kind, name, rank). rank is only set for user tags, as in kg/ucsd_source.py.
+# (kind, name, rank). rank is only set for user tags, as in data/steps/collect.py.
 GAMES: list[dict[str, Any]] = [
     {
         "appid": "10",
@@ -150,7 +150,7 @@ GAMES: list[dict[str, Any]] = [
         "tags": [("genre", "Indie", None), ("usertag", "Puzzle", 1), ("usertag", "Indie", 2)],
         "studios": [("Indie Co", "developer"), ("Big Pub", "publisher")],
     },
-    # Only p8 and p9 played these, so p8 has more games than the co-play path takes as seeds.
+    # Only p8 and p9 played these, so p8 has many games.
     {"appid": "140", "name": "November", "price": 4.99, "tags": [], "studios": []},
     {"appid": "150", "name": "Oscar", "price": 4.99, "tags": [], "studios": []},
     {"appid": "160", "name": "Papa", "price": 4.99, "tags": [], "studios": []},
@@ -191,8 +191,7 @@ PLAYS: list[tuple[str, str, float, float]] = [
     ("p6", "110", 1.0, 0.0),
     ("p7", "40", 4.0, 0.0),
     ("solo", "50", 9.0, 0.0),
-    # p8: twelve games. With 10 co-play seeds its least played games drop out, and India and Mike
-    # tie on hours at the cut when Oscar is hidden.
+    # p8: twelve games.
     ("p8", "140", 90.0, 0.0),
     ("p8", "150", 80.0, 0.0),
     ("p8", "160", 70.0, 0.0),
@@ -221,12 +220,8 @@ REVIEWS: list[tuple[str, str, str, str, bool, int, str, list[str]]] = [
 PLAYER_IDS = sorted({player_id for player_id, _, _, _ in PLAYS})
 
 
-def tag_ja(name: str) -> str | None:
-    return {"Action": "アクション", "Puzzle": "パズル", "RPG": "RPG"}.get(name)
-
-
 def tag_id(kind: str, name: str) -> str:
-    return make_tag(kind, name, None, None)["tag_id"]
+    return make_tag(kind, name, None)["tag_id"]
 
 
 def studio_id(name: str) -> str:
@@ -234,20 +229,16 @@ def studio_id(name: str) -> str:
 
 
 def write_loader_input(directory: Path) -> None:
-    """Write the fixture as the JSONL files kg.neo4j_loader.load_graph reads."""
+    """Write the fixture as the JSONL files data.steps.load.load_graph reads."""
     write_jsonl(
         directory / "games.jsonl",
         (
             {
                 "appid": game["appid"],
                 "name": game["name"],
-                "name_ja": None,
-                "description": f"{game['name']} description",
-                "description_ja": None,
                 "release_date": None,
                 "price": game["price"],
-                "currency": "USD",
-                "tags": [make_tag(kind, name, tag_ja(name), rank) for kind, name, rank in game["tags"]],
+                "tags": [make_tag(kind, name, rank) for kind, name, rank in game["tags"]],
                 "studios": [make_studio(name, role) for name, role in game["studios"]],
             }
             for game in GAMES
@@ -268,6 +259,7 @@ def write_loader_input(directory: Path) -> None:
                 "appid": appid,
                 "player_id": player_id,
                 "text": text,
+                "text_ja": None,
                 "recommended": recommended,
                 "votes_up": votes_up,
                 "created_at": created_at,
@@ -325,13 +317,9 @@ class FakeGraphReader:
         return {
             "appid": appid,
             "name": game["name"],
-            "name_ja": None,
-            "description": f"{game['name']} description",
-            "description_ja": None,
             "price": game["price"],
-            "currency": "USD",
             "tags": [
-                {"name": name, "name_ja": tag_ja(name), "rank": rank}
+                {"name": name, "rank": rank}
                 for _, _, name, rank in self.tag_edges(appid)
                 if rank is None or rank <= TAG_MAX_RANK
             ],
@@ -340,7 +328,7 @@ class FakeGraphReader:
             "played_count": len(self.players_by_game[appid]),
         }
 
-    # ---- queries shared with the chat ----------------------------------------------------------
+    # ---- simple queries ----------------------------------------------------------
 
     def popular_games(self, limit: int) -> list[dict[str, Any]]:
         self.calls.append("popular_games")
@@ -363,117 +351,12 @@ class FakeGraphReader:
         rows.sort(key=lambda row: (-row["hours"], row["appid"]))
         return self.answer(rows)
 
-    def tag_preferences(self, played: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
-        self.calls.append("tag_preferences")
-        total = len(self.games)
-        preference: dict[str, float] = defaultdict(float)
-        via_rows: dict[str, list[tuple[float, str, str]]] = defaultdict(list)
-        names: dict[str, str] = {}
-        for game in played:
-            for current_tag_id, _, name, rank in self.tag_edges(game["appid"]):
-                if rank is None or rank <= TAG_MAX_RANK:
-                    preference[current_tag_id] += math.log(1 + game["hours"])
-                    via_rows[current_tag_id].append((-game["hours"], game["appid"], self.games[game["appid"]]["name"]))
-                    names[current_tag_id] = name
-        rows = []
-        for current_tag_id, pref in preference.items():
-            document_frequency = sum(
-                1 for appid in self.games for edge in self.tag_edges(appid) if edge[0] == current_tag_id
-            )
-            weight = pref * math.log(total / document_frequency)
-            if weight > 0:
-                rows.append(
-                    {
-                        "tag_id": current_tag_id,
-                        "name": names[current_tag_id],
-                        "name_ja": tag_ja(names[current_tag_id]),
-                        "weight": weight,
-                        "via": min(via_rows[current_tag_id])[2],
-                    }
-                )
-        rows.sort(key=lambda row: (-row["weight"], row["tag_id"]))
-        return self.answer(rows[:limit])
-
-    # ---- v0 ranking queries --------------------------------------------------------------------
-
-    def games_sharing_tags(self, prefs, played_appids, limit):
-        self.calls.append("games_sharing_tags")
-        hits_by_game: dict[str, list[tuple[float, str, dict[str, Any]]]] = defaultdict(list)
-        for pref in prefs:
-            for appid in self.games:
-                if appid in played_appids:
-                    continue
-                for current_tag_id, _, name, rank in self.tag_edges(appid):
-                    if current_tag_id == pref["tag_id"] and (rank is None or rank <= TAG_MAX_RANK):
-                        hit = {"tag": name, "tag_ja": tag_ja(name), "via": pref["via"], "weight": pref["weight"]}
-                        hits_by_game[appid].append((-pref["weight"], current_tag_id, hit))
-        rows = []
-        for appid, hits in hits_by_game.items():
-            hits.sort(key=lambda item: (item[0], item[1]))
-            rows.append(dict(self.game_row(appid), score=sum(-item[0] for item in hits), hits=[item[2] for item in hits]))
-        rows.sort(key=lambda row: (-row["score"], row["appid"]))
-        return self.answer(rows[:limit])
-
-    def games_played_by_peers(self, player_id, seeds, played_appids, limit):
-        self.calls.append("games_played_by_peers")
-        seeds_by_peer: dict[str, list[tuple[float, str]]] = defaultdict(list)
-        for seed in seeds:
-            for peer in self.players_by_game[seed["appid"]]:
-                if peer != player_id:
-                    seeds_by_peer[peer].append((-seed["hours"], seed["appid"]))
-        peers_by_game: dict[str, list[tuple[float, str]]] = defaultdict(list)
-        for peer, peer_seeds in seeds_by_peer.items():
-            if len(peer_seeds) < 2:
-                continue
-            via = min(peer_seeds)
-            for appid in self.games_by_player[peer]:
-                if appid not in played_appids:
-                    peers_by_game[appid].append(via)
-        rows = [
-            dict(self.game_row(appid), peer_count=len(vias), via=self.games[min(vias)[1]]["name"])
-            for appid, vias in peers_by_game.items()
-        ]
-        rows.sort(key=lambda row: (-row["peer_count"], row["appid"]))
-        return self.answer(rows[:limit])
-
-    def games_from_played_studios(self, played, played_appids, limit):
-        self.calls.append("games_from_played_studios")
-        weight_by_studio: dict[str, float] = defaultdict(float)
-        seeds_by_studio: dict[str, list[tuple[float, str]]] = defaultdict(list)
-        studio_names: dict[str, str] = {}
-        for game in played:
-            for current_studio_id, name, _ in self.studio_edges(game["appid"]):
-                weight_by_studio[current_studio_id] += math.log(1 + game["hours"])
-                seeds_by_studio[current_studio_id].append((-game["hours"], game["appid"]))
-                studio_names[current_studio_id] = name
-        links_by_game: dict[str, list[tuple[float, str]]] = defaultdict(list)
-        for appid in self.games:
-            if appid in played_appids:
-                continue
-            for current_studio_id, _, _ in self.studio_edges(appid):
-                if current_studio_id in weight_by_studio:
-                    links_by_game[appid].append((-weight_by_studio[current_studio_id], current_studio_id))
-        rows = []
-        for appid, links in links_by_game.items():
-            best_studio = min(links)[1]
-            via_appid = min(seeds_by_studio[best_studio])[1]
-            rows.append(
-                dict(
-                    self.game_row(appid),
-                    score=weight_by_studio[best_studio],
-                    studio=studio_names[best_studio],
-                    via=self.games[via_appid]["name"],
-                )
-            )
-        rows.sort(key=lambda row: (-row["score"], row["appid"]))
-        return self.answer(rows[:limit])
-
     # ---- static recommendation paths, written from the formulas -----------------------------------
 
     def others(self, player_id: str, appid: str) -> set[str]:
         return self.players_by_game[appid] - {player_id}
 
-    def co_play_scores(self, player_id, seeds, played_appids, evidence_limit):
+    def co_play_scores(self, player_id, seed_appids, played_appids, evidence_limit):
         self.calls.append("co_play_scores")
         if not self.games_by_player.get(player_id):  # the Cypher starts from the player's node
             return self.answer([])
@@ -482,20 +365,18 @@ class FakeGraphReader:
             if appid in played_appids:
                 continue
             instances = []
-            for seed in seeds:
-                co_players = len(self.others(player_id, seed["appid"]) & self.others(player_id, appid))
-                if not co_players or seed["appid"] == appid:  # the Cypher never pairs a seed with itself
+            for seed in seed_appids:
+                co_players = len(self.others(player_id, seed) & self.others(player_id, appid))
+                if not co_players or seed == appid:  # the Cypher never pairs a seed with itself
                     continue
-                seed_players = len(self.others(player_id, seed["appid"]))
+                seed_players = len(self.others(player_id, seed))
                 game_players = len(self.others(player_id, appid))
                 instances.append(
                     {
-                        "appid": seed["appid"],
-                        "name": self.games[seed["appid"]]["name"],
-                        "weight": seed["weight"],
+                        "appid": seed,
+                        "name": self.games[seed]["name"],
                         "co_players": co_players,
-                        "seed_players": seed_players,
-                        "term": seed["weight"] * co_players / math.sqrt(seed_players * game_players),
+                        "term": co_players / math.sqrt(seed_players * game_players),
                     }
                 )
             if instances:
@@ -507,8 +388,6 @@ class FakeGraphReader:
                     {
                         "appid": appid,
                         "score": score,
-                        "game_players": len(self.others(player_id, appid)),
-                        "seed_count": len(instances),
                         "seeds": instances[:evidence_limit],
                     }
                 )
@@ -523,7 +402,7 @@ class FakeGraphReader:
             if kind != "feature" and (rank is None or rank <= TAG_MAX_RANK)
         }
 
-    def concept_label(self, concept: str) -> tuple[str, str | None]:
+    def concept_label(self, concept: str) -> str:
         """Name of the concept's tag with the smallest tag_id (the genre when there is one)."""
         candidates = sorted(
             (current_tag_id, name)
@@ -531,26 +410,21 @@ class FakeGraphReader:
             for current_tag_id, kind, name, _ in self.tag_edges(appid)
             if kind != "feature" and current_tag_id.split(":", 1)[1] == concept
         )
-        name = candidates[0][1]
-        return name, tag_ja(name)
+        return candidates[0][1]
 
-    def concept_table(self, seeds, concept_limit):
+    def concept_table(self, seed_appids, concept_limit):
         """The concept_limit concepts of the seeds with the largest weight(c) > 0, by (-weight, concept)."""
         holders: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for seed in sorted(seeds, key=lambda seed: (-seed["weight"], seed["appid"])):  # the Cypher's order
-            for concept in sorted(self.concepts(seed["appid"]) if seed["appid"] in self.games else ()):
-                holders[concept].append(
-                    {"appid": seed["appid"], "name": self.games[seed["appid"]]["name"], "weight": seed["weight"]}
-                )
+        for seed in sorted(seed_appids):  # the Cypher's order
+            if seed in self.games:
+                for concept in self.concepts(seed):
+                    holders[concept].append({"appid": seed, "name": self.games[seed]["name"]})
         rows = []
         for concept, held in holders.items():
-            preference = 0.0
-            for holder in held:  # one by one in this order, as the Cypher adds them
-                preference += holder["weight"]
             document_frequency = sum(1 for appid in self.games if concept in self.concepts(appid))
-            weight = preference * math.log(len(self.games) / document_frequency)
+            weight = len(held) * math.log(len(self.games) / document_frequency)
             if weight > 0:
-                name, name_ja = self.concept_label(concept)
+                name = self.concept_label(concept)
                 tag_ids = {
                     current_tag_id
                     for appid in self.games
@@ -564,7 +438,6 @@ class FakeGraphReader:
                         "seed_appid": held[0]["appid"],
                         "seed_name": held[0]["name"],
                         "name": name,
-                        "name_ja": name_ja,
                         "tag_ids": sorted(tag_ids),
                         "holders": held,
                         "document_frequency": document_frequency,
@@ -574,17 +447,12 @@ class FakeGraphReader:
         rows.sort(key=lambda row: (-row["weight"], row["concept"]))
         return rows[:concept_limit]
 
-    def tag_concepts(self, seeds, concept_limit):
+    def tag_concepts(self, seed_appids, concept_limit):
         self.calls.append("tag_concepts")
-        return self.answer(self.concept_table(seeds, concept_limit))
+        return self.answer(self.concept_table(seed_appids, concept_limit))
 
-    def tag_concept_scores(self, seeds, played_appids, concept_limit, evidence_limit, concepts=None):
-        """`concepts`: the rows of the table to score with (all of them without it)."""
+    def tag_concept_scores(self, concepts, played_appids, evidence_limit):
         self.calls.append("tag_concept_scores")
-        kept = self.concept_table(seeds, concept_limit)
-        if concepts is not None:
-            wanted = {concept["concept"] for concept in concepts}
-            kept = [concept for concept in kept if concept["concept"] in wanted]
         rows = []
         for appid in self.games:
             if appid in played_appids:
@@ -594,13 +462,11 @@ class FakeGraphReader:
                 {
                     "concept": concept["concept"],
                     "name": concept["name"],
-                    "name_ja": concept["name_ja"],
-                    "weight": concept["weight"],
                     "seed_appid": concept["seed_appid"],
                     "seed_name": concept["seed_name"],
                     "term": concept["weight"] / math.sqrt(len(own)),
                 }
-                for concept in kept
+                for concept in concepts
                 if concept["concept"] in own
             ]
             if instances:
@@ -613,7 +479,6 @@ class FakeGraphReader:
                         "appid": appid,
                         "score": score,
                         "concept_count": len(own),
-                        "match_count": len(instances),
                         "matches": instances[:evidence_limit],
                         "matched": [item["concept"] for item in instances],
                     }
@@ -629,7 +494,7 @@ class FakeGraphReader:
                 roles[current_studio_id] = role
         return roles
 
-    def studio_scores(self, seeds, played_appids, developer_weight, publisher_weight, evidence_limit):
+    def studio_scores(self, seed_appids, played_appids, developer_weight, publisher_weight, evidence_limit):
         self.calls.append("studio_scores")
         names = {sid: name for appid in self.games for sid, name, _ in self.studio_edges(appid)}
         titles: dict[str, set[str]] = defaultdict(set)
@@ -642,13 +507,13 @@ class FakeGraphReader:
                 continue
             game_roles = self.studio_roles(appid)
             links = []
-            for seed in seeds:
-                seed_roles = self.studio_roles(seed["appid"])
+            for seed in seed_appids:
+                seed_roles = self.studio_roles(seed)
                 options = []
                 for current_studio_id in set(seed_roles) & set(game_roles):
                     both_developed = seed_roles[current_studio_id] == game_roles[current_studio_id] == "developer"
                     role_weight = developer_weight if both_developed else publisher_weight
-                    term = seed["weight"] * role_weight / math.log(2 + len(titles[current_studio_id]))
+                    term = role_weight / math.log(2 + len(titles[current_studio_id]))
                     options.append((-term, current_studio_id))
                 if options:
                     negative_term, best = min(options)
@@ -660,9 +525,8 @@ class FakeGraphReader:
                             "game_role": game_roles[best],
                             "titles": len(titles[best]),
                             "term": -negative_term,
-                            "seed_appid": seed["appid"],
-                            "seed_name": self.games[seed["appid"]]["name"],
-                            "weight": seed["weight"],
+                            "seed_appid": seed,
+                            "seed_name": self.games[seed]["name"],
                         }
                     )
             if links:
@@ -671,7 +535,6 @@ class FakeGraphReader:
                     {
                         "appid": appid,
                         "score": sum(link["term"] for link in links),
-                        "seed_count": len(links),
                         "links": links[:evidence_limit],
                     }
                 )
@@ -722,13 +585,14 @@ class FakeGraphReader:
         self.calls.append("games_by_appids")
         return [self.game_row(appid) for appid in appids if appid in self.games]
 
-    # ---- chat-only queries ---------------------------------------------------------------------
+    # ---- reviews and players ---------------------------------------------------------------------
 
     def top_reviews(self, appid: str, limit: int) -> list[dict[str, Any]]:
         self.calls.append("top_reviews")
         rows = [
             {
                 "text": text,
+                "text_ja": None,
                 "recommended": recommended,
                 "votes_up": votes_up,
                 "created_at": created_at,
@@ -750,70 +614,6 @@ class FakeGraphReader:
             for player_id, appids in sorted(self.games_by_player.items())
             if len(appids) >= 3
         ]
-        return rows[:limit]
-
-    def player_reviews(self, player_id: str, hide_appids: list[str], limit: int) -> list[dict[str, Any]]:
-        self.calls.append("player_reviews")
-        rows = [
-            {"name": self.games[appid]["name"], "recommended": recommended, "text": text, "votes_up": votes_up}
-            for _, author, appid, text, recommended, votes_up, _, _ in REVIEWS
-            if author == player_id and appid not in hide_appids
-        ]
-        rows.sort(key=lambda row: -row["votes_up"])
-        return [{key: row[key] for key in ("name", "recommended", "text")} for row in rows[:limit]]
-
-    def player_aspects(self, player_id: str, hide_appids: list[str], limit: int) -> list[dict[str, Any]]:
-        self.calls.append("player_aspects")
-        counts: dict[str, int] = defaultdict(int)
-        for _, author, appid, _, _, _, _, aspects in REVIEWS:
-            if author == player_id and appid not in hide_appids:
-                for aspect in aspects:
-                    counts[aspect] += 1
-        rows = [{"aspect": aspect, "count": count} for aspect, count in counts.items()]
-        rows.sort(key=lambda row: (-row["count"], row["aspect"]))
-        return rows[:limit]
-
-    def top_tags(self, limit: int) -> list[str]:
-        self.calls.append("top_tags")
-        counts: dict[str, int] = defaultdict(int)
-        for appid in self.games:
-            for _, _, name, rank in self.tag_edges(appid):
-                if rank is None or rank <= TAG_MAX_RANK:
-                    counts[name] += 1
-        return [name for name, _ in sorted(counts.items(), key=lambda item: (-item[1], item[0]))][:limit]
-
-    def aspect_names(self) -> list[str]:
-        self.calls.append("aspect_names")
-        return sorted(SEED_ASPECTS)
-
-    def search_games(self, tags, aspects, keywords, max_price, limit):
-        self.calls.append("search_games")
-        rows = []
-        for appid, game in self.games.items():
-            if max_price is not None and game["price"] is not None and game["price"] > max_price:
-                continue
-            matched_tags = [
-                name
-                for _, _, name, rank in self.tag_edges(appid)
-                if name in tags and (rank is None or rank <= TAG_MAX_RANK)
-            ]
-            game_reviews = [review for review in REVIEWS if review[2] == appid]
-            matched_aspects = [aspect for review in game_reviews for aspect in review[7] if aspect in aspects]
-            keyword_hits = sum(
-                1 for review in game_reviews if any(keyword.lower() in review[3].lower() for keyword in keywords)
-            )
-            score = len(matched_tags) * 3.0 + math.log(1 + len(matched_aspects)) + math.log(1 + keyword_hits)
-            if score > 0:
-                rows.append(
-                    dict(
-                        self.game_row(appid),
-                        score=score,
-                        matched_tags=matched_tags,
-                        matched_aspects=matched_aspects,
-                        keyword_hits=keyword_hits,
-                    )
-                )
-        rows.sort(key=lambda row: (-row["score"], row["appid"]))
         return rows[:limit]
 
     def all_play_records(self) -> list[tuple[str, str, float]]:

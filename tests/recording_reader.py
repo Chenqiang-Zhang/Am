@@ -3,21 +3,21 @@ import random
 import re
 from collections import defaultdict
 
-from utils.graph_reader import (
+from app.api.graph_queries import (
     CO_PLAY_CONTEXT,
     GAME_POPULARITY,
     TAG_CANDIDATES,
     TAG_CONCEPTS,
-    TAG_MAX_RANK,
-    GraphReader,
+    RecommendGraphReader,
     co_play_count_statement,
 )
+from utils.graph_reader import TAG_MAX_RANK
 
 # A sort key that is unique per row, so equally ranked rows always come back in the same order.
 UNIQUE_SORT_KEYS = ("appid", "tag_id", "studio_id", "concept", "review_id", "player_id")
 
 
-class RecordingGraphReader(GraphReader):
+class RecordingGraphReader(RecommendGraphReader):
     """A GraphReader that records its Cypher instead of running it."""
 
     def __init__(self) -> None:
@@ -105,28 +105,24 @@ class TagConceptReader(StandInReader):
         assert cypher == TAG_CANDIDATES, cypher
         return [self.candidates(**params)]
 
-    def concepts(self, seeds, max_rank, concept_limit):
+    def concepts(self, seed_appids, max_rank, concept_limit):
         """The concept table, written apart from FakeGraphReader.concept_table: per concept the distinct
-        (w_s, seed) of the known seeds that have it, by (-w_s, appid as a string), whose weights add up one by
-        one in that order and whose first is the seed; df(c) and the number of games."""
+        known seeds that have it, by appid as a string, whose first is the seed; df(c) and the number of games."""
         assert max_rank == TAG_MAX_RANK, "FakeGraphReader.concepts() uses TAG_MAX_RANK"
-        holders = defaultdict(set)  # concept -> {(w_s, seed appid)}
-        for seed in seeds:
-            if seed["appid"] in self.graph.games:
-                for concept in self.graph.concepts(seed["appid"]):
-                    holders[concept].add((seed["weight"], seed["appid"]))
+        holders = defaultdict(set)  # concept -> {seed appid}
+        for seed in seed_appids:
+            if seed in self.graph.games:
+                for concept in self.graph.concepts(seed):
+                    holders[concept].add(seed)
         games = len(self.graph.games)
         rows = []
         for concept, held in holders.items():
-            ordered = sorted(held, key=lambda holder: (-holder[0], holder[1]))
-            preference = 0.0
-            for seed_weight, _ in ordered:
-                preference += seed_weight
+            ordered = sorted(held)
             document_frequency = sum(1 for appid in self.graph.games if concept in self.graph.concepts(appid))
-            weight = preference * math.log(games / document_frequency)
+            weight = len(ordered) * math.log(games / document_frequency)
             if weight > 0:
-                via = ordered[0][1]
-                name, name_ja = self.graph.concept_label(concept)
+                via = ordered[0]
+                name = self.graph.concept_label(concept)
                 tag_ids = {
                     tag_id
                     for appid in self.graph.games
@@ -140,11 +136,10 @@ class TagConceptReader(StandInReader):
                         "seed_appid": via,
                         "seed_name": self.graph.games[via]["name"],
                         "name": name,
-                        "name_ja": name_ja,
                         "tag_ids": sorted(tag_ids),
                         "holders": [
-                            {"appid": appid, "name": self.graph.games[appid]["name"], "weight": seed_weight}
-                            for seed_weight, appid in ordered
+                            {"appid": appid, "name": self.graph.games[appid]["name"]}
+                            for appid in ordered
                         ],
                         "document_frequency": document_frequency,
                         "games": games,

@@ -1,11 +1,11 @@
 import type { ServerState } from "../types/dialogue";
-import type { LiveTurn } from "./LiveDialogue";
+import type { TalkTurn } from "./Dialogue";
 
 // The conversation, kept in this browser tab, so that a reload does not lose it. Closing the tab ends it.
-const KEY = "game-concierge.talk.v1";
+const KEY = "game-concierge.talk";
 
 export interface SavedTalk {
-  turns: LiveTurn[]; // the finished ones
+  turns: TalkTurn[]; // the finished ones
   serverState?: ServerState;
   dialogueId?: string;
   retriever: string | null;

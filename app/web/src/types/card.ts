@@ -1,4 +1,4 @@
-// What a game card shows, the same for every tab. The chat and recommendation tabs fill it from the
+// What a game card shows, the same for every tab. The recommendation tab fills it from the
 // static recommender's Recommendation, the dialogue tab from a DialogueCandidate (components/cardData.ts).
 
 // The colour of a reason chip: graph paths through an anchor stand out from plain tags.
@@ -30,7 +30,6 @@ export interface GameCardData {
   image_url: string;
   store_url: string;
   price: number | null;
-  currency: "USD" | "JPY" | null;
   meta: string[]; // developer, year
   checks: CardCheck[]; // the user's conditions and whether the game meets them
   reason: string | null; // one sentence
@@ -38,7 +37,5 @@ export interface GameCardData {
   stats: CardStats | null;
   tags: string[];
   readableReviews: number; // how many reviews the reviews API can show
-  description: string | null;
-  target: boolean; // recorded dialogues: the game the simulated user wanted
   devNote: string | null; // appid and score, for the developer view
 }

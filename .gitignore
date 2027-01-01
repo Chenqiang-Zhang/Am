@@ -1,5 +1,6 @@
 # Local datasets and generated graph exports
-data/
+data/files/
+eval/results/
 docs/
 
 # Python caches and environments
@@ -26,5 +27,3 @@ app/web/*.local
 *.env
 CLAUDE.md
 .gitignore
-eval/evaluate_aspects.py
-eval/aspect_gold.json

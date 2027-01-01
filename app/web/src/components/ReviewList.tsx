@@ -7,96 +7,39 @@ import styles from "./ReviewList.module.css";
 interface Props {
   appid: string;
   reviewCount: number;
-  autoLoad?: boolean; // load at once and show only the list (inside the game panel, which has its own heading)
 }
 
-type Status = "idle" | "loading" | "done" | "error";
+type Status = "loading" | "done" | "error";
 
 // The game panel shows the most helpful ones first and at most this many.
 const PANEL_LIMIT = 20;
 
-export default function ReviewList({ appid, reviewCount, autoLoad = false }: Props) {
+export default function ReviewList({ appid, reviewCount }: Props) {
   const { t } = useI18n();
-  const [status, setStatus] = useState<Status>("idle");
+  const [status, setStatus] = useState<Status>("loading");
   const [reviews, setReviews] = useState<ReviewItem[]>([]);
-  const [open, setOpen] = useState(true);
-
-  async function load() {
-    if (status !== "idle") return;
-    setStatus("loading");
-    try {
-      const data = await fetchReviews(appid, autoLoad ? Math.min(reviewCount, PANEL_LIMIT) : reviewCount);
-      setReviews(data.reviews);
-      setStatus("done");
-    } catch {
-      setStatus("error");
-    }
-  }
 
   useEffect(() => {
-    if (autoLoad) void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoLoad, appid]);
-
-  if (autoLoad) {
-    if (status === "idle" || status === "loading") return <p className={styles.loading}>{t.loading}</p>;
-    if (status === "error") return <p className={styles.error}>{t.reviewsError}</p>;
-    if (reviews.length === 0) return <p className={styles.empty}>{t.noReviews}</p>;
-    return (
-      <>
-        <p className={styles.panelCount}>{t.reviewsShown(reviews.length, reviewCount)}</p>
-        <ul className={styles.panelList} aria-label={t.reviews}>
-          {reviews.map((r, i) => (
-            <ReviewRow key={i} review={r} />
-          ))}
-        </ul>
-      </>
-    );
-  }
-
-  if (status === "idle" || (status === "done" && !open)) {
-    return (
-      <button
-        type="button"
-        className={styles.trigger}
-        onClick={status === "idle" ? load : () => setOpen(true)}
-        aria-expanded={false}
-      >
-        <span className={styles.triggerIcon} aria-hidden="true">★</span>
-        <span>{t.showReviews}</span>
-        <span className={styles.chevron} aria-hidden="true">›</span>
-      </button>
-    );
-  }
+    fetchReviews(appid, Math.min(reviewCount, PANEL_LIMIT))
+      .then((data) => {
+        setReviews(data.reviews);
+        setStatus("done");
+      })
+      .catch(() => setStatus("error"));
+  }, [appid, reviewCount]);
 
   if (status === "loading") return <p className={styles.loading}>{t.loading}</p>;
   if (status === "error") return <p className={styles.error}>{t.reviewsError}</p>;
-
+  if (reviews.length === 0) return <p className={styles.empty}>{t.noReviews}</p>;
   return (
-    <div className={styles.block}>
-      <div className={styles.header}>
-        <span className={styles.heading}>
-          <span className={styles.panelIcon} aria-hidden="true">★</span>
-          {t.reviews}
-        </span>
-        <span className={styles.count}>{t.reviewsShown(reviews.length, reviewCount)}</span>
-        <button type="button" className={styles.closeBtn} onClick={() => setOpen(false)} aria-expanded={true}>
-          {t.close} <span aria-hidden="true">×</span>
-        </button>
-      </div>
-      {reviews.length === 0 ? (
-        <p className={styles.empty}>{t.noReviews}</p>
-      ) : (
-        <>
-          <ul className={styles.list} tabIndex={0} aria-label={t.reviews}>
-            {reviews.map((r, i) => (
-              <ReviewRow key={i} review={r} />
-            ))}
-          </ul>
-          {reviewCount > reviews.length && <p className={styles.partial}>{t.reviewsPartial}</p>}
-        </>
-      )}
-    </div>
+    <>
+      <p className={styles.count}>{t.reviewsShown(reviews.length, reviewCount)}</p>
+      <ul className={styles.list} aria-label={t.reviews}>
+        {reviews.map((r, i) => (
+          <ReviewRow key={i} review={r} />
+        ))}
+      </ul>
+    </>
   );
 }
 

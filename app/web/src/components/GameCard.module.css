@@ -17,12 +17,6 @@
   transform: translateY(-2px);
 }
 
-.target {
-  composes: card;
-  border-color: var(--color-gold);
-  box-shadow: 0 0 0 1px var(--color-gold), 0 6px 20px rgba(251, 191, 36, 0.18);
-}
-
 @keyframes cardIn {
   from { opacity: 0; transform: translateY(6px); }
   to   { opacity: 1; transform: none; }
@@ -79,16 +73,6 @@
   background: rgba(11, 13, 20, 0.82);
   border: 1px solid rgba(255, 255, 255, 0.2);
   color: #fff;
-}
-
-.targetBadge {
-  composes: overlay;
-  top: 8px;
-  left: 42px;
-  padding: 2px 10px;
-  font-size: 12px;
-  background: var(--color-gold);
-  color: #1a1300;
 }
 
 .price {

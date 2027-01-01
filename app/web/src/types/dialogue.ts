@@ -1,7 +1,5 @@
 // The dialogue recommender's turn, as the screen expects it. POST /dialogue/turn returns it (app/api/dialogue.py),
-// and the replay of recorded evaluation dialogues reads the same shape (src/mocks/dialogues.json, built by
-// scripts/build_dialogue_mock.py). Both are built by app/api/dialogue_view.py. Field names follow
-// app/api/chat_state.py (ChatState, ChatEvidence).
+// built by app/api/dialogue_recommend/screen_view.py. Field names follow app/api/dialogue_recommend/conversation_state.py (ChatState, ChatEvidence).
 
 export type AttributeKind = "tag" | "studio" | "price";
 
@@ -27,7 +25,7 @@ export interface DialogueState {
   relation: Relation | null;
   max_price: number | null;
   min_price: number | null; // more than, from a "no" to a price band
-  // keys of include read from free text, not confirmed with a button: G-tier ranks by them instead of filtering
+  // keys of include read from free text, not confirmed with a button: the ranking counts them instead of filtering
   tentative?: string[];
   tentative_relation?: boolean; // the anchors' relation was read from free text
 }
@@ -59,7 +57,7 @@ export interface GameInfo {
   top_tags: string[]; // its user tags of rank 1-5
 }
 
-// A fact the reason's LLM was given (app/api/chat_evidence.py): one evidence path or a met or missed condition.
+// A fact the reason's LLM was given (app/api/dialogue_recommend/explain_games.py): one evidence path or a met or missed condition.
 export interface ExplanationFact {
   id: string; // "f1"
   kind: EvidencePath | "exclude" | "unmet" | "budget";
@@ -67,7 +65,7 @@ export interface ExplanationFact {
   evidence: number | null; // index into the candidate's evidence, for a path
 }
 
-// The LLM's reason for a top game, written from its facts only. Live dialogues only, and only when the LLM answered.
+// The LLM's reason for a top game, written from its facts only. Only when the LLM answered.
 export interface Explanation {
   text: string;
   facts: string[]; // ids of the facts the LLM says it used
@@ -81,7 +79,6 @@ export interface DialogueCandidate {
   store_url: string;
   price: number | null;
   score: number;
-  is_target: boolean; // recorded dialogues only: the hidden game the simulated user wants
   evidence: Evidence[];
   checks: ConditionCheck[];
   info: GameInfo | null;
@@ -93,7 +90,7 @@ export interface DialogueCandidate {
 // what the message added; an answer to the question is in `answer` (typed: true), and what the message took back
 // in removed, reversed, dropped_anchors and cleared_budget.
 export interface UserTurn {
-  text?: string | null; // live dialogues: what the user typed (include etc. are what was read from it)
+  text?: string | null; // what the user typed (include etc. are what was read from it)
   max_price?: number | null;
   min_price?: number | null; // a lower bound the message named
   unmatched?: string[]; // words no tag was found for: not used as conditions, which the screen says
@@ -137,33 +134,31 @@ export interface DialogueTurn {
   user: UserTurn;
   state: DialogueState; // the state the games were retrieved for
   candidates: DialogueCandidate[];
-  question: Attribute | null; // asked after the list; null when the system stopped asking or it hit
-  selected?: string[]; // appids of the games the LLM put first (app/api/dialogue_select.py); empty when it did not
+  question: Attribute | null; // asked after the list; null when the system stopped asking
+  selected?: string[]; // appids of the games the LLM put first (app/api/dialogue_recommend/choose_top_games.py); empty when it did not
   weighed?: string[]; // words of user.unmatched that this choice took into account
   covered?: Cover[]; // words avoided or wanted by the tags that go with them, as there is no tag for the word itself
   offer?: Offer | null; // the question offers its tag in place of words no tag was found for (user.unmatched)
-  answer: Answer | null;
   why: QuestionWhy | null;
-  hit_rank: number | null;
-  relax?: Relaxation[]; // live dialogues, when nothing fits: conditions to drop and the games there would then be
-  reply?: Reply | null; // live dialogues: the system's words, written by the LLM from the turn's facts
+  relax?: Relaxation[]; // when nothing fits: conditions to drop and the games there would then be
+  reply?: Reply | null; // the system's words, written by the LLM from the turn's facts
 }
 
 // "3Dは苦手", and the graph has no 3D tag: would only the games with the tag 2D do (include), or the games without some
-// tag (exclude)? A no leaves the conditions as they are. app/api/chat_offer.py.
+// tag (exclude)? A no leaves the conditions as they are. app/api/dialogue_recommend/read_message/offer_tag.py.
 export interface Offer {
   side: "include" | "exclude";
   words: string; // the user's
 }
 
-// "3Dは苦手": the tags avoided for the word; "3Dがいい": the tags of which a game needs one (app/api/dialogue_cover.py).
+// "3Dは苦手": the tags avoided for the word; "3Dがいい": the tags of which a game needs one (app/api/dialogue_recommend/read_message/cover_tags.py).
 export interface Cover {
   word: string; // the user's
   side?: "include" | "exclude"; // wanted or avoided (missing: avoided)
   tags: Attribute[];
 }
 
-// What the system says in a live turn (app/api/chat_evidence.py): before the cards, and the next question.
+// What the system says in a turn (app/api/dialogue_recommend/explain_games.py): before the cards, and the next question.
 export interface Reply {
   intro: string;
   ask: string | null;
@@ -177,19 +172,10 @@ export interface Relaxation {
   capped: boolean; // count is the cap: at least this many
 }
 
-export interface RecordedDialogue {
-  id: string;
-  run: string;
-  relation: Relation | null;
-  anchor: GameRef | null;
-  target: GameRef;
-  turns: DialogueTurn[];
-}
-
 // POST /dialogue/turn. The browser keeps `state` (graph IDs, opaque to the screen) and sends it back each turn.
 export type CardActionKind = "similar" | "same_developer" | "reject";
 
-// The server's state (app/api/chat_state.py, ChatState), sent back as it came: the screen reads none of it (it shows
+// The server's state (app/api/dialogue_recommend/conversation_state.py, ChatState), sent back as it came: the screen reads none of it (it shows
 // the turn's `state` view). Named here are the fields the server reads the next message with.
 export interface ServerState {
   pending?: string | null; // the question on screen after this response (an attribute key); null when none

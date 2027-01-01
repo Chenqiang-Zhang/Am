@@ -9,11 +9,11 @@ const SYMBOLS: Record<Kind, string> = { want: "＋", avoid: "－", budget: "$", 
 
 interface Props {
   state: DialogueState;
-  // Live dialogues only: confirm a tentative condition, or take a condition off. Without them the panel only shows.
-  onConfirm?: (attribute: Attribute) => void;
-  onRemove?: (attribute: Attribute) => void;
-  onConfirmRelation?: () => void;
-  onClear?: (what: "budget" | "anchor") => void;
+  // Confirm a tentative condition, or take a condition off.
+  onConfirm: (attribute: Attribute) => void;
+  onRemove: (attribute: Attribute) => void;
+  onConfirmRelation: () => void;
+  onClear: (what: "budget" | "anchor") => void;
   disabled?: boolean;
   changed?: Set<string>; // what the latest turn changed: attribute keys, "budget", "anchor"; they light up once
 }
@@ -55,7 +55,7 @@ export default function DialogueStatePanel({
   }
 
   function row(key: string, label: string, options: {
-    note?: string; isTentative?: boolean; confirm?: () => void; remove?: () => void;
+    note?: string; isTentative?: boolean; confirm?: () => void; remove: () => void;
   }) {
     const { note, isTentative, confirm, remove } = options;
     return (
@@ -70,10 +70,8 @@ export default function DialogueStatePanel({
           <button type="button" className={styles.confirm} onClick={confirm} disabled={disabled}
                   title={d.confirm} aria-label={`${label}: ${d.confirm}`}>✓</button>
         )}
-        {remove && (
-          <button type="button" className={styles.remove} onClick={remove} disabled={disabled}
-                  title={d.remove} aria-label={`${label}: ${d.remove}`}>✕</button>
-        )}
+        <button type="button" className={styles.remove} onClick={remove} disabled={disabled}
+                title={d.remove} aria-label={`${label}: ${d.remove}`}>✕</button>
       </li>
     );
   }
@@ -89,21 +87,21 @@ export default function DialogueStatePanel({
       <div className={styles.body}>
         {state.include.length > 0 && part("want", d.want, state.include.map((a) => row(a.key, a.label, {
           isTentative: tentative.has(a.key),
-          confirm: onConfirm && (() => onConfirm(a)),
-          remove: onRemove && (() => onRemove(a)),
+          confirm: () => onConfirm(a),
+          remove: () => onRemove(a),
         })))}
         {state.exclude.length > 0 && part("avoid", d.avoid, state.exclude.map((a) => row(a.key, a.label, {
-          remove: onRemove && (() => onRemove(a)),
+          remove: () => onRemove(a),
         })))}
-        {range && part("budget", d.budget, row("budget", range, { remove: onClear && (() => onClear("budget")) }))}
+        {range && part("budget", d.budget, row("budget", range, { remove: () => onClear("budget") }))}
         {anchor && part("anchor", d.anchor, row("anchor", anchor, {
           note: d.relationName[state.relation ?? "none"],
           isTentative: tentativeRelation,
           confirm: onConfirmRelation,
-          remove: onClear && (() => onClear("anchor")),
+          remove: () => onClear("anchor"),
         }))}
-        {summary.length === 0 && <p className={styles.empty}>{onConfirm ? d.stateHelp : d.stateEmpty}</p>}
-        {anyTentative && onConfirm && <p className={styles.help}>{d.tentativeHelp}</p>}
+        {summary.length === 0 && <p className={styles.empty}>{d.stateHelp}</p>}
+        {anyTentative && <p className={styles.help}>{d.tentativeHelp}</p>}
       </div>
     </aside>
   );
