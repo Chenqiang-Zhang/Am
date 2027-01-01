@@ -49,7 +49,7 @@ services:
   translate:
     <<: *python-service
     profiles: ["tools"]
-    entrypoint: python -m data.steps.translate_reviews
+    entrypoint: python -m data.steps.translate_reviews --model ${LOCAL_TRANSLATE_MODEL}
 
   eval-static:
     <<: *python-service

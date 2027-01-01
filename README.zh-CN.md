@@ -126,6 +126,7 @@ LLM 全部在本地运行（只有把评论译成日语时，也可以选择 `cl
 | `LLM_BASE_URL` | 生成文本的服务的 URL（不加 `/v1`）。compose 的 Ollama 为 `http://ollama:11434`，直接在 Mac 上运行的 Ollama 为 `http://host.docker.internal:11434` |
 | `DEFAULT_LLM_MODEL` | 没有按用途指定时使用的模型 |
 | `BUILD_LLM_MODEL` | 图构建使用的模型（不受 `DEFAULT_LLM_MODEL` 影响） |
+| `LOCAL_TRANSLATE_MODEL` | `translate` 服务翻译评论时使用的模型 |
 | `EMBED_BASE_URL`, `EMBED_MODEL` | 嵌入服务（Ollama）的 URL 和模型 |
 | `NLU_MODEL` | 读取对话的第一句话 |
 | `DIALOGUE_CONTEXT_MODEL` | 读取对话第二句话起的发言、提议、选择排在最前面的游戏 |
@@ -153,8 +154,8 @@ docker compose run --rm build-graph --steps aspects --workers 8   # 并行进行
 评论的日译只在需要时进行。翻译后执行 `load`，译文会写入 `Review.text_ja` 并显示在界面上。
 
 ```bash
-python -m data.steps.translate_reviews --top 3                        # 用 claude 命令翻译每款游戏的前 3 条（在主机上执行）
-docker compose run --rm translate --top 3 --model translategemma:12b-it-q4_K_M   # 用本地 LLM 翻译
+python3 -m data.steps.translate_reviews --top 3   # 用 claude 翻译每款游戏的前 3 条（在主机上执行，模型可用 --model 更换）
+docker compose run --rm translate --top 3         # 用本地 LLM 翻译（模型为 `.env` 的 `LOCAL_TRANSLATE_MODEL`）
 docker compose run --rm build-graph --steps load
 ```
 

@@ -1,9 +1,9 @@
 """Translates the graph's reviews into Japanese, with Claude through the `claude` command (the user's own plan) or with a
 local model through utils/llm.py (no cost, much slower: one review at a time).
 
-    python -m data.steps.translate_reviews --top 3        # the 3 most helpful reviews of each game
-    python -m data.steps.translate_reviews --top 0        # all of them
-    python -m data.steps.translate_reviews --top 20 --model translategemma:12b-it-q4_K_M      # any name but claude-…: the local LLM server
+    python3 -m data.steps.translate_reviews --top 3       # on the host, with Claude: the 3 most helpful reviews of each game
+    python3 -m data.steps.translate_reviews --top 0       # all of them
+    docker compose run --rm translate --top 3             # the local model LOCAL_TRANSLATE_MODEL of .env
 
 Reads the collected reviews and games (data/files/graph), each game's reviews in the order the screen shows them
 (top_reviews in app/api/graph_queries.py). Adds to data/files/translations/reviews_ja.jsonl one line per text, {"key", "ja", "by"}, as soon as a

@@ -126,6 +126,7 @@ LLM は、すべてローカルで動かす（レビューの和訳だけは、`
 | `LLM_BASE_URL` | 文章を生成するサーバの URL（`/v1` は付けない）。compose の Ollama は `http://ollama:11434`、Mac で直接動かす Ollama は `http://host.docker.internal:11434` |
 | `DEFAULT_LLM_MODEL` | 用途ごとの指定がないときに使うモデル |
 | `BUILD_LLM_MODEL` | グラフの構築に使うモデル（`DEFAULT_LLM_MODEL` の影響を受けない） |
+| `LOCAL_TRANSLATE_MODEL` | `translate` サービスでレビューを和訳するモデル |
 | `EMBED_BASE_URL`, `EMBED_MODEL` | 埋め込みのサーバ（Ollama）の URL とモデル |
 | `NLU_MODEL` | 対話の最初の発言の読み取り |
 | `DIALOGUE_CONTEXT_MODEL` | 対話の 2 回目からの発言の読み取り、提案、先頭に出すゲームの選択 |
@@ -153,8 +154,8 @@ docker compose run --rm build-graph --steps aspects --workers 8   # 観点の抽
 レビューの和訳は、必要なときだけ行う。訳した後に `load` を実行すると、`Review.text_ja` に入り、画面に出る。
 
 ```bash
-python -m data.steps.translate_reviews --top 3                        # claude コマンドで、各ゲームの上位 3 件を訳す（ホストで実行）
-docker compose run --rm translate --top 3 --model translategemma:12b-it-q4_K_M   # ローカルの LLM で訳す
+python3 -m data.steps.translate_reviews --top 3   # claude で、各ゲームの上位 3 件を訳す（ホストで実行。モデルは --model で変えられる）
+docker compose run --rm translate --top 3         # ローカルの LLM で訳す（モデルは `.env` の `LOCAL_TRANSLATE_MODEL`）
 docker compose run --rm build-graph --steps load
 ```
 
