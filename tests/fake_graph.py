@@ -563,10 +563,6 @@ class FakeGraphReader:
             row["titles"] = sum(any(edge[0] == current_id for edge in self.studio_edges(appid)) for appid in self.games)
         return self.answer(sorted(rows.values(), key=lambda row: (-len(row["appids"]), row["studio_id"])))
 
-    def most_players(self, appids):
-        self.calls.append("most_players")
-        return max((len(self.players_by_game[appid]) for appid in appids), default=0)
-
     def praise(self, player_id):
         self.calls.append("praise")
         reviews = defaultdict(int)

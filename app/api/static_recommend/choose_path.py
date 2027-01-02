@@ -66,10 +66,11 @@ PATH_PROMPT = """\
 1のゲームとタグから、この人の好みを30字以内の短い1文で言う。{shares}taste_ja は「〜が好き」で終える。「マルチプレイのアクションが好き」のようなだれにでも当てはまる言い方で終わらせず、ほかの人との違いが分かるように言う。{sentence}下に書いてあることだけから言い、得意かどうかのような分からないことは言わない。{english}
 
 ## 3. 経路を選ぶ（walk）
-- peer: 同じゲームを遊んだほかの人が、ほかに遊んでいるゲーム。同じゲームを遊んだ人が50人以上いれば、これがいちばん当たる。
-- studio: 遊んだゲームと同じ会社のゲーム。同じゲームを遊んだ人が少なく、1つの会社のゲームを続けて遊んでいる人に。
-- tag: 遊んだゲームと同じタグを持つゲーム。同じゲームを遊んだ人が少なく、タグが1つの好みにそろっている人に。
-- review: 遊んだゲームと同じ点がレビューでほめられているゲーム。同じゲームを遊んだ人が少なく、ほめられている点がはっきりしている人に。
+2で読んだ好みが、いちばんはっきり表れている経路を選ぶ。
+- peer: 同じゲームを遊んだほかの人が、ほかに遊んでいるゲーム。
+- studio: 遊んだゲームと同じ会社のゲーム。同じ会社のゲームを、いくつも遊んでいる人に。
+- tag: 遊んだゲームと同じタグを持つゲーム。遊んだゲームの多くに、同じ特徴のタグがある人に。
+- review: 遊んだゲームと同じ点がレビューでほめられているゲーム。遊んだゲームの多くが、同じ点でほめられている人に。
 {conditions}"""
 
 CONDITIONS_PROMPT = """\
@@ -116,8 +117,7 @@ def numbers_schema(count: int, most: int) -> dict:
 def describe_player(player: Player) -> str:
     """The player as the LLM sees them. The player's id is not shown."""
     count = len(player.games)
-    lines = [f"## 同じゲームを遊んだほかの人\n- いちばん多いゲームで{player.co_players:,}人"]
-    lines.append(f"## 遊んだゲーム（全部で{count}本、時間の長い順）")
+    lines = [f"## 遊んだゲーム（全部で{count}本、時間の長い順）"]
     lines += [f"{n}. {game['name']}（{game['hours']:.0f}時間）" for n, game in enumerate(player.games[:SHOWN_GAMES], 1)]
     recent = sorted((g for g in player.games if g["hours_2w"] > 0), key=lambda g: (-g["hours_2w"], g["appid"]))
     if recent:

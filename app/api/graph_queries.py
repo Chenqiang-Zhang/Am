@@ -429,13 +429,6 @@ class RecommendGraphReader(GraphReader):
             appids=appids,
         )
 
-    def most_players(self, appids: list[str]) -> int:
-        """The number of players of the given game that the most players have played."""
-        rows = self.query(
-            "MATCH (g:Game) WHERE g.appid IN $appids RETURN max(COUNT { (g)<-[:PLAYED]-() }) AS players", appids=appids
-        )
-        return rows[0]["players"] or 0
-
     def praise(self, player_id: str) -> list[Praise]:
         """Every (game, aspect) that a recommending review mentions, with the number of those reviews. The
         player's own reviews are left out, so that a hidden game does not show through them."""

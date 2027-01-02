@@ -3,7 +3,7 @@ import random
 import statistics
 from collections import Counter, defaultdict
 
-from eval.graph_data import load_play_records, load_tag_ids_by_game
+from eval.graph_data import MIN_PLAYERS_PER_GAME, POPULAR_GAMES, load_play_records, load_tag_ids_by_game
 from eval.static.metrics import coverage_at_k, diversity_at_k, hit_rate_at_k, ndcg_at_k, novelty_at_k, reciprocal_rank
 from eval.static.methods import group_appids_by_player, rank_by_graph, rank_by_item_knn, rank_by_popularity
 from utils.graph_reader import get_graph_reader
@@ -32,7 +32,17 @@ def main() -> None:
     tag_ids_by_game = load_tag_ids_by_game(reader)
     appids_by_player = group_appids_by_player(play_records)
     player_counts = Counter(appid for _, appid, _ in play_records)
-    eligible_players = sorted(player_id for player_id, appids in appids_by_player.items() if len(appids) >= 2)
+    appids_by_popularity = sorted(player_counts, key=lambda appid: (-player_counts[appid], appid))
+    popular_appids = set(appids_by_popularity[:POPULAR_GAMES])
+    hidden_candidates = {}
+    for player_id, appids in appids_by_player.items():
+        candidates = []
+        for appid in sorted(appids):
+            if appid not in popular_appids and player_counts[appid] >= MIN_PLAYERS_PER_GAME:
+                candidates.append(appid)
+        if len(appids) >= 2 and candidates:
+            hidden_candidates[player_id] = candidates
+    eligible_players = sorted(hidden_candidates)
 
     builders = {
         "popularity": lambda: rank_by_popularity(play_records),
@@ -46,9 +56,7 @@ def main() -> None:
     for run in range(args.runs):
         random_generator = random.Random(args.seed + run)
         players = random_generator.sample(eligible_players, min(args.users, len(eligible_players)))
-        hidden_appid = {
-            player_id: random_generator.choice(sorted(appids_by_player[player_id])) for player_id in players
-        }
+        hidden_appid = {player_id: random_generator.choice(hidden_candidates[player_id]) for player_id in players}
         for method_name, rank_games in methods.items():
             ranked_by_player = {
                 player_id: rank_games(player_id, depth, {hidden_appid[player_id]}) for player_id in players

@@ -1,5 +1,8 @@
 from utils.graph_reader import TAG_MAX_RANK, GraphReader
 
+POPULAR_GAMES = 100
+MIN_PLAYERS_PER_GAME = 5
+
 
 def load_play_records(reader: GraphReader) -> list[tuple[str, str, float]]:
     rows = reader.query(

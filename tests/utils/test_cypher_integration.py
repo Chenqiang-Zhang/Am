@@ -183,7 +183,6 @@ def test_the_queries_of_the_static_walks_match_the_reference(reader, player_id):
     fake = FakeGraphReader()
     for appids in (["10", "20", "30", "70"], ["40"], []):
         assert reader.studios_of(appids) == fake.studios_of(appids)
-        assert reader.most_players(appids) == fake.most_players(appids)
     assert reader.praise(player_id) == fake.praise(player_id)
 
 

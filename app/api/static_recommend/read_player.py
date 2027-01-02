@@ -42,7 +42,6 @@ class Player:
     concepts: list[TagConcept]  # the tags that tell this player's games from others, strongest first
     studios: list[PlayedStudio]
     praise: list[Praise]  # of every game, without the player's own reviews
-    co_players: int = 0  # other players of the best-known of the games
 
     @property
     def appids(self) -> list[str]:
@@ -81,5 +80,4 @@ def read_player(reader: RecommendGraphReader, player_id: str, hidden_appids: fro
     studios = sorted(
         reader.studios_of(appids), key=lambda row: (-len(row["appids"]), row["studio_id"])
     )
-    co_players = reader.most_players(appids) - 1  # the player is one of them
-    return Player(player_id, games, concepts, studios, reader.praise(player_id), co_players)
+    return Player(player_id, games, concepts, studios, reader.praise(player_id))

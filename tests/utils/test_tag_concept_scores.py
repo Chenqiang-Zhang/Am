@@ -135,9 +135,6 @@ class TagPathReader(TagConceptReader):
     def studios_of(self, *args):
         return self.graph.studios_of(*args)
 
-    def most_players(self, *args):
-        return self.graph.most_players(*args)
-
     def praise(self, *args):
         return self.graph.praise(*args)
 

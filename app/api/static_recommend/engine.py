@@ -50,8 +50,8 @@ def popular_recommendations(reader: RecommendGraphReader, limit: int, lang: Lang
 def choose_and_walk(
     reader: RecommendGraphReader, choose: Callable[[Player], Plan], player: Player
 ) -> tuple[Plan, dict[str, dict[str, Any]]]:
-    """The player's path and the rows of its walk. The default walk is read while the LLM is thinking: it is what the
-    LLM nearly always picks, and both take seconds."""
+    """The player's path and the rows of its walk. The default walk is read while the LLM is thinking, as both
+    take seconds."""
     if not player.games:
         return Plan(), {}
     with ThreadPoolExecutor(1) as pool:
